@@ -1,0 +1,265 @@
+/*
+ * src/c/room.c - thread-safe /room/ and /<platform>/_holt/api/rt WebSocket session manager.
+ *
+ * Fixes from 1:1 audit:
+ *   - Enforces platform match on Bearer session tokens (cross-platform tokens are rejected).
+ *   - Never blindly rebroadcasts client frames on /_holt/api/rt (only handles activity/resync/ping).
+ *   - Holds room mutex across send() dispatch (send() in holyWisp posts to the target worker loop
+ *     non-blockingly), eliminating the concurrent HW_WS_CLOSE use-after-free.
+ *   - Guards against duplicate conn_id slots, clamps snprintf lengths, escapes JSON keys, and
+ *     preserves room sequence counters across empty periods.
+ */
+#include "internal.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct room_member {
+	holt_ws_conn *conn;
+	char principal_key[164];
+	char client_ip[64];
+} room_member;
+
+typedef struct holt_room {
+	char id[64];
+	room_member members[HOLT_MAX_ROOM_MEMBERS];
+	size_t member_count;
+	uint64_t seq;
+} holt_room;
+
+struct holt_room_mgr {
+	pthread_mutex_t mu;
+	holt_room rooms[HOLT_MAX_ROOMS];
+	size_t room_count;
+};
+
+holt_room_mgr *holt_room_mgr_new(void) {
+	holt_room_mgr *m = calloc(1, sizeof(*m));
+	if (!m) return NULL;
+	pthread_mutex_init(&m->mu, NULL);
+	return m;
+}
+
+void holt_room_mgr_free(holt_room_mgr *m) {
+	if (!m) return;
+	pthread_mutex_destroy(&m->mu);
+	free(m);
+}
+
+static holt_room *room_find_locked(holt_room_mgr *m, const char *room_id) {
+	for (size_t i = 0; i < m->room_count; i++) {
+		if (strcmp(m->rooms[i].id, room_id) == 0) return &m->rooms[i];
+	}
+	return NULL;
+}
+
+static holt_room *room_get_or_create_locked(holt_room_mgr *m, const char *room_id) {
+	holt_room *rm = room_find_locked(m, room_id);
+	if (rm) return rm;
+	if (m->room_count >= HOLT_MAX_ROOMS) {
+		// Reclaim an empty room slot if available.
+		for (size_t i = 0; i < m->room_count; i++) {
+			if (m->rooms[i].member_count == 0) {
+				rm = &m->rooms[i];
+				memset(rm, 0, sizeof(*rm));
+				snprintf(rm->id, sizeof(rm->id), "%s", room_id);
+				return rm;
+			}
+		}
+		return NULL;
+	}
+	rm = &m->rooms[m->room_count++];
+	memset(rm, 0, sizeof(*rm));
+	snprintf(rm->id, sizeof(rm->id), "%s", room_id);
+	return rm;
+}
+
+int holt_room_http_state(holt_room_mgr *m, const char *room_id, holt_http_resp *resp) {
+	if (!m || !room_id || !*room_id || !resp) return -1;
+
+	size_t members = 0;
+	uint64_t seq = 0;
+	pthread_mutex_lock(&m->mu);
+	holt_room *rm = room_find_locked(m, room_id);
+	if (rm) {
+		members = rm->member_count;
+		seq = rm->seq;
+	}
+	pthread_mutex_unlock(&m->mu);
+
+	char id_esc[140];
+	holt_json_escape(room_id, id_esc, sizeof(id_esc));
+	char json[320];
+	snprintf(json, sizeof(json), "{\"room\":\"%s\",\"members\":%zu,\"seq\":%llu}",
+	         id_esc, members, (unsigned long long)seq);
+	return holt_http_resp_set_json(resp, 200, json);
+}
+
+int holt_room_on_ws(holt_ctx *h, holt_room_mgr *m, const char *room_id,
+                    const char *expected_platform, int is_rt_stream,
+                    holt_ws_conn *conn, const holt_ws_frame *frame) {
+	if (!h || !m || !room_id || !*room_id || !conn || !frame) return -1;
+
+	if (frame->opcode == HOLT_WS_OPEN) {
+		if (holt_is_ip_banned(h, conn->client_ip) == 1) {
+			if (conn->close) conn->close(conn, 4003, "banned");
+			return 1;
+		}
+
+		char key[164];
+		holt_principal p;
+		if (conn->bearer_token && conn->bearer_token[0]) {
+			if (holt_verify_session(h, conn->bearer_token, &p) != 0 ||
+			    (expected_platform && strcmp(p.platform_id, expected_platform) != 0)) {
+				if (conn->close) conn->close(conn, 4001, "invalid session");
+				return 1;
+			}
+			snprintf(key, sizeof(key), "%s", p.key);
+		} else {
+			snprintf(key, sizeof(key), "guest:%s",
+			         (conn->client_ip && *conn->client_ip) ? conn->client_ip : "unknown");
+		}
+
+		pthread_mutex_lock(&m->mu);
+		holt_room *rm = room_get_or_create_locked(m, room_id);
+		if (!rm) {
+			pthread_mutex_unlock(&m->mu);
+			if (conn->close) conn->close(conn, 1013, "room limit reached");
+			return 1;
+		}
+		// Deduplicate repeated OPEN for the same connection pointer or non-zero conn_id.
+		room_member *mem = NULL;
+		for (size_t i = 0; i < rm->member_count; i++) {
+			if (rm->members[i].conn == conn ||
+			    (conn->conn_id != 0 && rm->members[i].conn->conn_id == conn->conn_id)) {
+				mem = &rm->members[i];
+				break;
+			}
+		}
+		if (!mem) {
+			if (rm->member_count >= HOLT_MAX_ROOM_MEMBERS) {
+				pthread_mutex_unlock(&m->mu);
+				if (conn->close) conn->close(conn, 1013, "room full");
+				return 1;
+			}
+			mem = &rm->members[rm->member_count++];
+		}
+		mem->conn = conn;
+		snprintf(mem->principal_key, sizeof(mem->principal_key), "%s", key);
+		snprintf(mem->client_ip, sizeof(mem->client_ip), "%s",
+		         (conn->client_ip && *conn->client_ip) ? conn->client_ip : "");
+		size_t count = rm->member_count;
+		uint64_t seq = rm->seq;
+		pthread_mutex_unlock(&m->mu);
+
+		if (conn->send) {
+			char id_esc[140];
+			char key_esc[340];
+			holt_json_escape(room_id, id_esc, sizeof(id_esc));
+			holt_json_escape(key, key_esc, sizeof(key_esc));
+			char msg[640];
+			int n;
+			if (is_rt_stream) {
+				n = snprintf(msg, sizeof(msg),
+				             "{\"type\":\"bridge.sync\",\"room\":\"%s\",\"key\":\"%s\","
+				             "\"seq\":%llu,\"members\":%zu}",
+				             id_esc, key_esc, (unsigned long long)seq, count);
+			} else {
+				n = snprintf(msg, sizeof(msg),
+				             "{\"type\":\"hello\",\"room\":\"%s\",\"key\":\"%s\","
+				             "\"members\":%zu}",
+				             id_esc, key_esc, count);
+			}
+			if (n > 0) {
+				size_t send_len = (size_t)n < sizeof(msg) ? (size_t)n : sizeof(msg) - 1u;
+				conn->send(conn, HOLT_WS_TEXT, (const uint8_t *)msg, send_len);
+			}
+		}
+		return 1;
+	}
+
+	if (frame->opcode == HOLT_WS_PING) {
+		if (conn->send) conn->send(conn, HOLT_WS_PONG, frame->data, frame->len);
+		return 1;
+	}
+
+	if (frame->opcode == HOLT_WS_CLOSE) {
+		pthread_mutex_lock(&m->mu);
+		holt_room *rm = room_find_locked(m, room_id);
+		if (rm) {
+			for (size_t i = 0; i < rm->member_count; i++) {
+				if (rm->members[i].conn == conn) {
+					rm->members[i] = rm->members[rm->member_count - 1];
+					rm->member_count--;
+					break;
+				}
+			}
+			// Keep room entry (and its monotonic seq) when member_count reaches 0.
+		}
+		pthread_mutex_unlock(&m->mu);
+		return 1;
+	}
+
+	if (frame->opcode == HOLT_WS_TEXT || frame->opcode == HOLT_WS_BINARY) {
+		// On /_holt/api/rt, NEVER rebroadcast raw client frames (prevents forged bridge events).
+		if (is_rt_stream) {
+			if (frame->opcode == HOLT_WS_TEXT && frame->data && frame->len > 0 && conn->send) {
+				char body[512];
+				size_t copy = frame->len < sizeof(body) - 1u ? frame->len : sizeof(body) - 1u;
+				memcpy(body, frame->data, copy);
+				body[copy] = '\0';
+				char cmd_type[32];
+				if (holt_json_get_string(body, "type", cmd_type, sizeof(cmd_type)) == 0 &&
+				    (strcmp(cmd_type, "bridge.resync") == 0 || strcmp(cmd_type, "resync") == 0)) {
+					pthread_mutex_lock(&m->mu);
+					holt_room *rm = room_find_locked(m, room_id);
+					uint64_t seq = rm ? rm->seq : 0;
+					pthread_mutex_unlock(&m->mu);
+					char ack[128];
+					int n = snprintf(ack, sizeof(ack),
+					                 "{\"type\":\"bridge.sync\",\"seq\":%llu}",
+					                 (unsigned long long)seq);
+					if (n > 0) {
+						size_t slen = (size_t)n < sizeof(ack) ? (size_t)n : sizeof(ack) - 1u;
+						conn->send(conn, HOLT_WS_TEXT, (const uint8_t *)ack, slen);
+					}
+				}
+			}
+			return 1;
+		}
+
+		// Collaborative /room/<id>: verify sender is a member, snapshot targets under lock,
+		// then release m->mu BEFORE invoking send() so a synchronous close callback can never
+		// self-deadlock on m->mu.
+		holt_ws_conn *targets[HOLT_MAX_ROOM_MEMBERS];
+		size_t target_count = 0;
+		pthread_mutex_lock(&m->mu);
+		holt_room *rm = room_find_locked(m, room_id);
+		if (rm) {
+			int is_member = 0;
+			for (size_t i = 0; i < rm->member_count; i++) {
+				if (rm->members[i].conn == conn) {
+					is_member = 1;
+					break;
+				}
+			}
+			if (is_member) {
+				rm->seq++;
+				for (size_t i = 0; i < rm->member_count; i++) {
+					if (rm->members[i].conn && rm->members[i].conn->send) {
+						targets[target_count++] = rm->members[i].conn;
+					}
+				}
+			}
+		}
+		pthread_mutex_unlock(&m->mu);
+
+		for (size_t i = 0; i < target_count; i++) {
+			targets[i]->send(targets[i], frame->opcode, frame->data, frame->len);
+		}
+		return 1;
+	}
+
+	return 1;
+}

@@ -7,3 +7,5 @@ config.js.bak-*
 .env.*
 .vault-pass*
 *.log
+build-c*/
+rust/target/
