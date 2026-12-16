@@ -400,10 +400,10 @@ int holt_on_http(void *module_state, const holt_http_req *req, holt_http_resp *r
 			resp->status = 200;
 			snprintf(resp->content_type, sizeof(resp->content_type), "text/plain; charset=utf-8");
 			holt_http_resp_set_body(resp, key_auth, strlen(key_auth));
-		} else {
-			holt_http_resp_set_json(resp, 404, "{\"error\":\"challenge not found\"}");
+			return 1;
 		}
-		return 1;
+		// Pass through to holyWisp's native ACME HTTP-01 handler when Holt does not hold this token.
+		return 0;
 	}
 
 	// 3. On-demand TLS approval gate (/ask or /internal/ask; fail-closed on X-BYOD-Token).

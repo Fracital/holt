@@ -44,7 +44,8 @@ extern "C" {
 #define HOLT_SITE_BIT_HOLY        (1u << 3)
 #define HOLT_SITE_BIT_KRUNK       (1u << 4)
 #define HOLT_SITE_BIT_HOLYWISP    (1u << 5)
-#define HOLT_SITE_MASK_ALL        0x3Fu
+#define HOLT_SITE_BIT_SPLASH      (1u << 6)
+#define HOLT_SITE_MASK_ALL        0x7Fu
 
 // ---- Shared Redis client ABI (mirrors holyWisp's hw_redis RESP2/RESP3 client) ----------------
 
@@ -244,7 +245,8 @@ enum holt_byod_site {
 	HOLT_SITE_STOMP,
 	HOLT_SITE_HOLY,
 	HOLT_SITE_KRUNK,
-	HOLT_SITE_HOLYWISP // Placeholder for unregistered domains
+	HOLT_SITE_HOLYWISP, // Placeholder for unregistered domains
+	HOLT_SITE_SPLASH
 };
 
 const char *holt_byod_site_name(enum holt_byod_site site);

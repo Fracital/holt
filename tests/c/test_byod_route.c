@@ -135,6 +135,7 @@ static void test_suffix_lookup_sites_mask_and_pubsub(void) {
 	fake_redis_set_route(&fr, "krunk.custom", "krunk");
 	fake_redis_set_route(&fr, "holy.custom", "holy");
 	fake_redis_set_route(&fr, "abs.custom", "abstract");
+	fake_redis_set_route(&fr, "play.splash.example", "splash");
 
 	hw_redis_client *rc = hw_redis_client_wrap(&fr, &FAKE_REDIS_OPS, 0);
 	hw_app_ctx app = {
@@ -156,6 +157,8 @@ static void test_suffix_lookup_sites_mask_and_pubsub(void) {
 	CHECK_EQ(holt_byod_resolve(h, "WWW.KRUNK.CUSTOM:443"), HOLT_SITE_KRUNK);
 	CHECK_EQ(holt_byod_resolve(h, "holy.custom"), HOLT_SITE_HOLY);
 	CHECK_EQ(holt_byod_resolve(h, "abs.custom"), HOLT_SITE_ABSTRACT);
+	CHECK_EQ(holt_byod_resolve(h, "play.splash.example"), HOLT_SITE_SPLASH);
+	CHECK_STR(holt_byod_site_name(HOLT_SITE_SPLASH), "splash");
 	CHECK_EQ(holt_byod_resolve(h, "unregistered.invalid"), HOLT_SITE_HOLYWISP);
 
 	// Fresh cache hit within 30s must not touch Redis again.

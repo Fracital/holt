@@ -624,7 +624,10 @@ static int safe_rel_asset_path(const char *rel) {
 
 static int serve_dist_asset_locked(const holt_mod_state *st, const char *rel_path,
                                    holt_http_resp *resp) {
-	if (!st->dist_real[0] || !safe_rel_asset_path(rel_path)) {
+	// If no Holt dist_dir is configured, pass through to holyWisp's own static host
+	// (so mounting `use holt;` on fracit.al or splash does not intercept their /assets/*).
+	if (!st->dist_real[0]) return 0;
+	if (!safe_rel_asset_path(rel_path)) {
 		holt_http_resp_set_json(resp, 400, "{\"error\":\"invalid asset path\"}");
 		return 1;
 	}
@@ -636,8 +639,7 @@ static int serve_dist_asset_locked(const holt_mod_state *st, const char *rel_pat
 	}
 	char resolved[PATH_MAX];
 	if (realpath(candidate, resolved) == NULL) {
-		holt_http_resp_set_json(resp, 404, "{\"error\":\"asset not found\"}");
-		return 1;
+		return 0; // Not a Holt dist file; let holyWisp's static site handler try.
 	}
 	size_t root_len = strlen(st->dist_real);
 	if (strncmp(resolved, st->dist_real, root_len) != 0 ||

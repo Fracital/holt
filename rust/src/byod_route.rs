@@ -16,6 +16,7 @@ pub enum ByodSite {
     Holy = 3,
     Krunk = 4,
     HolyWisp = 5,
+    Splash = 6,
 }
 
 impl ByodSite {
@@ -27,6 +28,7 @@ impl ByodSite {
             ByodSite::Holy => "holy",
             ByodSite::Krunk => "krunk",
             ByodSite::HolyWisp => "holywisp",
+            ByodSite::Splash => "splash",
         }
     }
 
@@ -37,6 +39,7 @@ impl ByodSite {
             "stomp" => Some(ByodSite::Stomp),
             "holy" => Some(ByodSite::Holy),
             "krunk" => Some(ByodSite::Krunk),
+            "splash" => Some(ByodSite::Splash),
             _ => None,
         }
     }

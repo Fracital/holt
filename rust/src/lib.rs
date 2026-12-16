@@ -40,7 +40,8 @@ pub const HOLT_SITE_BIT_STOMP: u32 = 1 << 2;
 pub const HOLT_SITE_BIT_HOLY: u32 = 1 << 3;
 pub const HOLT_SITE_BIT_KRUNK: u32 = 1 << 4;
 pub const HOLT_SITE_BIT_HOLYWISP: u32 = 1 << 5;
-pub const HOLT_SITE_MASK_ALL: u32 = 0x3F;
+pub const HOLT_SITE_BIT_SPLASH: u32 = 1 << 6;
+pub const HOLT_SITE_MASK_ALL: u32 = 0x7F;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum HoltError {

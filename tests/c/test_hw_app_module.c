@@ -170,6 +170,30 @@ static void run_registry_suite(hw_app_registry *reg, host_redis_mock *rm, host_p
 	CHECK_STR((const char *)resp.body, "tok_hw_1.keyauth");
 	hw_app_http_resp_free(&resp);
 
+	// 2b. Unmatched ACME token and /assets/* (when dist_dir is unset) MUST pass through (rc=0)
+	// so `use holt;` never breaks fracit.al or splash static/ACME routes.
+	hw_app_http_req acme_miss = {
+		.method = "GET",
+		.path = "/.well-known/acme-challenge/not_in_holt",
+		.query = "",
+		.host = "fracit.al",
+		.client_ip = "203.0.113.5",
+	};
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(reg, &acme_miss, &resp), 0);
+	hw_app_http_resp_free(&resp);
+
+	hw_app_http_req site_asset = {
+		.method = "GET",
+		.path = "/assets/app.js",
+		.query = "",
+		.host = "fracit.al",
+		.client_ip = "203.0.113.5",
+	};
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(reg, &site_asset, &resp), 0);
+	hw_app_http_resp_free(&resp);
+
 	// 3. In-process allow_domain() against Redis + Postgres (zero HTTP /ask hop).
 	CHECK_EQ(hw_app_registry_allow_domain(reg, "www.custom.example"), 1);
 	CHECK_EQ(hw_app_registry_allow_domain(reg, "pg-only.example"), 1);

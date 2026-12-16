@@ -21,6 +21,7 @@ const char *holt_byod_site_name(enum holt_byod_site site) {
 	case HOLT_SITE_HOLY:     return "holy";
 	case HOLT_SITE_KRUNK:    return "krunk";
 	case HOLT_SITE_HOLYWISP: return "holywisp";
+	case HOLT_SITE_SPLASH:   return "splash";
 	}
 	return "abstract";
 }
@@ -33,6 +34,7 @@ int holt_byod_site_parse(const char *name, enum holt_byod_site *out) {
 	else if (strcmp(name, "stomp") == 0) s = HOLT_SITE_STOMP;
 	else if (strcmp(name, "holy") == 0) s = HOLT_SITE_HOLY;
 	else if (strcmp(name, "krunk") == 0) s = HOLT_SITE_KRUNK;
+	else if (strcmp(name, "splash") == 0) s = HOLT_SITE_SPLASH;
 	else return 0;
 	if (out) *out = s;
 	return 1;
