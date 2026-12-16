@@ -15,6 +15,9 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
 
 extern const hw_app_module *hw_app_module_v1(void);
 
@@ -287,9 +290,263 @@ static void test_dynamic_so_load(void) {
 	CHECK_EQ(pm.destroyed, 0);
 }
 
+static void write_text_file(const char *path, const char *content) {
+	FILE *fp = fopen(path, "wb");
+	CHECK(fp != NULL, "fopen %s", path);
+	size_t len = strlen(content);
+	CHECK_EQ(fwrite(content, 1, len, fp), len);
+	fclose(fp);
+}
+
+static void test_embed_dist_and_config_json(void) {
+	char tmpdir[] = "/tmp/holt-mod-test-XXXXXX";
+	CHECK(mkdtemp(tmpdir) != NULL, "mkdtemp");
+
+	char dist_dir[256];
+	char assets_dir[280];
+	char idx_path[280];
+	char asset_path[300];
+	char loader_path[280];
+	char cfg_path[280];
+	snprintf(dist_dir, sizeof(dist_dir), "%s/dist", tmpdir);
+	snprintf(assets_dir, sizeof(assets_dir), "%s/dist/assets", tmpdir);
+	snprintf(idx_path, sizeof(idx_path), "%s/dist/index.html", tmpdir);
+	snprintf(asset_path, sizeof(asset_path), "%s/dist/assets/chunk.abc123.js", tmpdir);
+	snprintf(loader_path, sizeof(loader_path), "%s/holt-embed.js", tmpdir);
+	snprintf(cfg_path, sizeof(cfg_path), "%s/holt.json", tmpdir);
+
+	CHECK_EQ(mkdir(dist_dir, 0700), 0);
+	CHECK_EQ(mkdir(assets_dir, 0700), 0);
+	write_text_file(idx_path,
+	                "<!doctype html><html><head><script>window.__k=1;</script></head>"
+	                "<body><div id=\"root\">v1</div></body></html>");
+	write_text_file(asset_path, "console.log('holt-chunk');");
+	write_text_file(loader_path, "window.Holt={mount:function(){}};");
+
+	const char *lic_secret = "test-license-secret-32-chars-minimum-01";
+	const char *sess_secret = "test-session-secret-32-chars-minimum-01";
+	const char *plat_secret = "test-platform-id-secret-32-chars-min-01";
+
+	char cfg_json[2048];
+	snprintf(cfg_json, sizeof(cfg_json),
+	         "{"
+	         "\"byod_token\":\"cfg-byod-secret\","
+	         "\"license_secret\":\"%s\","
+	         "\"session_secret\":\"%s\","
+	         "\"licensing\":true,"
+	         "\"public_origin\":\"https://holt.example\","
+	         "\"dist_dir\":\"%s\","
+	         "\"loader_file\":\"%s\","
+	         "\"platforms\":[{"
+	         "\"id\":\"abulxt\","
+	         "\"name\":\"Abulxt\","
+	         "\"identityNamespace\":\"abulxt\","
+	         "\"trusted\":true,"
+	         "\"chat\":true,"
+	         "\"defaultGuild\":\"123456789012345678\","
+	         "\"issuer\":\"https://abulxt.example\","
+	         "\"secret\":\"%s\","
+	         "\"accountLink\":\"https://abulxt.example/account\","
+	         "\"settingsLink\":\"https://abulxt.example/settings\","
+	         "\"allowedOrigins\":[\"https://abulxt.example\"]"
+	         "}]"
+	         "}",
+	         lic_secret, sess_secret, dist_dir, loader_path, plat_secret);
+	write_text_file(cfg_path, cfg_json);
+
+	char arg_buf[320];
+	snprintf(arg_buf, sizeof(arg_buf), "config=%s", cfg_path);
+	hw_app_host_ctx host = {
+		.abi_version = HW_APP_ABI_VERSION,
+		.redis = NULL,
+		.pg = NULL,
+		.now_ms = NULL,
+		.wall_sec = NULL,
+		.clock_ud = NULL,
+		.arg = arg_buf,
+	};
+
+	hw_app_registry *reg = hw_app_registry_new();
+	CHECK(reg != NULL, "registry_new");
+	char err[256] = "";
+	CHECK_EQ(hw_app_registry_register(reg, hw_app_module_v1(), &host, err, sizeof(err)), 0);
+
+	// 1. GET /holt-embed.js serves loader from disk.
+	hw_app_http_req loader_req = {
+		.method = "GET",
+		.path = "/holt-embed.js",
+		.query = "",
+		.host = "holt.example",
+		.client_ip = "203.0.113.10",
+	};
+	hw_app_http_resp resp;
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(reg, &loader_req, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	CHECK_STR((const char *)resp.body, "window.Holt={mount:function(){}};");
+	hw_app_http_resp_free(&resp);
+
+	// 2. Mint valid license for abulxt.
+	char lic_tok[1024];
+	int64_t now_s = (int64_t)time(NULL);
+	char lic_pay[256];
+	snprintf(lic_pay, sizeof(lic_pay),
+	         "{\"typ\":\"holt-license\",\"lid\":\"abulxt_lid_12345\",\"platform\":\"abulxt\","
+	         "\"iat\":%lld,\"exp\":%lld}",
+	         (long long)(now_s - 10), (long long)(now_s + 3600));
+	CHECK_EQ(holt_jwt_sign_hs256(lic_pay, lic_secret, lic_tok, sizeof(lic_tok)), 0);
+
+	// 3. GET /embed?platform=abulxt&license=<tok> returns HTML with strict CSP + platform block.
+	char embed_q[1200];
+	snprintf(embed_q, sizeof(embed_q), "platform=abulxt&license=%s", lic_tok);
+	hw_app_http_req embed_req = {
+		.method = "GET",
+		.path = "/embed",
+		.query = embed_q,
+		.host = "holt.example",
+		.client_ip = "203.0.113.10",
+	};
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(reg, &embed_req, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr((const char *)resp.body, "id=\"holt-platform\"") != NULL, "platform JSON block");
+	CHECK(strstr((const char *)resp.body, "v1") != NULL, "dist index.html served");
+	int saw_csp = 0;
+	for (size_t i = 0; i < resp.extra_header_count; i++) {
+		if (strncmp(resp.extra_headers[i], "Content-Security-Policy:", 24) == 0 &&
+		    strstr(resp.extra_headers[i], "'sha256-") != NULL &&
+		    strstr(resp.extra_headers[i], "frame-ancestors https://abulxt.example") != NULL) {
+			saw_csp = 1;
+		}
+	}
+	CHECK(saw_csp, "strict hash-based CSP header expected");
+	hw_app_http_resp_free(&resp);
+
+	// 4. GET /assets/chunk.abc123.js and /abulxt/assets/chunk.abc123.js + traversal block.
+	hw_app_http_req asset_req = {
+		.method = "GET",
+		.path = "/abulxt/assets/chunk.abc123.js",
+		.query = "",
+		.host = "holt.example",
+		.client_ip = "203.0.113.10",
+	};
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(reg, &asset_req, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	CHECK_STR((const char *)resp.body, "console.log('holt-chunk');");
+	hw_app_http_resp_free(&resp);
+
+	hw_app_http_req trav_req = {
+		.method = "GET",
+		.path = "/assets/../../etc/passwd",
+		.query = "",
+		.host = "holt.example",
+		.client_ip = "203.0.113.10",
+	};
+	hw_app_http_resp_init(&resp);
+	int trav_rc = hw_app_registry_dispatch_http(reg, &trav_req, &resp);
+	CHECK(trav_rc == 0 || (trav_rc == 1 && (resp.status == 400 || resp.status == 403)),
+	      "path traversal must be blocked (rc=%d status=%d)", trav_rc, resp.status);
+	hw_app_http_resp_free(&resp);
+
+	// 5. GET /abulxt/ (proxy embed page) enforces X-Holt-License and serves proxy HTML.
+	hw_app_header lic_hdr[1] = { { "X-Holt-License", lic_tok } };
+	hw_app_http_req proxy_req = {
+		.method = "GET",
+		.path = "/abulxt/",
+		.query = "",
+		.host = "holt.example",
+		.client_ip = "203.0.113.10",
+		.headers = lic_hdr,
+		.header_count = 1,
+	};
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(reg, &proxy_req, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr((const char *)resp.body, "\"mode\":\"proxy\"") != NULL, "proxy mode JSON");
+	CHECK(strstr((const char *)resp.body, "\"homeGuild\":\"123456789012345678\"") != NULL, "homeGuild");
+	hw_app_http_resp_free(&resp);
+
+	// 6. POST /api/session with HS256 identity token -> Bearer session -> GET /api/me.
+	char id_pay[512];
+	snprintf(id_pay, sizeof(id_pay),
+	         "{\"iss\":\"https://abulxt.example\",\"aud\":\"holt\",\"sub\":\"42\","
+	         "\"iat\":%lld,\"exp\":%lld,\"jti\":\"jti_e2e_1\",\"name\":\"vida\","
+	         "\"email_verified\":true}",
+	         (long long)(now_s - 5), (long long)(now_s + 120));
+	char id_tok[1024];
+	CHECK_EQ(holt_jwt_sign_hs256(id_pay, plat_secret, id_tok, sizeof(id_tok)), 0);
+
+	char sess_body[2400];
+	snprintf(sess_body, sizeof(sess_body),
+	         "{\"platform\":\"abulxt\",\"license\":\"%s\",\"token\":\"%s\"}",
+	         lic_tok, id_tok);
+	hw_app_header orig_hdr[1] = { { "Origin", "https://abulxt.example" } };
+	hw_app_http_req sess_req = {
+		.method = "POST",
+		.path = "/api/session",
+		.query = "",
+		.host = "holt.example",
+		.client_ip = "203.0.113.10",
+		.headers = orig_hdr,
+		.header_count = 1,
+		.body = (const uint8_t *)sess_body,
+		.body_len = strlen(sess_body),
+	};
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(reg, &sess_req, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	char bearer_tok[1024];
+	CHECK_EQ(holt_json_get_string((const char *)resp.body, "session", bearer_tok, sizeof(bearer_tok)),
+	         0);
+	hw_app_http_resp_free(&resp);
+
+	char auth_val[1100];
+	snprintf(auth_val, sizeof(auth_val), "Bearer %s", bearer_tok);
+	hw_app_header me_hdrs[2] = {
+		{ "Origin", "https://abulxt.example" },
+		{ "Authorization", auth_val },
+	};
+	hw_app_http_req me_req = {
+		.method = "GET",
+		.path = "/api/me",
+		.query = "",
+		.host = "holt.example",
+		.client_ip = "203.0.113.10",
+		.headers = me_hdrs,
+		.header_count = 2,
+	};
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(reg, &me_req, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr((const char *)resp.body, "\"key\":\"abulxt:42\"") != NULL, "verified principal");
+	hw_app_http_resp_free(&resp);
+
+	// 7. SIGHUP reload picks up updated dist/index.html.
+	write_text_file(idx_path,
+	                "<!doctype html><html><head><script>window.__k=2;</script></head>"
+	                "<body><div id=\"root\">v2</div></body></html>");
+	CHECK_EQ(hw_app_registry_reload_all(reg, err, sizeof(err)), 0);
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(reg, &proxy_req, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr((const char *)resp.body, "v2") != NULL, "reloaded index.html v2");
+	hw_app_http_resp_free(&resp);
+
+	hw_app_registry_free(reg);
+	unlink(asset_path);
+	unlink(idx_path);
+	unlink(loader_path);
+	unlink(cfg_path);
+	rmdir(assets_dir);
+	rmdir(dist_dir);
+	rmdir(tmpdir);
+}
+
 int main(void) {
 	RUN_CASE(test_static_registration);
 	RUN_CASE(test_dynamic_so_load);
+	RUN_CASE(test_embed_dist_and_config_json);
 	CHECK(g_checks > 0, "no checks ran");
 	return 0;
 }

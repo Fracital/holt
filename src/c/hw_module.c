@@ -4,23 +4,41 @@
  * Exports `const hw_app_module *hw_app_module_v1(void)` for both static bundling in libholt.a
  * and dynamic loading as libhw_holt.so via `use holt;` in holyWisp.
  *
- * Adapts host->redis, host->pg, host->now_ms, host->wall_sec, and host->arg into holt_new()
- * without duplicating connection pools and without destroying borrowed host pools in .destroy.
+ * Consolidates all Holt HTTP/WS services in-process:
+ *   - holt.service: /holt-embed.js, /embed, /api/session, /api/me, OPTIONS /api/..., /assets/...,
+ *     /<platform>/ proxy embed shell + /<platform>/assets/..., /<platform>/_holt/...
+ *   - holt-chat.service: /api/discord/bridge/..., /avatars/<64hex>.webp, /api/platform/<id>/...
+ *   - holt-lab.service: /lab/...
+ *   - Edge domain services: /ask, /internal/ask, /.well-known/acme-challenge/, /room/..., /healthz,
+ *     and direct in-process allow_domain(sni) for holyWisp's on-demand ACME TLS.
+ *
+ * Adapts host->redis, host->pg, host->now_ms, host->wall_sec, and host->arg without duplicating
+ * connection pools and without destroying borrowed host pools in .destroy.
  */
-#include "holt/holt.h"
 #include "holt/chat_service.h"
+#include "holt/embed_policy.h"
+#include "holt/holt.h"
+#include "holt/identity_token.h"
 #include "holt/lab_service.h"
 #include "holywisp/app.h"
+#include "internal.h"
 
+#include <ctype.h>
+#include <limits.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #if defined(__GNUC__) || defined(__clang__)
 #define HOLT_EXPORT __attribute__((visibility("default")))
 #else
 #define HOLT_EXPORT
 #endif
+
+#define HOLT_MOD_MAX_ORIGINS_PER_PLAT 16
+#define HOLT_MOD_MAX_STATIC_BYTES     (4u * 1024u * 1024u)
 
 // ---- Zero-UB forwarding adapters for host->redis and host->pg --------------------------------
 
@@ -139,7 +157,27 @@ static const hw_pg_pool_ops ADAPT_PG_OPS = {
 	.destroy = NULL, // Borrowed from holyWisp: never destroy host->pg
 };
 
-// ---- Module state & config parsing -----------------------------------------------------------
+// ---- Platform storage & static bundle cache --------------------------------------------------
+
+typedef struct plat_backing {
+	char id[33];
+	char name[64];
+	char identity_namespace[33];
+	char default_guild[32];
+	char issuer[128];
+	char secret[128];
+	char hook_secret[128];
+	char token_storage_key[64];
+	char account_link[256];
+	char settings_link[256];
+	char verify_email_link[256];
+	char sign_in_link[256];
+	char origins[HOLT_MOD_MAX_ORIGINS_PER_PLAT][128];
+	const char *origin_ptrs[HOLT_MOD_MAX_ORIGINS_PER_PLAT];
+	size_t origin_count;
+	int trusted;
+	int chat;
+} plat_backing;
 
 typedef struct holt_mod_state {
 	hw_redis_client *redis_wrap;
@@ -149,14 +187,383 @@ typedef struct holt_mod_state {
 	holt_lab_ctx *lab;
 	holt_event_bus *events;
 	holt_rate_limiter *rate_limiter;
+	holt_jti_cache *jti_cache;
+
+	pthread_rwlock_t assets_rw;
+	char config_path[PATH_MAX];
+	char dist_dir[PATH_MAX];
+	char dist_real[PATH_MAX];
+	char loader_file[PATH_MAX];
+	char public_origin[128];
+	char *embed_html;
+	size_t embed_html_len;
+	holt_embed_hashes script_hashes;
+	int has_script_hashes;
+	char *loader_js;
+	size_t loader_js_len;
+
+	plat_backing plat_store[HOLT_MAX_PLATFORMS];
+	holt_embed_platform embed_plats[HOLT_MAX_PLATFORMS];
+	holt_identity_platform id_plats[HOLT_MAX_PLATFORMS];
+	holt_platform_hook hook_plats[HOLT_MAX_PLATFORMS];
+	size_t plat_count;
 } holt_mod_state;
 
-// Parse optional `use holt <arg>;` tokens: e.g. "licensing=0 byod_token=... license_secret=... session_secret=..."
-static void apply_host_arg(holt_config *cfg, const char *arg) {
+// ---- File reading & MIME helpers -------------------------------------------------------------
+
+static char *read_file_bounded(const char *path, size_t max_bytes, size_t *len_out) {
+	if (!path || !*path) return NULL;
+	FILE *fp = fopen(path, "rb");
+	if (!fp) return NULL;
+	struct stat st;
+	if (fstat(fileno(fp), &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0 ||
+	    (uint64_t)st.st_size > max_bytes) {
+		fclose(fp);
+		return NULL;
+	}
+	size_t sz = (size_t)st.st_size;
+	char *buf = malloc(sz + 1u);
+	if (!buf) {
+		fclose(fp);
+		return NULL;
+	}
+	size_t got = sz > 0 ? fread(buf, 1, sz, fp) : 0;
+	fclose(fp);
+	if (got != sz) {
+		free(buf);
+		return NULL;
+	}
+	buf[sz] = '\0';
+	if (len_out) *len_out = sz;
+	return buf;
+}
+
+static const char *mime_for_path(const char *path) {
+	const char *dot = strrchr(path, '.');
+	if (!dot) return "application/octet-stream";
+	if (strcmp(dot, ".js") == 0 || strcmp(dot, ".mjs") == 0) return "text/javascript; charset=utf-8";
+	if (strcmp(dot, ".css") == 0) return "text/css; charset=utf-8";
+	if (strcmp(dot, ".json") == 0) return "application/json; charset=utf-8";
+	if (strcmp(dot, ".wasm") == 0) return "application/wasm";
+	if (strcmp(dot, ".svg") == 0) return "image/svg+xml";
+	if (strcmp(dot, ".png") == 0) return "image/png";
+	if (strcmp(dot, ".webp") == 0) return "image/webp";
+	if (strcmp(dot, ".woff2") == 0) return "font/woff2";
+	if (strcmp(dot, ".html") == 0) return "text/html; charset=utf-8";
+	return "application/octet-stream";
+}
+
+static void reload_static_assets_locked(holt_mod_state *st) {
+	free(st->embed_html);
+	st->embed_html = NULL;
+	st->embed_html_len = 0;
+	st->has_script_hashes = 0;
+	memset(&st->script_hashes, 0, sizeof(st->script_hashes));
+
+	free(st->loader_js);
+	st->loader_js = NULL;
+	st->loader_js_len = 0;
+	st->dist_real[0] = '\0';
+
+	if (st->dist_dir[0]) {
+		if (realpath(st->dist_dir, st->dist_real) != NULL) {
+			char idx_path[PATH_MAX + 32];
+			int n = snprintf(idx_path, sizeof(idx_path), "%s/index.html", st->dist_real);
+			if (n > 0 && (size_t)n < sizeof(idx_path)) {
+				st->embed_html = read_file_bounded(idx_path, HOLT_MOD_MAX_STATIC_BYTES,
+				                                   &st->embed_html_len);
+				if (st->embed_html &&
+				    holt_embed_script_hashes(st->embed_html, st->embed_html_len,
+				                             &st->script_hashes) == 0) {
+					st->has_script_hashes = 1;
+				}
+			}
+		}
+	}
+
+	if (st->loader_file[0]) {
+		st->loader_js = read_file_bounded(st->loader_file, HOLT_MOD_MAX_STATIC_BYTES,
+		                                  &st->loader_js_len);
+	}
+}
+
+// ---- Lightweight JSON array/object loader for HOLT_CONFIG_JSON -------------------------------
+
+static const char *j_ws(const char *p) {
+	while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+	return p;
+}
+
+static const char *j_skip_str(const char *p) {
+	if (*p != '"') return NULL;
+	p++;
+	while (*p && *p != '"') {
+		if (*p == '\\' && p[1]) p += 2;
+		else p++;
+	}
+	return (*p == '"') ? p + 1 : NULL;
+}
+
+static const char *j_skip_val(const char *p) {
+	p = j_ws(p);
+	if (!*p) return NULL;
+	if (*p == '"') return j_skip_str(p);
+	if (*p == '{' || *p == '[') {
+		char stack[32];
+		size_t sp = 0;
+		stack[sp++] = (*p == '{') ? '}' : ']';
+		p++;
+		while (*p && sp > 0) {
+			if (*p == '"') {
+				p = j_skip_str(p);
+				if (!p) return NULL;
+				continue;
+			}
+			if (*p == '{' || *p == '[') {
+				if (sp >= sizeof(stack)) return NULL;
+				stack[sp++] = (*p == '{') ? '}' : ']';
+			} else if (*p == '}' || *p == ']') {
+				if (stack[sp - 1] != *p) return NULL;
+				sp--;
+			}
+			p++;
+		}
+		return (sp == 0) ? p : NULL;
+	}
+	while (*p && *p != ',' && *p != '}' && *p != ']' &&
+	       *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n') {
+		p++;
+	}
+	return p;
+}
+
+static const char *j_find_key(const char *obj, const char *key) {
+	size_t klen = strlen(key);
+	const char *p = j_ws(obj);
+	if (*p != '{') return NULL;
+	p = j_ws(p + 1);
+	if (*p == '}') return NULL;
+	while (*p) {
+		p = j_ws(p);
+		if (*p != '"') return NULL;
+		const char *ks = p + 1;
+		const char *ke = j_skip_str(p);
+		if (!ke) return NULL;
+		size_t flen = (size_t)((ke - 1) - ks);
+		p = j_ws(ke);
+		if (*p != ':') return NULL;
+		p = j_ws(p + 1);
+		if (flen == klen && memcmp(ks, key, klen) == 0) return p;
+		p = j_skip_val(p);
+		if (!p) return NULL;
+		p = j_ws(p);
+		if (*p == ',') {
+			p++;
+			continue;
+		}
+		break;
+	}
+	return NULL;
+}
+
+static size_t j_parse_string_array(const char *arr_start, char *dst_base, size_t stride,
+                                   size_t max_items) {
+	const char *p = j_ws(arr_start);
+	if (*p != '[') return 0;
+	p = j_ws(p + 1);
+	size_t count = 0;
+	while (*p && *p != ']' && count < max_items) {
+		if (*p != '"') break;
+		const char *s = p + 1;
+		const char *e = j_skip_str(p);
+		if (!e) break;
+		size_t slen = (size_t)((e - 1) - s);
+		if (slen > 0 && slen < stride) {
+			char *slot = dst_base + count * stride;
+			memcpy(slot, s, slen);
+			slot[slen] = '\0';
+			count++;
+		}
+		p = j_ws(e);
+		if (*p == ',') p = j_ws(p + 1);
+	}
+	return count;
+}
+
+static void sync_platform_views(holt_mod_state *st, holt_config *cfg) {
+	for (size_t i = 0; i < st->plat_count; i++) {
+		plat_backing *b = &st->plat_store[i];
+		for (size_t j = 0; j < b->origin_count; j++) {
+			b->origin_ptrs[j] = b->origins[j];
+		}
+
+		holt_embed_platform *ep = &st->embed_plats[i];
+		memset(ep, 0, sizeof(*ep));
+		ep->id = b->id;
+		ep->name = b->name[0] ? b->name : b->id;
+		ep->allowed_origins = b->origin_count > 0 ? b->origin_ptrs : NULL;
+		ep->allowed_origin_count = b->origin_count;
+		ep->links.account = b->account_link[0] ? b->account_link : "/account";
+		ep->links.settings = b->settings_link[0] ? b->settings_link : "/settings";
+		ep->links.verify_email = b->verify_email_link[0] ? b->verify_email_link : NULL;
+		ep->links.sign_in = b->sign_in_link[0] ? b->sign_in_link : NULL;
+		ep->token_storage_key = b->token_storage_key[0] ? b->token_storage_key : NULL;
+		ep->chat = b->chat;
+
+		holt_identity_platform *ip = &st->id_plats[i];
+		memset(ip, 0, sizeof(*ip));
+		ip->id = b->id;
+		ip->identity_namespace = b->identity_namespace[0] ? b->identity_namespace : b->id;
+		ip->issuer = b->issuer[0] ? b->issuer : NULL;
+		ip->secret = b->secret[0] ? b->secret : NULL;
+		ip->trusted = b->trusted;
+
+		holt_platform_hook *hp = &st->hook_plats[i];
+		memset(hp, 0, sizeof(*hp));
+		snprintf(hp->platform_id, sizeof(hp->platform_id), "%s", b->id);
+		snprintf(hp->identity_namespace, sizeof(hp->identity_namespace), "%s",
+		         b->identity_namespace[0] ? b->identity_namespace : b->id);
+		snprintf(hp->hook_secret, sizeof(hp->hook_secret), "%s", b->hook_secret);
+		hp->trusted = b->trusted;
+
+		if (cfg && i < HOLT_MAX_PLATFORMS) {
+			holt_platform_config *pc = &cfg->platforms[i];
+			snprintf(pc->id, sizeof(pc->id), "%s", b->id);
+			snprintf(pc->name, sizeof(pc->name), "%s", b->name[0] ? b->name : b->id);
+			snprintf(pc->identity_namespace, sizeof(pc->identity_namespace), "%s",
+			         b->identity_namespace[0] ? b->identity_namespace : b->id);
+			snprintf(pc->default_guild, sizeof(pc->default_guild), "%s", b->default_guild);
+			pc->trusted = b->trusted;
+			pc->chat_enabled = b->chat;
+		}
+	}
+	if (cfg) cfg->platform_count = st->plat_count;
+}
+
+static void load_config_json_file(holt_mod_state *st, holt_config *cfg, const char *path) {
+	size_t flen = 0;
+	char *json = read_file_bounded(path, 512u * 1024u, &flen);
+	if (!json) return;
+
+	(void)holt_json_get_string(json, "byod_token", cfg->byod_token, sizeof(cfg->byod_token));
+	(void)holt_json_get_string(json, "license_secret", cfg->license_secret,
+	                           sizeof(cfg->license_secret));
+	(void)holt_json_get_string(json, "session_secret", cfg->session_secret,
+	                           sizeof(cfg->session_secret));
+	int lic_on = 1;
+	if (holt_json_get_bool(json, "licensing", &lic_on) == 0) {
+		cfg->licensing_enabled = lic_on;
+	}
+	(void)holt_json_get_string(json, "public_origin", st->public_origin, sizeof(st->public_origin));
+	(void)holt_json_get_string(json, "dist_dir", st->dist_dir, sizeof(st->dist_dir));
+	(void)holt_json_get_string(json, "loader_file", st->loader_file, sizeof(st->loader_file));
+
+	const char *plats = j_find_key(json, "platforms");
+	if (plats && *j_ws(plats) == '[') {
+		const char *p = j_ws(j_ws(plats) + 1);
+		while (*p && *p != ']' && st->plat_count < HOLT_MAX_PLATFORMS) {
+			if (*p != '{') break;
+			const char *end = j_skip_val(p);
+			if (!end) break;
+			size_t obj_len = (size_t)(end - p);
+			char *obj = malloc(obj_len + 1u);
+			if (!obj) break;
+			memcpy(obj, p, obj_len);
+			obj[obj_len] = '\0';
+
+			plat_backing *b = &st->plat_store[st->plat_count];
+			memset(b, 0, sizeof(*b));
+			if (holt_json_get_string(obj, "id", b->id, sizeof(b->id)) == 0 && b->id[0]) {
+				(void)holt_json_get_string(obj, "name", b->name, sizeof(b->name));
+				(void)holt_json_get_string(obj, "identityNamespace", b->identity_namespace,
+				                           sizeof(b->identity_namespace));
+				(void)holt_json_get_string(obj, "defaultGuild", b->default_guild,
+				                           sizeof(b->default_guild));
+				(void)holt_json_get_string(obj, "issuer", b->issuer, sizeof(b->issuer));
+				(void)holt_json_get_string(obj, "secret", b->secret, sizeof(b->secret));
+				(void)holt_json_get_string(obj, "hookSecret", b->hook_secret,
+				                           sizeof(b->hook_secret));
+				(void)holt_json_get_string(obj, "tokenStorageKey", b->token_storage_key,
+				                           sizeof(b->token_storage_key));
+				(void)holt_json_get_string(obj, "accountLink", b->account_link,
+				                           sizeof(b->account_link));
+				(void)holt_json_get_string(obj, "settingsLink", b->settings_link,
+				                           sizeof(b->settings_link));
+				(void)holt_json_get_string(obj, "verifyEmailLink", b->verify_email_link,
+				                           sizeof(b->verify_email_link));
+				(void)holt_json_get_string(obj, "signInLink", b->sign_in_link,
+				                           sizeof(b->sign_in_link));
+				(void)holt_json_get_bool(obj, "trusted", &b->trusted);
+				(void)holt_json_get_bool(obj, "chat", &b->chat);
+
+				const char *origs = j_find_key(obj, "allowedOrigins");
+				if (origs) {
+					b->origin_count = j_parse_string_array(
+						origs, &b->origins[0][0], sizeof(b->origins[0]),
+						HOLT_MOD_MAX_ORIGINS_PER_PLAT);
+				}
+				const char *lids = j_find_key(obj, "registeredLids");
+				if (lids) {
+					cfg->platforms[st->plat_count].registered_lid_count = j_parse_string_array(
+						lids, &cfg->platforms[st->plat_count].registered_lids[0][0],
+						sizeof(cfg->platforms[st->plat_count].registered_lids[0]),
+						HOLT_MAX_REGISTERED_LIDS);
+				}
+				st->plat_count++;
+			}
+			free(obj);
+			p = j_ws(end);
+			if (*p == ',') p = j_ws(p + 1);
+		}
+	}
+
+	free(json);
+	sync_platform_views(st, cfg);
+}
+
+// Parse env vars and optional `use holt <arg>;` tokens.
+static void apply_host_arg(holt_mod_state *st, holt_config *cfg, const char *arg) {
+	const char *env_cfg = getenv("HOLT_CONFIG_JSON");
+	const char *env_dist = getenv("HOLT_DIST_DIR");
+	const char *env_loader = getenv("HOLT_LOADER_FILE");
 	const char *env_byod = getenv("HOLT_BYOD_TOKEN");
 	const char *env_lic = getenv("HOLT_LICENSE_SECRET");
 	const char *env_sess = getenv("HOLT_SESSION_SECRET");
 	const char *env_lic_on = getenv("HOLT_LICENSING");
+
+	if (env_cfg && *env_cfg) snprintf(st->config_path, sizeof(st->config_path), "%s", env_cfg);
+	if (env_dist && *env_dist) snprintf(st->dist_dir, sizeof(st->dist_dir), "%s", env_dist);
+	if (env_loader && *env_loader) {
+		snprintf(st->loader_file, sizeof(st->loader_file), "%s", env_loader);
+	}
+
+	if (arg && *arg) {
+		const char *p = arg;
+		while (*p) {
+			while (*p == ' ' || *p == '\t' || *p == ';') p++;
+			if (!*p) break;
+			const char *end = p;
+			while (*end && *end != ' ' && *end != '\t' && *end != ';') end++;
+			size_t tok_len = (size_t)(end - p);
+			const char *eq = memchr(p, '=', tok_len);
+			if (eq) {
+				size_t klen = (size_t)(eq - p);
+				const char *val = eq + 1;
+				size_t vlen = (size_t)(end - val);
+				if (klen == 6 && memcmp(p, "config", 6) == 0 && vlen < sizeof(st->config_path)) {
+					memcpy(st->config_path, val, vlen);
+					st->config_path[vlen] = '\0';
+				}
+			}
+			p = end;
+		}
+	}
+
+	// Load JSON config first so explicit env vars and `use holt ...;` args can override it.
+	if (st->config_path[0]) {
+		load_config_json_file(st, cfg, st->config_path);
+	}
+
 	if (env_byod && *env_byod) snprintf(cfg->byod_token, sizeof(cfg->byod_token), "%s", env_byod);
 	if (env_lic && *env_lic) snprintf(cfg->license_secret, sizeof(cfg->license_secret), "%s", env_lic);
 	if (env_sess && *env_sess) snprintf(cfg->session_secret, sizeof(cfg->session_secret), "%s", env_sess);
@@ -189,10 +596,136 @@ static void apply_host_arg(holt_config *cfg, const char *arg) {
 			           vlen < sizeof(cfg->session_secret)) {
 				memcpy(cfg->session_secret, val, vlen);
 				cfg->session_secret[vlen] = '\0';
+			} else if (klen == 8 && memcmp(p, "dist_dir", 8) == 0 &&
+			           vlen < sizeof(st->dist_dir)) {
+				memcpy(st->dist_dir, val, vlen);
+				st->dist_dir[vlen] = '\0';
+			} else if (klen == 11 && memcmp(p, "loader_file", 11) == 0 &&
+			           vlen < sizeof(st->loader_file)) {
+				memcpy(st->loader_file, val, vlen);
+				st->loader_file[vlen] = '\0';
 			}
 		}
 		p = end;
 	}
+}
+
+// ---- Static /assets/* and proxy-embed /<platform>/ serving -----------------------------------
+
+static int safe_rel_asset_path(const char *rel) {
+	if (!rel || !*rel || rel[0] == '/') return 0;
+	if (strstr(rel, "..") != NULL) return 0;
+	for (const char *p = rel; *p; p++) {
+		unsigned char c = (unsigned char)*p;
+		if (c < 0x20u || c == 0x7fu || c == '\\') return 0;
+	}
+	return 1;
+}
+
+static int serve_dist_asset_locked(const holt_mod_state *st, const char *rel_path,
+                                   holt_http_resp *resp) {
+	if (!st->dist_real[0] || !safe_rel_asset_path(rel_path)) {
+		holt_http_resp_set_json(resp, 400, "{\"error\":\"invalid asset path\"}");
+		return 1;
+	}
+	char candidate[PATH_MAX + 256];
+	int n = snprintf(candidate, sizeof(candidate), "%s/%s", st->dist_real, rel_path);
+	if (n <= 0 || (size_t)n >= sizeof(candidate)) {
+		holt_http_resp_set_json(resp, 400, "{\"error\":\"invalid asset path\"}");
+		return 1;
+	}
+	char resolved[PATH_MAX];
+	if (realpath(candidate, resolved) == NULL) {
+		holt_http_resp_set_json(resp, 404, "{\"error\":\"asset not found\"}");
+		return 1;
+	}
+	size_t root_len = strlen(st->dist_real);
+	if (strncmp(resolved, st->dist_real, root_len) != 0 ||
+	    (resolved[root_len] != '/' && resolved[root_len] != '\0')) {
+		holt_http_resp_set_json(resp, 403, "{\"error\":\"forbidden\"}");
+		return 1;
+	}
+	size_t flen = 0;
+	char *bytes = read_file_bounded(resolved, HOLT_MOD_MAX_STATIC_BYTES, &flen);
+	if (!bytes) {
+		holt_http_resp_set_json(resp, 404, "{\"error\":\"asset not found\"}");
+		return 1;
+	}
+	resp->status = 200;
+	snprintf(resp->content_type, sizeof(resp->content_type), "%s", mime_for_path(resolved));
+	(void)holt_http_resp_set_header(resp, "Cache-Control", "public, max-age=31536000, immutable");
+	(void)holt_http_resp_set_header(resp, "X-Content-Type-Options", "nosniff");
+	int rc = holt_http_resp_set_body(resp, bytes, flen);
+	free(bytes);
+	return rc == 0 ? 1 : -1;
+}
+
+static int serve_proxy_embed_page_locked(const holt_mod_state *st, const holt_http_req *req,
+                                         const char *plat_id, holt_http_resp *resp) {
+	const holt_embed_platform *ep = NULL;
+	const char *home_guild = NULL;
+	for (size_t i = 0; i < st->plat_count; i++) {
+		if (strcmp(st->embed_plats[i].id, plat_id) == 0) {
+			ep = &st->embed_plats[i];
+			home_guild = st->plat_store[i].default_guild[0] ? st->plat_store[i].default_guild : NULL;
+			break;
+		}
+	}
+	if (!ep || !st->embed_html) return 0;
+
+	const char *lic = holt_http_req_header(req, "X-Holt-License");
+	if (holt_check_license(st->holt, plat_id, lic, NULL) != HOLT_LIC_OK) {
+		resp->status = 403;
+		snprintf(resp->content_type, sizeof(resp->content_type), "text/plain; charset=utf-8");
+		static const char UNLIC[] =
+			"This site is not licensed to embed this chat, or its license has expired or been revoked.";
+		holt_http_resp_set_body(resp, UNLIC, sizeof(UNLIC) - 1u);
+		return 1;
+	}
+
+	char csp[1024];
+	const holt_embed_hashes *hashes = st->has_script_hashes ? &st->script_hashes : NULL;
+	if (holt_embed_csp(ep, hashes, HOLT_EMBED_PROXY, csp, sizeof(csp)) < 0) {
+		holt_http_resp_set_json(resp, 500, "{\"error\":\"csp build failed\"}");
+		return 1;
+	}
+
+	char block[2048];
+	int blen = holt_embed_platform_block(ep, HOLT_EMBED_PROXY, home_guild, block, sizeof(block));
+	if (blen < 0) {
+		holt_http_resp_set_json(resp, 500, "{\"error\":\"platform block failed\"}");
+		return 1;
+	}
+
+	const char *head_close = strstr(st->embed_html, "</head>");
+	size_t out_len = st->embed_html_len + (size_t)blen + 1u;
+	char *html = malloc(out_len + 1u);
+	if (!html) return -1;
+
+	if (head_close) {
+		size_t pre = (size_t)(head_close - st->embed_html);
+		size_t post = st->embed_html_len - pre;
+		memcpy(html, st->embed_html, pre);
+		memcpy(html + pre, block, (size_t)blen);
+		html[pre + (size_t)blen] = '\n';
+		memcpy(html + pre + (size_t)blen + 1u, head_close, post);
+		html[out_len] = '\0';
+	} else {
+		memcpy(html, block, (size_t)blen);
+		memcpy(html + (size_t)blen, st->embed_html, st->embed_html_len);
+		out_len = (size_t)blen + st->embed_html_len;
+		html[out_len] = '\0';
+	}
+
+	resp->status = 200;
+	snprintf(resp->content_type, sizeof(resp->content_type), "text/html; charset=utf-8");
+	(void)holt_http_resp_set_header(resp, "Content-Security-Policy", csp);
+	(void)holt_http_resp_set_header(resp, "Cache-Control", "no-store");
+	(void)holt_http_resp_set_header(resp, "X-Content-Type-Options", "nosniff");
+	(void)holt_http_resp_set_header(resp, "Referrer-Policy", "strict-origin-when-cross-origin");
+	int rc = holt_http_resp_set_body(resp, html, out_len);
+	free(html);
+	return rc == 0 ? 1 : -1;
 }
 
 // ---- hw_app_module callbacks -----------------------------------------------------------------
@@ -208,10 +741,12 @@ static void *mod_init(const hw_app_host_ctx *host, char *err, size_t err_cap) {
 		if (err && err_cap) snprintf(err, err_cap, "holt: out of memory");
 		return NULL;
 	}
+	pthread_rwlock_init(&st->assets_rw, NULL);
 
 	if (host->redis) {
 		st->redis_wrap = hw_redis_client_wrap(host->redis, &ADAPT_REDIS_OPS, 0);
 		if (!st->redis_wrap) {
+			pthread_rwlock_destroy(&st->assets_rw);
 			free(st);
 			if (err && err_cap) snprintf(err, err_cap, "holt: failed to wrap host redis");
 			return NULL;
@@ -221,6 +756,7 @@ static void *mod_init(const hw_app_host_ctx *host, char *err, size_t err_cap) {
 		st->pg_wrap = hw_pg_pool_wrap(host->pg, &ADAPT_PG_OPS, 0);
 		if (!st->pg_wrap) {
 			hw_redis_client_free(st->redis_wrap);
+			pthread_rwlock_destroy(&st->assets_rw);
 			free(st);
 			if (err && err_cap) snprintf(err, err_cap, "holt: failed to wrap host pg pool");
 			return NULL;
@@ -236,20 +772,26 @@ static void *mod_init(const hw_app_host_ctx *host, char *err, size_t err_cap) {
 
 	holt_config cfg;
 	holt_config_defaults(&cfg);
-	apply_host_arg(&cfg, host->arg);
+	apply_host_arg(st, &cfg, host->arg);
+	reload_static_assets_locked(st);
 
 	st->holt = holt_new(&cfg, &st->app);
 	if (!st->holt) {
+		free(st->embed_html);
+		free(st->loader_js);
 		hw_pg_pool_free(st->pg_wrap);
 		hw_redis_client_free(st->redis_wrap);
+		pthread_rwlock_destroy(&st->assets_rw);
 		free(st);
 		if (err && err_cap) snprintf(err, err_cap, "holt: holt_new failed");
 		return NULL;
 	}
 	holt_bind_app(st->holt, &st->app);
+
 	holt_lab_config lab_cfg;
 	memset(&lab_cfg, 0, sizeof(lab_cfg));
 	st->lab = holt_lab_new(&lab_cfg);
+
 	holt_event_bus_config ev_cfg;
 	memset(&ev_cfg, 0, sizeof(ev_cfg));
 	ev_cfg.redis = st->redis_wrap;
@@ -257,6 +799,7 @@ static void *mod_init(const hw_app_host_ctx *host, char *err, size_t err_cap) {
 	ev_cfg.persist_event_log = 1;
 	st->events = holt_event_bus_new(&ev_cfg);
 	st->rate_limiter = holt_rate_limiter_new(4096, 60, 60000);
+	st->jti_cache = holt_jti_cache_new(0);
 	return st;
 }
 
@@ -286,10 +829,65 @@ static int mod_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp
 	holt_http_resp hresp;
 	holt_http_resp_init(&hresp);
 	int rc = 0;
-	// Dispatch across consolidated Holt services: holt-lab, holt-chat, and core holt.
-	if (st->lab && strncmp(hreq.path, "/lab/", 5) == 0) {
+
+	// 1. holt-lab.service (/lab/*)
+	if (st->lab && (strncmp(hreq.path, "/lab/", 5) == 0 || strcmp(hreq.path, "/lab") == 0)) {
 		rc = holt_lab_on_http(st->lab, &hreq, &hresp);
 	}
+
+	// 2. holt.service iframe embed & API (/holt-embed.js, /embed, OPTIONS /api/*, /api/session, /api/me)
+	if (rc == 0 && (strcmp(hreq.path, "/holt-embed.js") == 0 ||
+	                strcmp(hreq.path, "/embed") == 0 ||
+	                strcmp(hreq.path, "/api/session") == 0 ||
+	                strcmp(hreq.path, "/api/me") == 0 ||
+	                (strcmp(hreq.method, "OPTIONS") == 0 && strncmp(hreq.path, "/api/", 5) == 0))) {
+		pthread_rwlock_rdlock(&st->assets_rw);
+		holt_embed_service_cfg esvc;
+		memset(&esvc, 0, sizeof(esvc));
+		esvc.holt = st->holt;
+		esvc.platforms = st->plat_count > 0 ? st->embed_plats : NULL;
+		esvc.id_platforms = st->plat_count > 0 ? st->id_plats : NULL;
+		esvc.platform_count = st->plat_count;
+		esvc.jti_cache = st->jti_cache;
+		esvc.public_origin = st->public_origin[0] ? st->public_origin : NULL;
+		esvc.loader_js = st->loader_js;
+		esvc.loader_js_len = st->loader_js_len;
+		esvc.embed_html = st->embed_html;
+		esvc.embed_html_len = st->embed_html_len;
+		esvc.script_hashes = st->has_script_hashes ? &st->script_hashes : NULL;
+		rc = holt_embed_handle_http(&esvc, &hreq, &hresp);
+		pthread_rwlock_unlock(&st->assets_rw);
+	}
+
+	// 3. Static build assets (/assets/*) and proxy-embedded platform pages (/<platform>/, /<platform>/assets/*)
+	if (rc == 0 && strcmp(hreq.method, "GET") == 0 && strncmp(hreq.path, "/assets/", 8) == 0) {
+		pthread_rwlock_rdlock(&st->assets_rw);
+		rc = serve_dist_asset_locked(st, hreq.path + 1, &hresp);
+		pthread_rwlock_unlock(&st->assets_rw);
+	}
+	if (rc == 0 && strcmp(hreq.method, "GET") == 0 && hreq.path[0] == '/') {
+		const char *slash = strchr(hreq.path + 1, '/');
+		if (slash) {
+			size_t plen = (size_t)(slash - (hreq.path + 1));
+			if (plen > 0 && plen <= 32) {
+				char plat_id[33];
+				memcpy(plat_id, hreq.path + 1, plen);
+				plat_id[plen] = '\0';
+				if (strcmp(slash, "/") == 0) {
+					pthread_rwlock_rdlock(&st->assets_rw);
+					rc = serve_proxy_embed_page_locked(st, &hreq, plat_id, &hresp);
+					pthread_rwlock_unlock(&st->assets_rw);
+				} else if (strncmp(slash, "/assets/", 8) == 0 &&
+				           holt_find_platform(st->holt, plat_id) != NULL) {
+					pthread_rwlock_rdlock(&st->assets_rw);
+					rc = serve_dist_asset_locked(st, slash + 1, &hresp);
+					pthread_rwlock_unlock(&st->assets_rw);
+				}
+			}
+		}
+	}
+
+	// 4. holt-chat.service (/api/discord/bridge/*, /avatars/<64hex>.webp, /api/platform/*)
 	if (rc == 0 && (strncmp(hreq.path, "/api/discord/bridge/", 20) == 0 ||
 	                strncmp(hreq.path, "/avatars/", 9) == 0 ||
 	                strncmp(hreq.path, "/api/platform/", 14) == 0)) {
@@ -302,11 +900,16 @@ static int mod_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp
 		chat_cfg.now_ms = st->app.now_ms;
 		chat_cfg.wall_sec = st->app.wall_sec;
 		chat_cfg.clock_ud = st->app.clock_ud;
+		chat_cfg.platforms = st->plat_count > 0 ? st->hook_plats : NULL;
+		chat_cfg.platform_count = st->plat_count;
 		rc = holt_chat_handle_http(&chat_cfg, &hreq, &hresp);
 	}
+
+	// 5. Core holt routes (/healthz, /.well-known/acme-challenge/, /ask, /room/*, /<platform>/_holt/*)
 	if (rc == 0) {
 		rc = holt_on_http(st->holt, &hreq, &hresp);
 	}
+
 	if (rc == 1) {
 		resp->status = hresp.status;
 		snprintf(resp->content_type, sizeof(resp->content_type), "%s", hresp.content_type);
@@ -316,8 +919,6 @@ static int mod_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp
 			snprintf(resp->extra_headers[i], sizeof(resp->extra_headers[0]), "%s",
 			         hresp.extra_headers[i]);
 		}
-		// Copy small bodies into resp->inline_body (zero malloc/free); for larger bodies,
-		// transfer heap ownership without ever freeing resp->inline_body.
 		if (hresp.body_len < HW_APP_INLINE_BODY) {
 			if (resp->body && resp->body != resp->inline_body) free(resp->body);
 			if (hresp.body_len > 0 && hresp.body) {
@@ -417,19 +1018,26 @@ static int mod_on_reload(void *state, char *err, size_t err_cap) {
 	(void)err;
 	(void)err_cap;
 	if (!st || !st->holt) return -1;
-	// Refresh BYOD routing fresh TTLs (preserving 24h stale fallback) and TLS domain gate cache.
+	// Refresh BYOD routing fresh TTLs, TLS domain gate cache, and on-disk embed shell / loader.
 	holt_byod_invalidate(st->holt, NULL);
 	holt_domain_gate_invalidate(st->holt, NULL);
+	pthread_rwlock_wrlock(&st->assets_rw);
+	reload_static_assets_locked(st);
+	pthread_rwlock_unlock(&st->assets_rw);
 	return 0;
 }
 
 static void mod_destroy(void *state) {
 	holt_mod_state *st = (holt_mod_state *)state;
 	if (!st) return;
+	holt_jti_cache_free(st->jti_cache);
 	holt_rate_limiter_free(st->rate_limiter);
 	holt_event_bus_free(st->events);
 	holt_lab_free(st->lab);
 	holt_free(st->holt);
+	free(st->embed_html);
+	free(st->loader_js);
+	pthread_rwlock_destroy(&st->assets_rw);
 	// Free non-owning wrappers only; host->pg and host->redis remain owned by holyWisp.
 	hw_pg_pool_free(st->pg_wrap);
 	hw_redis_client_free(st->redis_wrap);
@@ -445,15 +1053,19 @@ static const hw_app_module HOLT_MODULE = {
 		"/internal/ask",
 		"/room/",
 		"/systemya",
+		"/abulxt",
+		"/abstract",
+		"/fracital",
 		"/lab/",
 		"/api/",
 		"/avatars/",
+		"/assets/",
 		"/embed",
 		"/holt-embed.js",
 		"/.well-known/acme-challenge/",
 		"/healthz",
 	},
-	.default_mount_count = 12,
+	.default_mount_count = 16,
 	.init = mod_init,
 	.on_http = mod_on_http,
 	.on_ws = mod_on_ws,
