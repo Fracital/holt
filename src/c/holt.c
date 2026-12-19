@@ -176,7 +176,8 @@ holt_ctx *holt_new(const holt_config *cfg, hw_app_ctx *app) {
 	h->gate = holt_domain_gate_new(&h->cfg.gate, h);
 	h->rooms = holt_room_mgr_new();
 	h->filters = holt_filter_engine_new(h);
-	if (!h->byod || !h->gate || !h->rooms || !h->filters) {
+	h->guard = holt_guard_state_new();
+	if (!h->byod || !h->gate || !h->rooms || !h->filters || !h->guard) {
 		holt_free(h);
 		return NULL;
 	}
@@ -185,6 +186,7 @@ holt_ctx *holt_new(const holt_config *cfg, hw_app_ctx *app) {
 
 void holt_free(holt_ctx *h) {
 	if (!h) return;
+	holt_guard_state_free(h->guard);
 	holt_filter_engine_free(h->filters);
 	holt_room_mgr_free(h->rooms);
 	holt_domain_gate_free(h->gate);
@@ -523,7 +525,8 @@ int holt_on_http(void *module_state, const holt_http_req *req, holt_http_resp *r
 			holt_http_resp_set_json(resp, 403, "{\"error\":\"banned\"}");
 			return 1;
 		}
-		if (strncmp(path, "/_holt/api/filter/", 18) == 0) {
+		if (strncmp(path, "/_holt/api/filter/", 18) == 0 ||
+		    strncmp(path, "/_holt/api/t/", 13) == 0) {
 			if (holt_filter_handle_http(h, req, resp)) return 1;
 		}
 		const char *lic = holt_http_req_header(req, "X-Holt-License");

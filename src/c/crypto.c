@@ -6,10 +6,13 @@
 
 #include <ctype.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/random.h>
+#include <unistd.h>
 
 // ---- SHA-256 (FIPS 180-4) --------------------------------------------------------------------
 
@@ -629,5 +632,283 @@ int holt_jwt_verify_hs256(const char *token, const char *secret, char *payload_o
 	if (dec_len <= 0) return -1;
 	payload_out[dec_len] = '\0';
 	if (!json_is_object(payload_out, (size_t)dec_len)) return -1;
+	return 0;
+}
+
+// ---- OS CSPRNG --------------------------------------------------------------------------------
+
+int holt_rand_bytes(uint8_t *out, size_t len) {
+	if (!out && len > 0) return -1;
+	size_t off = 0;
+	while (off < len) {
+		ssize_t r = getrandom(out + off, len - off, 0);
+		if (r > 0) {
+			off += (size_t)r;
+			continue;
+		}
+		if (r < 0 && errno == EINTR) continue;
+		break;
+	}
+	if (off == len) return 0;
+	int fd = open("/dev/urandom", O_RDONLY);
+	if (fd < 0) return -1;
+	while (off < len) {
+		ssize_t r = read(fd, out + off, len - off);
+		if (r > 0) {
+			off += (size_t)r;
+			continue;
+		}
+		if (r < 0 && errno == EINTR) continue;
+		close(fd);
+		return -1;
+	}
+	close(fd);
+	return 0;
+}
+
+// ---- RFC 8439 ChaCha20-Poly1305 AEAD (matches holywisp/aead.h byte-for-byte) ------------------
+
+static inline uint32_t cc_rotl32(uint32_t v, unsigned n) {
+	return (v << n) | (v >> (32u - n));
+}
+
+static inline uint32_t cc_load32_le(const uint8_t *p) {
+	return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static inline void cc_store32_le(uint8_t *p, uint32_t v) {
+	p[0] = (uint8_t)(v);
+	p[1] = (uint8_t)(v >> 8);
+	p[2] = (uint8_t)(v >> 16);
+	p[3] = (uint8_t)(v >> 24);
+}
+
+static inline void cc_store64_le(uint8_t *p, uint64_t v) {
+	cc_store32_le(p, (uint32_t)(v & 0xffffffffu));
+	cc_store32_le(p + 4, (uint32_t)(v >> 32));
+}
+
+static void cc_qround(uint32_t s[16], int a, int b, int c, int d) {
+	s[a] += s[b]; s[d] = cc_rotl32(s[d] ^ s[a], 16u);
+	s[c] += s[d]; s[b] = cc_rotl32(s[b] ^ s[c], 12u);
+	s[a] += s[b]; s[d] = cc_rotl32(s[d] ^ s[a], 8u);
+	s[c] += s[d]; s[b] = cc_rotl32(s[b] ^ s[c], 7u);
+}
+
+static void cc_block(const uint8_t key[32], uint32_t counter, const uint8_t nonce[12],
+                     uint8_t out[64]) {
+	uint32_t init[16];
+	init[0] = 0x61707865u;
+	init[1] = 0x3320646eu;
+	init[2] = 0x79622d32u;
+	init[3] = 0x6b206574u;
+	for (int i = 0; i < 8; i++) init[4 + i] = cc_load32_le(key + i * 4);
+	init[12] = counter;
+	init[13] = cc_load32_le(nonce + 0);
+	init[14] = cc_load32_le(nonce + 4);
+	init[15] = cc_load32_le(nonce + 8);
+
+	uint32_t s[16];
+	memcpy(s, init, sizeof(s));
+	for (int i = 0; i < 10; i++) {
+		cc_qround(s, 0, 4, 8, 12);
+		cc_qround(s, 1, 5, 9, 13);
+		cc_qround(s, 2, 6, 10, 14);
+		cc_qround(s, 3, 7, 11, 15);
+		cc_qround(s, 0, 5, 10, 15);
+		cc_qround(s, 1, 6, 11, 12);
+		cc_qround(s, 2, 7, 8, 13);
+		cc_qround(s, 3, 4, 9, 14);
+	}
+	for (int i = 0; i < 16; i++) cc_store32_le(out + i * 4, s[i] + init[i]);
+	holt_secure_zero(s, sizeof(s));
+	holt_secure_zero(init, sizeof(init));
+}
+
+static void cc_xor(const uint8_t key[32], uint32_t counter, const uint8_t nonce[12],
+                   const uint8_t *in, uint8_t *out, size_t len) {
+	uint8_t blk[64];
+	size_t off = 0;
+	while (off < len) {
+		cc_block(key, counter++, nonce, blk);
+		size_t chunk = len - off < 64 ? len - off : 64;
+		for (size_t i = 0; i < chunk; i++) out[off + i] = (uint8_t)(in[off + i] ^ blk[i]);
+		off += chunk;
+	}
+	holt_secure_zero(blk, sizeof(blk));
+}
+
+// Poly1305 (radix 2^26, constant-time, RFC 8439 section 2.5).
+typedef struct p1305_ctx {
+	uint32_t r[5];
+	uint32_t h[5];
+	uint32_t pad[4];
+	uint8_t buf[16];
+	size_t leftover;
+} p1305_ctx;
+
+static void p1305_init(p1305_ctx *st, const uint8_t key[32]) {
+	memset(st, 0, sizeof(*st));
+	st->r[0] = (cc_load32_le(key + 0)) & 0x3ffffffu;
+	st->r[1] = (cc_load32_le(key + 3) >> 2) & 0x3ffff03u;
+	st->r[2] = (cc_load32_le(key + 6) >> 4) & 0x3ffc0ffu;
+	st->r[3] = (cc_load32_le(key + 9) >> 6) & 0x3f03fffu;
+	st->r[4] = (cc_load32_le(key + 12) >> 8) & 0x00fffffu;
+	st->pad[0] = cc_load32_le(key + 16);
+	st->pad[1] = cc_load32_le(key + 20);
+	st->pad[2] = cc_load32_le(key + 24);
+	st->pad[3] = cc_load32_le(key + 28);
+}
+
+static void p1305_blocks(p1305_ctx *st, const uint8_t *m, size_t bytes, int is_final) {
+	const uint32_t hibit = is_final ? 0u : (1u << 24);
+	uint32_t r0 = st->r[0], r1 = st->r[1], r2 = st->r[2], r3 = st->r[3], r4 = st->r[4];
+	uint32_t s1 = r1 * 5u, s2 = r2 * 5u, s3 = r3 * 5u, s4 = r4 * 5u;
+	uint32_t h0 = st->h[0], h1 = st->h[1], h2 = st->h[2], h3 = st->h[3], h4 = st->h[4];
+
+	while (bytes >= 16) {
+		h0 += (cc_load32_le(m + 0)) & 0x3ffffffu;
+		h1 += (cc_load32_le(m + 3) >> 2) & 0x3ffffffu;
+		h2 += (cc_load32_le(m + 6) >> 4) & 0x3ffffffu;
+		h3 += (cc_load32_le(m + 9) >> 6) & 0x3ffffffu;
+		h4 += (cc_load32_le(m + 12) >> 8) | hibit;
+
+		uint64_t d0 = (uint64_t)h0 * r0 + (uint64_t)h1 * s4 + (uint64_t)h2 * s3 + (uint64_t)h3 * s2 + (uint64_t)h4 * s1;
+		uint64_t d1 = (uint64_t)h0 * r1 + (uint64_t)h1 * r0 + (uint64_t)h2 * s4 + (uint64_t)h3 * s3 + (uint64_t)h4 * s2;
+		uint64_t d2 = (uint64_t)h0 * r2 + (uint64_t)h1 * r1 + (uint64_t)h2 * r0 + (uint64_t)h3 * s4 + (uint64_t)h4 * s3;
+		uint64_t d3 = (uint64_t)h0 * r3 + (uint64_t)h1 * r2 + (uint64_t)h2 * r1 + (uint64_t)h3 * r0 + (uint64_t)h4 * s4;
+		uint64_t d4 = (uint64_t)h0 * r4 + (uint64_t)h1 * r3 + (uint64_t)h2 * r2 + (uint64_t)h3 * r1 + (uint64_t)h4 * r0;
+
+		uint32_t c = (uint32_t)(d0 >> 26); h0 = (uint32_t)d0 & 0x3ffffffu;
+		d1 += c; c = (uint32_t)(d1 >> 26); h1 = (uint32_t)d1 & 0x3ffffffu;
+		d2 += c; c = (uint32_t)(d2 >> 26); h2 = (uint32_t)d2 & 0x3ffffffu;
+		d3 += c; c = (uint32_t)(d3 >> 26); h3 = (uint32_t)d3 & 0x3ffffffu;
+		d4 += c; c = (uint32_t)(d4 >> 26); h4 = (uint32_t)d4 & 0x3ffffffu;
+		h0 += c * 5u; c = h0 >> 26; h0 &= 0x3ffffffu;
+		h1 += c;
+
+		m += 16;
+		bytes -= 16;
+	}
+	st->h[0] = h0; st->h[1] = h1; st->h[2] = h2; st->h[3] = h3; st->h[4] = h4;
+}
+
+static void p1305_update(p1305_ctx *st, const uint8_t *m, size_t bytes) {
+	if (st->leftover > 0) {
+		size_t want = 16 - st->leftover;
+		if (want > bytes) want = bytes;
+		memcpy(st->buf + st->leftover, m, want);
+		bytes -= want;
+		m += want;
+		st->leftover += want;
+		if (st->leftover < 16) return;
+		p1305_blocks(st, st->buf, 16, 0);
+		st->leftover = 0;
+	}
+	if (bytes >= 16) {
+		size_t want = bytes & ~((size_t)15);
+		p1305_blocks(st, m, want, 0);
+		m += want;
+		bytes -= want;
+	}
+	if (bytes > 0) {
+		memcpy(st->buf + st->leftover, m, bytes);
+		st->leftover += bytes;
+	}
+}
+
+static void p1305_pad16(p1305_ctx *st, size_t len) {
+	static const uint8_t zeros[16] = { 0 };
+	size_t rem = len & 15u;
+	if (rem != 0) p1305_update(st, zeros, 16 - rem);
+}
+
+static void p1305_finish(p1305_ctx *st, uint8_t tag[16]) {
+	if (st->leftover > 0) {
+		size_t i = st->leftover;
+		st->buf[i++] = 1;
+		while (i < 16) st->buf[i++] = 0;
+		p1305_blocks(st, st->buf, 16, 1);
+	}
+	uint32_t h0 = st->h[0], h1 = st->h[1], h2 = st->h[2], h3 = st->h[3], h4 = st->h[4];
+	uint32_t c = h1 >> 26; h1 &= 0x3ffffffu;
+	h2 += c; c = h2 >> 26; h2 &= 0x3ffffffu;
+	h3 += c; c = h3 >> 26; h3 &= 0x3ffffffu;
+	h4 += c; c = h4 >> 26; h4 &= 0x3ffffffu;
+	h0 += c * 5u; c = h0 >> 26; h0 &= 0x3ffffffu;
+	h1 += c;
+
+	uint32_t g0 = h0 + 5u; c = g0 >> 26; g0 &= 0x3ffffffu;
+	uint32_t g1 = h1 + c; c = g1 >> 26; g1 &= 0x3ffffffu;
+	uint32_t g2 = h2 + c; c = g2 >> 26; g2 &= 0x3ffffffu;
+	uint32_t g3 = h3 + c; c = g3 >> 26; g3 &= 0x3ffffffu;
+	uint32_t g4 = h4 + c - (1u << 26);
+
+	uint32_t mask = (g4 >> 31) - 1u;
+	g0 &= mask; g1 &= mask; g2 &= mask; g3 &= mask; g4 &= mask;
+	mask = ~mask;
+	h0 = (h0 & mask) | g0;
+	h1 = (h1 & mask) | g1;
+	h2 = (h2 & mask) | g2;
+	h3 = (h3 & mask) | g3;
+	h4 = (h4 & mask) | g4;
+
+	h0 = (h0 | (h1 << 26)) & 0xffffffffu;
+	h1 = ((h1 >> 6) | (h2 << 20)) & 0xffffffffu;
+	h2 = ((h2 >> 12) | (h3 << 14)) & 0xffffffffu;
+	h3 = ((h3 >> 18) | (h4 << 8)) & 0xffffffffu;
+
+	uint64_t f = (uint64_t)h0 + st->pad[0]; h0 = (uint32_t)f;
+	f = (uint64_t)h1 + st->pad[1] + (f >> 32); h1 = (uint32_t)f;
+	f = (uint64_t)h2 + st->pad[2] + (f >> 32); h2 = (uint32_t)f;
+	f = (uint64_t)h3 + st->pad[3] + (f >> 32); h3 = (uint32_t)f;
+
+	cc_store32_le(tag + 0, h0);
+	cc_store32_le(tag + 4, h1);
+	cc_store32_le(tag + 8, h2);
+	cc_store32_le(tag + 12, h3);
+	holt_secure_zero(st, sizeof(*st));
+}
+
+static void cc_mac(const uint8_t key[32], const uint8_t nonce[12],
+                   const uint8_t *aad, size_t aad_len,
+                   const uint8_t *ct, size_t ct_len, uint8_t tag[16]) {
+	uint8_t otk[64];
+	cc_block(key, 0u, nonce, otk);
+	p1305_ctx st;
+	p1305_init(&st, otk);
+	holt_secure_zero(otk, sizeof(otk));
+	if (aad_len > 0) {
+		p1305_update(&st, aad, aad_len);
+		p1305_pad16(&st, aad_len);
+	}
+	if (ct_len > 0) {
+		p1305_update(&st, ct, ct_len);
+		p1305_pad16(&st, ct_len);
+	}
+	uint8_t lens[16];
+	cc_store64_le(lens + 0, (uint64_t)aad_len);
+	cc_store64_le(lens + 8, (uint64_t)ct_len);
+	p1305_update(&st, lens, sizeof(lens));
+	p1305_finish(&st, tag);
+}
+
+void holt_chacha20poly1305_seal(const uint8_t key[32], const uint8_t nonce[12],
+                                const uint8_t *aad, size_t aad_len,
+                                const uint8_t *in, size_t len, uint8_t *out) {
+	if (len > 0) cc_xor(key, 1u, nonce, in, out, len);
+	cc_mac(key, nonce, aad, aad_len, out, len, out + len);
+}
+
+int holt_chacha20poly1305_open(const uint8_t key[32], const uint8_t nonce[12],
+                               const uint8_t *aad, size_t aad_len,
+                               const uint8_t *in, size_t len, uint8_t *out) {
+	uint8_t want[16];
+	cc_mac(key, nonce, aad, aad_len, in, len, want);
+	if (!holt_ct_equal(want, in + len, 16)) {
+		if (len > 0) holt_secure_zero(out, len);
+		return -1;
+	}
+	if (len > 0) cc_xor(key, 1u, nonce, in, out, len);
 	return 0;
 }

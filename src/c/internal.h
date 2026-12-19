@@ -4,6 +4,7 @@
 #ifndef HOLT_INTERNAL_H
 #define HOLT_INTERNAL_H
 
+#include "holt/client_guard.h"
 #include "holt/filter_check.h"
 #include "holt/holt.h"
 
@@ -25,6 +26,17 @@ void holt_hmac_sha256(const uint8_t *key, size_t key_len, const uint8_t *data, s
                       uint8_t out[HOLT_SHA256_LEN]);
 int holt_ct_equal(const void *a, const void *b, size_t len);
 void holt_secure_zero(void *ptr, size_t len);
+int holt_rand_bytes(uint8_t *out, size_t len);
+
+// RFC 8439 ChaCha20-Poly1305 AEAD (matches holywisp/aead.h byte-for-byte).
+// Seal writes len bytes of ciphertext followed by 16-byte tag into out.
+// Open reads len+16 bytes from in, writes len bytes into out, returns 0 or -1 on bad tag.
+void holt_chacha20poly1305_seal(const uint8_t key[32], const uint8_t nonce[12],
+                                const uint8_t *aad, size_t aad_len,
+                                const uint8_t *in, size_t len, uint8_t *out);
+int holt_chacha20poly1305_open(const uint8_t key[32], const uint8_t nonce[12],
+                               const uint8_t *aad, size_t aad_len,
+                               const uint8_t *in, size_t len, uint8_t *out);
 // Safe literal "%s" substitution for Redis key patterns (rejects any other '%' specifier).
 int holt_format_key_pattern(const char *pat, const char *val, char *out, size_t out_cap);
 
@@ -88,6 +100,7 @@ struct holt_ctx {
 	holt_domain_gate *gate;
 	holt_room_mgr *rooms;
 	holt_filter_engine *filters;
+	holt_guard_state *guard;
 };
 
 // Platform lookup helper (holt.c).

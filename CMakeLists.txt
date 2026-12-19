@@ -70,6 +70,7 @@ set(HOLT_CORE_SOURCES
   src/c/bridge_db.c
   src/c/byod_route.c
   src/c/chat_service.c
+  src/c/client_guard.c
   src/c/crypto.c
   src/c/domain_gate.c
   src/c/embed_policy.c
@@ -129,6 +130,7 @@ if(HOLT_BUILD_TESTS)
     test_embed_policy
     test_filter_check
     test_chat_service
+    test_client_guard
     test_lab_service
   )
 
