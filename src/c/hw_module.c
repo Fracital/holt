@@ -26,6 +26,7 @@
 #include "internal.h"
 
 #include <ctype.h>
+#include <dirent.h>
 #include <dlfcn.h>
 #include <limits.h>
 #include <pthread.h>
@@ -33,6 +34,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #if defined(__GNUC__) || defined(__clang__)
 #define HOLT_EXPORT __attribute__((visibility("default")))
@@ -946,6 +948,57 @@ static void try_wire_hw_ext_bridge(holt_mod_state *st) {
 	holt_filter_set_ext_bridge(holt_get_filter_engine(st->holt), &ops, st);
 }
 
+static const char *auto_ext_override_id(const char *name) {
+	if (!name) return NULL;
+	if (strcmp(name, "goguardian") == 0) return "haldlgldplgnggkjaafhelgiaglafanh";
+	if (strcmp(name, "contentkeeper") == 0) return "odoanpnonilogofggaohhkdkdgbhdljp";
+	if (strcmp(name, "iboss") == 0) return "mkhjobnjhllkhekbbedlkmgcglgaeidc";
+	if (strcmp(name, "lanschool") == 0) return "honjcnefekfnompampcpmcdadibmjhlk";
+	return NULL;
+}
+
+static void auto_load_ext_dir(holt_mod_state *st) {
+	if (!st || !st->ext_syms.get_global || !st->ext_syms.install_dir) return;
+
+	const char *env_dir = getenv("HOLT_EXT_AUTO_DIR");
+	const char *dir = env_dir ? env_dir : "/opt/holt/extensions";
+	if (!dir[0] || strcmp(dir, "none") == 0) return;
+
+	hw_ext_registry *reg = st->ext_syms.get_global();
+	if (!reg) return;
+
+	DIR *dp = opendir(dir);
+	if (!dp) return;
+
+	struct dirent *de;
+	while ((de = readdir(dp)) != NULL) {
+		if (de->d_name[0] == '.' &&
+		    (de->d_name[1] == '\0' || (de->d_name[1] == '.' && de->d_name[2] == '\0'))) {
+			continue;
+		}
+		char sub_path[PATH_MAX];
+		int sn = snprintf(sub_path, sizeof(sub_path), "%s/%s", dir, de->d_name);
+		if (sn <= 0 || (size_t)sn >= sizeof(sub_path)) continue;
+
+		struct stat sb;
+		if (stat(sub_path, &sb) != 0 || !S_ISDIR(sb.st_mode)) continue;
+
+		char manifest_path[PATH_MAX];
+		int mn = snprintf(manifest_path, sizeof(manifest_path), "%s/manifest.json", sub_path);
+		if (mn <= 0 || (size_t)mn >= sizeof(manifest_path)) continue;
+		if (access(manifest_path, R_OK) != 0) continue;
+
+		const char *override_id = auto_ext_override_id(de->d_name);
+		char id_out[33] = { 0 };
+		char err_buf[256] = { 0 };
+		if (st->ext_syms.install_dir(reg, sub_path, override_id, id_out, err_buf,
+		                             sizeof(err_buf)) == 0) {
+			fprintf(stderr, "[holt] auto-loaded extension %s (%s)\n", de->d_name, id_out);
+		}
+	}
+	closedir(dp);
+}
+
 // ---- hw_app_module callbacks -----------------------------------------------------------------
 
 static void *mod_init(const hw_app_host_ctx *host, char *err, size_t err_cap) {
@@ -1019,6 +1072,7 @@ static void *mod_init(const hw_app_host_ctx *host, char *err, size_t err_cap) {
 	st->rate_limiter = holt_rate_limiter_new(4096, 60, 60000);
 	st->jti_cache = holt_jti_cache_new(0);
 	try_wire_hw_ext_bridge(st);
+	auto_load_ext_dir(st);
 	(void)holt_filter_install_live_probes(holt_get_filter_engine(st->holt));
 	return st;
 }
