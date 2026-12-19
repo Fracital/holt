@@ -179,6 +179,7 @@ static uint8_t g_sophos_machine_id[16];
 /* Forward declarations for destructor cleanup of model and CDP discovery caches. */
 static void goguardian_cache_free(void);
 static void cdp_cache_free(void);
+static void securly_cluster_cache_free(void);
 
 static void share_lock_cb(CURL *handle, curl_lock_data data, curl_lock_access access, void *ud) {
 	(void)handle;
@@ -259,6 +260,7 @@ __attribute__((destructor))
 static void curl_share_teardown(void) {
 	goguardian_cache_free();
 	cdp_cache_free();
+	securly_cluster_cache_free();
 	if (!g_curl_inited) return;
 	if (g_curl_share) {
 		curl_share_cleanup(g_curl_share);
@@ -677,6 +679,10 @@ static int blocksi_probe_check(void *ud, const holt_filter_vendor_info *vendor,
 	const char *cname = blocksi_cat_name(cat_id, &vkind);
 	if (cname) {
 		snprintf(out->category, sizeof(out->category), "%s", cname);
+	} else if (cat_id == 700 || cat_id < 0 || vkind == 3) {
+		snprintf(out->category, sizeof(out->category), "Unrated");
+	} else if (vkind == 0) {
+		snprintf(out->category, sizeof(out->category), "Unrated (Allowed)");
 	} else {
 		snprintf(out->category, sizeof(out->category), "Category %d", cat_id);
 	}
@@ -839,6 +845,10 @@ static int fortiguard_probe_check(void *ud, const holt_filter_vendor_info *vendo
 	const char *cname = fortiguard_cat_name(cat_id, &vkind);
 	if (cname) {
 		snprintf(out->category, sizeof(out->category), "%s", cname);
+	} else if (cat_id == 0 || cat_id < 0 || vkind == 3) {
+		snprintf(out->category, sizeof(out->category), "Not Rated");
+	} else if (vkind == 0) {
+		snprintf(out->category, sizeof(out->category), "Unrated (Allowed)");
 	} else {
 		snprintf(out->category, sizeof(out->category), "Category %d", cat_id);
 	}
@@ -867,15 +877,24 @@ static void format_linewize_cat(const char *raw, char *out, size_t out_cap) {
 	size_t n = 0;
 	int cap_next = 1;
 	for (; *src && n + 1u < out_cap; src++) {
-		if (*src == '_' || *src == '-') {
-			out[n++] = ' ';
+		if (*src == '_' || *src == '-' || *src == ' ') {
+			if (n > 0 && out[n - 1u] != ' ') {
+				out[n++] = ' ';
+			}
 			cap_next = 1;
 		} else {
-			out[n++] = cap_next ? (char)toupper((unsigned char)*src) : *src;
+			out[n++] = cap_next ? (char)toupper((unsigned char)*src) : (char)tolower((unsigned char)*src);
 			cap_next = 0;
 		}
 	}
 	out[n] = '\0';
+
+	/* Replace " And " with " & " for crisp compact display. */
+	char *and_p = strstr(out, " And ");
+	if (and_p) {
+		and_p[1] = '&';
+		memmove(and_p + 2, and_p + 4, strlen(and_p + 4) + 1u);
+	}
 }
 
 static int linewize_probe_check(void *ud, const holt_filter_vendor_info *vendor,
@@ -1141,6 +1160,8 @@ static int lightspeed_probe_check(void *ud, const holt_filter_vendor_info *vendo
 	const char *cname = lightspeed_cat_name(cat_id, &is_blocked);
 	if (cname) {
 		snprintf(out->category, sizeof(out->category), "%s", cname);
+	} else if (cat_id == 0) {
+		snprintf(out->category, sizeof(out->category), "Unrated");
 	} else {
 		snprintf(out->category, sizeof(out->category), "Category %d", cat_id);
 	}
@@ -1200,6 +1221,90 @@ static const char *securly_bit_name(int bit, int *is_school_blocked) {
 	}
 }
 
+/* Cached Securly regional cluster discovery (matches Civil/misc/filters/securly/cluster.ts). */
+#define SECURLY_CLUSTER_TTL_MS (3600u * 1000u)
+#define SECURLY_DEFAULT_CLUSTER "https://www.securly.com/crextn"
+
+static pthread_mutex_t g_securly_mu = PTHREAD_MUTEX_INITIALIZER;
+static char g_securly_domain[128];
+static char g_securly_cluster[256];
+static uint64_t g_securly_expires_ms = 0;
+
+static void securly_cluster_cache_free(void) {
+	pthread_mutex_lock(&g_securly_mu);
+	g_securly_domain[0] = '\0';
+	g_securly_cluster[0] = '\0';
+	g_securly_expires_ms = 0;
+	pthread_mutex_unlock(&g_securly_mu);
+}
+
+static int securly_resolve_cluster(const char *email, char *out, size_t out_cap) {
+	const char *at = strrchr(email, '@');
+	const char *domain = (at && at[1]) ? at + 1 : "";
+	if (!domain[0]) {
+		snprintf(out, out_cap, "%s", SECURLY_DEFAULT_CLUSTER);
+		return 0;
+	}
+
+	uint64_t now = probe_mono_ms();
+	pthread_mutex_lock(&g_securly_mu);
+	if (g_securly_cluster[0] && now < g_securly_expires_ms &&
+	    strcasecmp(g_securly_domain, domain) == 0) {
+		snprintf(out, out_cap, "%s", g_securly_cluster);
+		pthread_mutex_unlock(&g_securly_mu);
+		return 0;
+	}
+	pthread_mutex_unlock(&g_securly_mu);
+
+	char enc_domain[256];
+	if (url_encode_component(domain, enc_domain, sizeof(enc_domain)) != 0) {
+		snprintf(out, out_cap, "%s", SECURLY_DEFAULT_CLUSTER);
+		return 0;
+	}
+	char req_url[512];
+	snprintf(req_url, sizeof(req_url),
+	         "https://www.securly.com/crextn/cluster?domain=%s&reasonCode=", enc_domain);
+
+	char resp[512];
+	char resolved[256] = SECURLY_DEFAULT_CLUSTER;
+	if (http_get_text(req_url, "Accept: text/plain", NULL, PROBE_CROS_UA, resp, sizeof(resp)) ==
+	    0) {
+		char *s = resp;
+		while (*s && isspace((unsigned char)*s)) s++;
+		size_t slen = strlen(s);
+		while (slen > 0 && isspace((unsigned char)s[slen - 1u])) s[--slen] = '\0';
+		char *m = strstr(s, "_disableIWF");
+		if (m) *m = '\0';
+		m = strstr(s, "_updateIWF");
+		if (m) *m = '\0';
+		slen = strlen(s);
+		while (slen > 0 && isspace((unsigned char)s[slen - 1u])) s[--slen] = '\0';
+		if (strcmp(s, "unknown") == 0 || strcmp(s, "UNKNOWN_SCHOOL") == 0 ||
+		    strcmp(s, "AVOID_OS") == 0) {
+			return -1;
+		}
+		if (slen > 0 && strstr(s, ".securly.com") != NULL) {
+			while (slen > 0 && s[slen - 1u] == '/') s[--slen] = '\0';
+			if (strncmp(s, "https://", 8) == 0) {
+				snprintf(resolved, sizeof(resolved), "%.255s", s);
+			} else if (strncmp(s, "http://", 7) == 0) {
+				snprintf(resolved, sizeof(resolved), "https://%.247s", s + 7);
+			} else {
+				snprintf(resolved, sizeof(resolved), "https://%.247s", s);
+			}
+		}
+	}
+
+	pthread_mutex_lock(&g_securly_mu);
+	snprintf(g_securly_domain, sizeof(g_securly_domain), "%s", domain);
+	snprintf(g_securly_cluster, sizeof(g_securly_cluster), "%s", resolved);
+	g_securly_expires_ms = now + SECURLY_CLUSTER_TTL_MS;
+	pthread_mutex_unlock(&g_securly_mu);
+
+	snprintf(out, out_cap, "%s", resolved);
+	return 0;
+}
+
 static int securly_probe_check(void *ud, const holt_filter_vendor_info *vendor,
                                const char *canonical_url, const char *host,
                                holt_filter_result *out) {
@@ -1210,6 +1315,13 @@ static int securly_probe_check(void *ud, const holt_filter_vendor_info *vendor,
 
 	const char *email = getenv("HOLT_SECURLY_EMAIL");
 	if (!email || !email[0]) email = "spstudent1@d11.org";
+
+	char cluster_url[256];
+	if (securly_resolve_cluster(email, cluster_url, sizeof(cluster_url)) != 0) {
+		out->verdict = HOLT_VERDICT_UNKNOWN;
+		snprintf(out->category, sizeof(out->category), "No School Cluster");
+		return 0;
+	}
 
 	char target[512];
 	int tn = snprintf(target, sizeof(target), "https://%s", host);
@@ -1223,17 +1335,19 @@ static int securly_probe_check(void *ud, const holt_filter_vendor_info *vendor,
 	char enc_email[256];
 	char enc_host[512];
 	char enc_b64[1024];
+	char enc_cu[512];
 	if (url_encode_component(email, enc_email, sizeof(enc_email)) != 0) return -1;
 	if (url_encode_component(host, enc_host, sizeof(enc_host)) != 0) return -1;
 	if (url_encode_component(b64_url, enc_b64, sizeof(enc_b64)) != 0) return -1;
+	if (url_encode_component(cluster_url, enc_cu, sizeof(enc_cu)) != 0) return -1;
 
-	char req_url[2048];
+	char req_url[2560];
 	int rn = snprintf(req_url, sizeof(req_url),
-	                  "https://www.securly.com/crextn/broker"
+	                  "%s/broker"
 	                  "?useremail=%s&reason=crextn&host=%s&url=%s"
-	                  "&msg=&ver=2.98.66&cu=https%%3A%%2F%%2Fwww.securly.com%%2Fcrextn"
+	                  "&msg=&ver=2.98.66&cu=%s"
 	                  "&uf=1&cf=1",
-	                  enc_email, enc_host, enc_b64);
+	                  cluster_url, enc_email, enc_host, enc_b64, enc_cu);
 	if (rn <= 0 || (size_t)rn >= sizeof(req_url)) return -1;
 
 	char body[1024];
@@ -1251,7 +1365,7 @@ static int securly_probe_check(void *ud, const holt_filter_vendor_info *vendor,
 
 	if (strncmp(start, "FAILED_OPEN:", 12) == 0) {
 		out->verdict = HOLT_VERDICT_UNKNOWN;
-		snprintf(out->category, sizeof(out->category), "Failed Open");
+		snprintf(out->category, sizeof(out->category), "Uncategorized (Fail-Open)");
 		return 0;
 	}
 
@@ -1490,6 +1604,7 @@ static int aristotle_probe_check(void *ud, const holt_filter_vendor_info *vendor
 	int got_verdict = 0;
 	int is_blocked = 0;
 	char cat[128] = { 0 };
+	char block_type[32] = { 0 };
 	while (probe_mono_ms() < deadline) {
 		if (aristotle_ws_recv_json(curl, buf, sizeof(buf), deadline) != 0) break;
 		char echoed[64] = { 0 };
@@ -1499,6 +1614,7 @@ static int aristotle_probe_check(void *ud, const holt_filter_vendor_info *vendor
 		if (strcmp(echoed, req_id) != 0) continue;
 		if (json_find_bool_key(buf, "block", &is_blocked) == 0) {
 			(void)json_find_str_after(buf, "category", cat, sizeof(cat));
+			(void)json_find_str_after(buf, "block_type", block_type, sizeof(block_type));
 			got_verdict = 1;
 			break;
 		}
@@ -1512,10 +1628,18 @@ static int aristotle_probe_check(void *ud, const holt_filter_vendor_info *vendor
 
 	if (is_blocked) {
 		out->verdict = HOLT_VERDICT_BLOCK;
-		snprintf(out->category, sizeof(out->category), "%s", cat[0] ? cat : "Blocked");
+		if (strcmp(block_type, "tld") == 0 && cat[0]) {
+			snprintf(out->category, sizeof(out->category), "Blocked TLD (.%.111s)", cat);
+		} else {
+			snprintf(out->category, sizeof(out->category), "%s", cat[0] ? cat : "Blocked");
+		}
 	} else {
 		out->verdict = HOLT_VERDICT_ALLOW;
-		snprintf(out->category, sizeof(out->category), "%s", cat[0] ? cat : "Allowed");
+		if (strcmp(block_type, "tld") == 0 && cat[0]) {
+			snprintf(out->category, sizeof(out->category), "Allowed (.%.115s)", cat);
+		} else {
+			snprintf(out->category, sizeof(out->category), "%s", cat[0] ? cat : "Allowed");
+		}
 	}
 	return 0;
 }
@@ -2146,13 +2270,13 @@ static int goguardian_probe_check(void *ud, const holt_filter_vendor_info *vendo
 
 	if (proxy_hit) {
 		out->verdict = HOLT_VERDICT_BLOCK;
-		snprintf(out->category, sizeof(out->category), "Proxy (Smart Filter)");
+		snprintf(out->category, sizeof(out->category), "Proxy Detected");
 	} else if (threat_hit) {
 		out->verdict = HOLT_VERDICT_BLOCK;
-		snprintf(out->category, sizeof(out->category), "Threat (Smart Filter)");
+		snprintf(out->category, sizeof(out->category), "Threat Detected");
 	} else {
 		out->verdict = HOLT_VERDICT_ALLOW;
-		snprintf(out->category, sizeof(out->category), "Allowed (Smart Filter)");
+		snprintf(out->category, sizeof(out->category), "Clean (Smart Filter)");
 	}
 	return 0;
 }
@@ -2647,6 +2771,134 @@ static int symantec_probe_check(void *ud, const holt_filter_vendor_info *vendor,
 	return 0;
 }
 
+/* ---- iBoss Cloud (performUrlFiltering; active when HOLT_IBOSS_SECURITY_KEY / IBOSS_SECURITY_KEY set) */
+
+static int iboss_probe_check(void *ud, const holt_filter_vendor_info *vendor,
+                             const char *canonical_url, const char *host,
+                             holt_filter_result *out) {
+	(void)ud;
+	(void)vendor;
+	if (!host || !out || !is_safe_host(host)) return -1;
+
+	const char *key = getenv("HOLT_IBOSS_SECURITY_KEY");
+	if (!key || !key[0]) key = getenv("IBOSS_SECURITY_KEY");
+	if (!key || !key[0]) return -1;
+
+	const char *cluster = getenv("HOLT_IBOSS_CLUSTER");
+	if (!cluster || !cluster[0]) cluster = "cluster147478-swg.ibosscloud.com";
+	const char *email = getenv("HOLT_IBOSS_EMAIL");
+	if (!email || !email[0]) email = "device@civil.local";
+
+	char target[512];
+	int tn = (canonical_url && canonical_url[0])
+	             ? snprintf(target, sizeof(target), "%s", canonical_url)
+	             : snprintf(target, sizeof(target), "https://%s/", host);
+	if (tn <= 0 || (size_t)tn >= sizeof(target)) return -1;
+
+	char enc_key[256];
+	char enc_email[256];
+	char enc_url[1024];
+	if (url_encode_component(key, enc_key, sizeof(enc_key)) != 0) return -1;
+	if (url_encode_component(email, enc_email, sizeof(enc_email)) != 0) return -1;
+	if (url_encode_component(target, enc_url, sizeof(enc_url)) != 0) return -1;
+
+	char req_url[2048];
+	int rn = snprintf(req_url, sizeof(req_url),
+	                  "https://%s:8026/json/mobileClient/performUrlFiltering"
+	                  "?securityKey=%s&userEmail=%s&overrideRequest=false&url=%s",
+	                  cluster, enc_key, enc_email, enc_url);
+	if (rn <= 0 || (size_t)rn >= sizeof(req_url)) return -1;
+
+	char body[4096];
+	if (http_get_json(req_url, NULL, body, sizeof(body)) != 0) {
+		return -1;
+	}
+
+	int err_code = 0;
+	if (json_find_int_key(body, "errorCode", 0, &err_code) == 0 && err_code != 0) {
+		out->verdict = HOLT_VERDICT_BLOCK;
+		snprintf(out->category, sizeof(out->category), "Cloud Error (%d)", err_code);
+		return 0;
+	}
+	int block_url = 0;
+	if (json_find_int_key(body, "blockUrl", 0, &block_url) != 0) {
+		return -1;
+	}
+	char cat[128] = { 0 };
+	if (json_find_str_after(body, "categoryName", cat, sizeof(cat)) != 0) {
+		(void)json_find_str_after(body, "groupName", cat, sizeof(cat));
+	}
+	if (block_url != 0) {
+		out->verdict = HOLT_VERDICT_BLOCK;
+		snprintf(out->category, sizeof(out->category), "%s", cat[0] ? cat : "Blocked");
+	} else {
+		out->verdict = HOLT_VERDICT_ALLOW;
+		snprintf(out->category, sizeof(out->category), "%s", cat[0] ? cat : "Allowed");
+	}
+	return 0;
+}
+
+/* ---- LanSchool Netsweeper (base64 node; active when HOLT_LANSCHOOL_HOST / CIVIL_REP_LANSCHOOL_URL set) */
+
+static int lanschool_probe_check(void *ud, const holt_filter_vendor_info *vendor,
+                                 const char *canonical_url, const char *host,
+                                 holt_filter_result *out) {
+	(void)ud;
+	(void)vendor;
+	(void)canonical_url;
+	if (!host || !out || !is_safe_host(host)) return -1;
+
+	const char *node = getenv("HOLT_LANSCHOOL_HOST");
+	if (!node || !node[0]) node = getenv("CIVIL_REP_LANSCHOOL_URL");
+	if (!node || !node[0]) return -1;
+
+	char raw_payload[512];
+	int pn = snprintf(raw_payload, sizeof(raw_payload),
+	                  "001 https://%s - - - - 3372822944", host);
+	if (pn <= 0 || (size_t)pn >= sizeof(raw_payload)) return -1;
+
+	char b64_payload[768];
+	if (base64_encode((const uint8_t *)raw_payload, (size_t)pn,
+	                  b64_payload, sizeof(b64_payload)) != 0) {
+		return -1;
+	}
+
+	size_t nlen = strlen(node);
+	const char *sep = (nlen > 0 && node[nlen - 1u] == '/') ? "" : "/";
+	char req_url[1280];
+	int rn = snprintf(req_url, sizeof(req_url), "%s%s%s", node, sep, b64_payload);
+	if (rn <= 0 || (size_t)rn >= sizeof(req_url)) return -1;
+
+	char body[1024];
+	if (http_get_text(req_url, "Accept: text/plain", NULL, PROBE_DEFAULT_UA, body, sizeof(body)) !=
+	    0) {
+		return -1;
+	}
+	if (strncmp(body, "ALLOW", 5) == 0) {
+		out->verdict = HOLT_VERDICT_ALLOW;
+		snprintf(out->category, sizeof(out->category), "Allowed");
+		return 0;
+	}
+	const char *catp = strstr(body, "&cat=");
+	if (catp) {
+		catp += 5;
+		char cat_id[64];
+		size_t ci = 0;
+		while (catp[ci] && catp[ci] != '&' && !isspace((unsigned char)catp[ci]) &&
+		       ci + 1u < sizeof(cat_id)) {
+			cat_id[ci] = catp[ci];
+			ci++;
+		}
+		cat_id[ci] = '\0';
+		out->verdict = HOLT_VERDICT_BLOCK;
+		snprintf(out->category, sizeof(out->category), "Category %s", cat_id[0] ? cat_id : "?");
+		return 0;
+	}
+	out->verdict = HOLT_VERDICT_UNKNOWN;
+	snprintf(out->category, sizeof(out->category), "Unknown");
+	return 0;
+}
+
 /* ---- Optional pure-C11 Chrome CDP WebSocket fallback (loopback/tunneled, no WARP SO_MARK) ---- */
 
 static int ci_strstr_bounded(const char *hay, size_t hay_len, const char *needle) {
@@ -3053,6 +3305,32 @@ int holt_filter_install_live_probes(holt_filter_engine *eng) {
 	};
 	if (holt_filter_register_provider(eng, "symantec", &symantec_ops, NULL) == 0) {
 		registered++;
+	}
+
+	const char *iboss_key = getenv("HOLT_IBOSS_SECURITY_KEY");
+	if (!iboss_key || !iboss_key[0]) iboss_key = getenv("IBOSS_SECURITY_KEY");
+	if (iboss_key && iboss_key[0]) {
+		holt_filter_provider_ops iboss_ops = {
+			.name = "iboss-api",
+			.check = iboss_probe_check,
+			.destroy = NULL,
+		};
+		if (holt_filter_register_provider(eng, "iboss", &iboss_ops, NULL) == 0) {
+			registered++;
+		}
+	}
+
+	const char *ls_node = getenv("HOLT_LANSCHOOL_HOST");
+	if (!ls_node || !ls_node[0]) ls_node = getenv("CIVIL_REP_LANSCHOOL_URL");
+	if (ls_node && ls_node[0]) {
+		holt_filter_provider_ops lanschool_ops = {
+			.name = "lanschool-netsweeper",
+			.check = lanschool_probe_check,
+			.destroy = NULL,
+		};
+		if (holt_filter_register_provider(eng, "lanschool", &lanschool_ops, NULL) == 0) {
+			registered++;
+		}
 	}
 
 	const char *cdp_url = getenv("HOLT_CDP_URL");

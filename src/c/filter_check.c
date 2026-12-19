@@ -1423,14 +1423,12 @@ static int report_to_json_at(const holt_filter_report *r, char *out, size_t cap,
 		if (r->showms) {
 			if (json_append(out, cap, pos, ",\"elapsedMs\":%u", it->elapsed_ms) != 0) return -1;
 		}
+		char src_esc[64];
+		holt_json_escape(it->source, src_esc, sizeof(src_esc));
+		if (json_append(out, cap, pos, ",\"source\":\"%s\"", src_esc) != 0) return -1;
 		if (r->expanded) {
-			char src_esc[64];
-			holt_json_escape(it->source, src_esc, sizeof(src_esc));
 			int rw = ((unsigned)it->vendor < HOLT_FILTER_VENDOR_COUNT) ? g_vendors[it->vendor].role_weight : 0;
-			if (json_append(out, cap, pos, ",\"source\":\"%s\",\"roleWeight\":%d",
-			                src_esc, rw) != 0) {
-				return -1;
-			}
+			if (json_append(out, cap, pos, ",\"roleWeight\":%d", rw) != 0) return -1;
 		}
 		if (json_append(out, cap, pos, "}") != 0) return -1;
 	}
@@ -1488,24 +1486,60 @@ static const char *discord_status_label(enum holt_filter_class c) {
 	}
 }
 
+static const char *unconfigured_reason_for_slug(const char *slug) {
+	if (!slug || !*slug) return "No public API";
+	if (strcmp(slug, "iboss") == 0) return "Needs org key";
+	if (strcmp(slug, "lanschool") == 0) return "Needs host";
+	if (strcmp(slug, "smoothwall") == 0) return "Tenant policy";
+	if (strcmp(slug, "palo") == 0 || strcmp(slug, "zscaler") == 0) return "Portal gated";
+	return "No public API";
+}
+
+static int result_is_unconfigured(const holt_filter_result *it) {
+	if (it->verdict != HOLT_VERDICT_UNKNOWN) return 0;
+	if (!it->category[0] || strcmp(it->category, "Unconfigured") == 0) return 1;
+	if (strcmp(it->source, "unconfigured") == 0) return 1;
+	return 0;
+}
+
 static int append_discord_row(const holt_filter_report *r, const holt_filter_result *it,
                               int need_nl, char *out, size_t cap, size_t *pos) {
 	char padded_name[64];
 	snprintf(padded_name, sizeof(padded_name), "%-18s", it->display_name);
+
+	int is_unconf = result_is_unconfigured(it);
+	char cat_buf[128];
+	if (r->expanded && is_unconf) {
+		snprintf(cat_buf, sizeof(cat_buf), "Unconfigured (%s)",
+		         unconfigured_reason_for_slug(it->slug));
+	} else {
+		fast_copy_str(cat_buf, sizeof(cat_buf), it->category,
+		              strnlen(it->category, sizeof(it->category) - 1u));
+	}
+
+	// Truncate category at 34 chars ("..." suffix) so rows stay single-line at 520px embed width.
+	size_t clen = strlen(cat_buf);
+	if (clen > 34u) {
+		memcpy(cat_buf + 31u, "...", 4u);
+	}
+
+	const char *em = (it->verdict == HOLT_VERDICT_UNKNOWN && !is_unconf)
+	                     ? "\xE2\x9E\x96" // U+2796 heavy minus sign (live, unrated)
+	                     : discord_verdict_emoji(it->verdict);
+
 	char name_esc[128], cat_esc[260];
 	holt_json_escape(padded_name, name_esc, sizeof(name_esc));
-	holt_json_escape(it->category, cat_esc, sizeof(cat_esc));
-	if (json_append(out, cap, pos, "%s%s `%s`", need_nl ? "\\n" : "",
-	                discord_verdict_emoji(it->verdict), name_esc) != 0) {
+	holt_json_escape(cat_buf, cat_esc, sizeof(cat_esc));
+	if (json_append(out, cap, pos, "%s%s `%s`", need_nl ? "\\n" : "", em, name_esc) != 0) {
 		return -1;
 	}
 	if (cat_esc[0]) {
 		if (json_append(out, cap, pos, " %s", cat_esc) != 0) return -1;
 	}
-	if (r->showms && it->verdict != HOLT_VERDICT_UNKNOWN) {
+	if (r->showms && !is_unconf) {
 		if (json_append(out, cap, pos, " \xC2\xB7 %ums", it->elapsed_ms) != 0) return -1;
 	}
-	if (r->expanded && it->source[0] && it->verdict != HOLT_VERDICT_UNKNOWN) {
+	if (r->expanded && it->source[0] && !is_unconf) {
 		char src_esc[64];
 		holt_json_escape(it->source, src_esc, sizeof(src_esc));
 		if (json_append(out, cap, pos, " \xC2\xB7 %s", src_esc) != 0) return -1;
@@ -1525,7 +1559,7 @@ static int append_discord_description(const holt_filter_report *r, char *out, si
 	size_t live_count = 0;
 	size_t unconf_count = 0;
 	for (size_t i = 0; i < r->result_count; i++) {
-		if (r->results[i].verdict == HOLT_VERDICT_UNKNOWN) unconf_count++;
+		if (result_is_unconfigured(&r->results[i])) unconf_count++;
 		else live_count++;
 	}
 
@@ -1539,7 +1573,7 @@ static int append_discord_description(const holt_filter_report *r, char *out, si
 	if (live_count > 0) {
 		if (json_append(out, cap, pos, "\\n\\n**Live Filters**") != 0) return -1;
 		for (size_t i = 0; i < r->result_count; i++) {
-			if (r->results[i].verdict == HOLT_VERDICT_UNKNOWN) continue;
+			if (result_is_unconfigured(&r->results[i])) continue;
 			if (append_discord_row(r, &r->results[i], 1, out, cap, pos) != 0) return -1;
 		}
 	}
@@ -1547,7 +1581,7 @@ static int append_discord_description(const holt_filter_report *r, char *out, si
 	if (unconf_count > 0) {
 		if (json_append(out, cap, pos, "\\n\\n**Unconfigured**") != 0) return -1;
 		for (size_t i = 0; i < r->result_count; i++) {
-			if (r->results[i].verdict != HOLT_VERDICT_UNKNOWN) continue;
+			if (!result_is_unconfigured(&r->results[i])) continue;
 			if (append_discord_row(r, &r->results[i], 1, out, cap, pos) != 0) return -1;
 		}
 	}

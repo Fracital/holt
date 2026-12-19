@@ -833,12 +833,53 @@ static void test_ratelimit(void) {
 	holt_free(h);
 }
 
+static void test_discord_truncation_and_reasons(void) {
+	holt_filter_report rep;
+	memset(&rep, 0, sizeof(rep));
+	snprintf(rep.host, sizeof(rep.host), "example.org");
+	snprintf(rep.canonical_url, sizeof(rep.canonical_url), "https://example.org/");
+	rep.classification = HOLT_FCLASS_GREEN;
+	rep.result_count = 3;
+	rep.total_count = 3;
+
+	rep.results[0].vendor = HOLT_FV_LIGHTSPEED;
+	snprintf(rep.results[0].slug, sizeof(rep.results[0].slug), "lightspeed");
+	snprintf(rep.results[0].display_name, sizeof(rep.results[0].display_name), "Lightspeed");
+	rep.results[0].verdict = HOLT_VERDICT_ALLOW;
+	snprintf(rep.results[0].category, sizeof(rep.results[0].category),
+	         "Very Long Category Name That Definitely Exceeds Thirty Four Chars");
+
+	rep.results[1].vendor = HOLT_FV_IBOSS;
+	snprintf(rep.results[1].slug, sizeof(rep.results[1].slug), "iboss");
+	snprintf(rep.results[1].display_name, sizeof(rep.results[1].display_name), "iBoss");
+	rep.results[1].verdict = HOLT_VERDICT_UNKNOWN;
+	snprintf(rep.results[1].category, sizeof(rep.results[1].category), "Unconfigured");
+
+	rep.results[2].vendor = HOLT_FV_PALO;
+	snprintf(rep.results[2].slug, sizeof(rep.results[2].slug), "palo");
+	snprintf(rep.results[2].display_name, sizeof(rep.results[2].display_name), "Palo Alto");
+	rep.results[2].verdict = HOLT_VERDICT_UNKNOWN;
+	snprintf(rep.results[2].category, sizeof(rep.results[2].category), "Unconfigured");
+
+	char buf[16384];
+	rep.expanded = 0;
+	CHECK_EQ(holt_filter_report_to_discord_embed_json(&rep, buf, sizeof(buf)), 0);
+	CHECK(strstr(buf, "Very Long Category Name That De...") != NULL, "missing 34-char truncation");
+	CHECK(strstr(buf, "Unconfigured (Needs org key)") == NULL, "compact must hide reason");
+
+	rep.expanded = 1;
+	CHECK_EQ(holt_filter_report_to_discord_embed_json(&rep, buf, sizeof(buf)), 0);
+	CHECK(strstr(buf, "Unconfigured (Needs org key)") != NULL, "missing iboss reason");
+	CHECK(strstr(buf, "Unconfigured (Portal gated)") != NULL, "missing palo reason");
+}
+
 int main(void) {
 	RUN_CASE(test_vendors_and_canonicalize);
 	RUN_CASE(test_check_cache_ext_and_bulk);
 	RUN_CASE(test_dns_wire_and_probes);
 	RUN_CASE(test_singleflight_coalescing);
 	RUN_CASE(test_ratelimit);
+	RUN_CASE(test_discord_truncation_and_reasons);
 	printf("ALL %d CHECKS PASSED\n", g_checks);
 	return 0;
 }
