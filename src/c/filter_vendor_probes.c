@@ -2843,7 +2843,91 @@ static int iboss_probe_check(void *ud, const holt_filter_vendor_info *vendor,
 	return 0;
 }
 
-/* ---- LanSchool Netsweeper (base64 node; active when HOLT_LANSCHOOL_HOST / CIVIL_REP_LANSCHOOL_URL set) */
+/* ---- LanSchool Netsweeper (base64 node; live default wavenetcloud, env-overridable) ---------- */
+
+static const char *netsweeper_cat_name(int id) {
+	switch (id) {
+	case 1:  return "Journals and Blogs";
+	case 2:  return "Arts and Culture";
+	case 3:  return "Nudity";
+	case 4:  return "Criminal Skills";
+	case 5:  return "Occult";
+	case 6:  return "Match Making";
+	case 7:  return "Substance Abuse";
+	case 8:  return "Entertainment";
+	case 9:  return "Extreme";
+	case 10: return "Gambling";
+	case 11: return "Games";
+	case 12: return "General News";
+	case 13: return "Hate Speech";
+	case 14: return "Humor";
+	case 15: return "Financial Services";
+	case 16: return "Job Search";
+	case 17: return "Adware";
+	case 18: return "Phishing";
+	case 19: return "Sales";
+	case 20: return "Government";
+	case 21: return "Viruses";
+	case 22: return "Health";
+	case 23: return "Pornography";
+	case 24: return "Sports";
+	case 25: return "Travel";
+	case 26: return "Religion";
+	case 27: return "Sex Education";
+	case 28: return "Search Engine";
+	case 29: return "Abortions";
+	case 30: return "Tobacco";
+	case 31: return "Technology";
+	case 32: return "Web Proxy";
+	case 33: return "Social Networking";
+	case 34: return "Intimate Apparel";
+	case 35: return "Web Storage";
+	case 36: return "Educational Games";
+	case 37: return "Portals";
+	case 38: return "Advertising";
+	case 39: return "Classifieds";
+	case 40: return "Under Construction";
+	case 41: return "Lifestyle Choices";
+	case 42: return "Pay to Surf";
+	case 43: return "Peer to Peer";
+	case 44: return "Matrimonial";
+	case 45: return "General";
+	case 46: return "Parked";
+	case 47: return "Redirector Page";
+	case 48: return "Phone Cards";
+	case 49: return "Remote Access Tools";
+	case 50: return "Education";
+	case 51: return "Real Estate";
+	case 52: return "Medication";
+	case 53: return "Web Email";
+	case 54: return "Web Chat";
+	case 55: return "Culinary";
+	case 56: return "Environmental";
+	case 57: return "Streaming Media";
+	case 58: return "Legal";
+	case 59: return "Infected Hosts";
+	case 60: return "Malicious Web Obfuscation";
+	case 61: return "Malware";
+	case 62: return "Ad Blocking";
+	case 63: return "Privacy";
+	case 64: return "References";
+	case 65: return "Vehicles";
+	case 66: return "Business";
+	case 67: return "HTTP Errors";
+	case 68: return "Open Mixed Content";
+	case 69: return "Adult Mixed Content";
+	case 70: return "Malware Hosts";
+	case 71: return "Phishing Hosts";
+	case 72: return "Content Server";
+	case 73: return "Copyright Infringement";
+	case 74: return "Body Modification";
+	case 76: return "Self Harm";
+	case 77: return "Bullying";
+	case 79: return "Age Restriction";
+	case 98: return "IWF NPI";
+	default: return NULL;
+	}
+}
 
 static int lanschool_probe_check(void *ud, const holt_filter_vendor_info *vendor,
                                  const char *canonical_url, const char *host,
@@ -2855,7 +2939,7 @@ static int lanschool_probe_check(void *ud, const holt_filter_vendor_info *vendor
 
 	const char *node = getenv("HOLT_LANSCHOOL_HOST");
 	if (!node || !node[0]) node = getenv("CIVIL_REP_LANSCHOOL_URL");
-	if (!node || !node[0]) return -1;
+	if (!node || !node[0]) node = "https://filter.wavenetcloud.netsweeper.com:3431";
 
 	char raw_payload[512];
 	int pn = snprintf(raw_payload, sizeof(raw_payload),
@@ -2896,7 +2980,13 @@ static int lanschool_probe_check(void *ud, const holt_filter_vendor_info *vendor
 		}
 		cat_id[ci] = '\0';
 		out->verdict = HOLT_VERDICT_BLOCK;
-		snprintf(out->category, sizeof(out->category), "Category %s", cat_id[0] ? cat_id : "?");
+		int nid = cat_id[0] ? atoi(cat_id) : 0;
+		const char *nname = (nid > 0) ? netsweeper_cat_name(nid) : NULL;
+		if (nname) {
+			snprintf(out->category, sizeof(out->category), "%s", nname);
+		} else {
+			snprintf(out->category, sizeof(out->category), "Category %s", cat_id[0] ? cat_id : "?");
+		}
 		return 0;
 	}
 	out->verdict = HOLT_VERDICT_UNKNOWN;
@@ -3321,17 +3411,13 @@ int holt_filter_install_live_probes(holt_filter_engine *eng) {
 		registered++;
 	}
 
-	const char *ls_node = getenv("HOLT_LANSCHOOL_HOST");
-	if (!ls_node || !ls_node[0]) ls_node = getenv("CIVIL_REP_LANSCHOOL_URL");
-	if (ls_node && ls_node[0]) {
-		holt_filter_provider_ops lanschool_ops = {
-			.name = "lanschool-netsweeper",
-			.check = lanschool_probe_check,
-			.destroy = NULL,
-		};
-		if (holt_filter_register_provider(eng, "lanschool", &lanschool_ops, NULL) == 0) {
-			registered++;
-		}
+	holt_filter_provider_ops lanschool_ops = {
+		.name = "lanschool-netsweeper",
+		.check = lanschool_probe_check,
+		.destroy = NULL,
+	};
+	if (holt_filter_register_provider(eng, "lanschool", &lanschool_ops, NULL) == 0) {
+		registered++;
 	}
 
 	const char *cdp_url = getenv("HOLT_CDP_URL");
