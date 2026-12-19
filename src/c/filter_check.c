@@ -24,6 +24,11 @@
 #define HOLT_FILTER_L1_SETS       (HOLT_FILTER_L1_CAP / HOLT_FILTER_L1_WAYS)
 #define HOLT_FILTER_MAX_WORKERS   16u
 #define HOLT_FILTER_SF_SLOTS      64u
+#define HOLT_FILTER_RL_SLOTS      1024u
+#define HOLT_FILTER_RL_STD_BURST  120
+#define HOLT_FILTER_RL_STD_RATE   5.0   // 300 req/min
+#define HOLT_FILTER_RL_NC_BURST   40
+#define HOLT_FILTER_RL_NC_RATE    2.0   // 120 req/min
 
 static const unsigned char g_lower[256] = {
 	0x00,0x01,0x02,0x03,0x04,0x05,0x06,0x07,0x08,0x09,0x0a,0x0b,0x0c,0x0d,0x0e,0x0f,
@@ -137,6 +142,19 @@ typedef struct sf_slot {
 	char host[HOLT_MAX_DOMAIN_LEN + 1];
 } sf_slot;
 
+typedef struct rl_bucket {
+	double tokens;
+	uint64_t last_ms;
+} rl_bucket;
+
+typedef struct rl_slot {
+	uint8_t used;
+	uint64_t last_access_seq;
+	char ip[64];
+	rl_bucket std;
+	rl_bucket nocache;
+} rl_slot;
+
 struct holt_filter_engine {
 	pthread_mutex_t mu;
 	holt_ctx *parent;
@@ -165,6 +183,11 @@ struct holt_filter_engine {
 	pthread_mutex_t sf_mu;
 	pthread_cond_t sf_cv;
 	sf_slot sf_slots[HOLT_FILTER_SF_SLOTS];
+
+	// Fixed-slot per-IP token-bucket rate limiter (zero per-request heap churn).
+	pthread_mutex_t rl_mu;
+	uint64_t rl_seq;
+	rl_slot rl_slots[HOLT_FILTER_RL_SLOTS];
 };
 
 static int ci_eq(const char *a, const char *b) {
@@ -347,6 +370,7 @@ holt_filter_engine *holt_filter_engine_new(holt_ctx *parent) {
 	pthread_cond_init(&eng->pool_done_cv, NULL);
 	pthread_mutex_init(&eng->sf_mu, NULL);
 	pthread_cond_init(&eng->sf_cv, NULL);
+	pthread_mutex_init(&eng->rl_mu, NULL);
 	eng->parent = parent;
 	return eng;
 }
@@ -362,6 +386,7 @@ void holt_filter_engine_free(holt_filter_engine *eng) {
 	for (size_t i = 0; i < nthreads; i++) {
 		pthread_join(eng->pool_threads[i], NULL);
 	}
+	pthread_mutex_destroy(&eng->rl_mu);
 	pthread_cond_destroy(&eng->sf_cv);
 	pthread_mutex_destroy(&eng->sf_mu);
 	pthread_cond_destroy(&eng->pool_done_cv);
@@ -1558,6 +1583,101 @@ int holt_filter_extensions_to_json(const holt_filter_engine *eng, char *out, siz
 
 // ---- HTTP route handler (/_holt/api/filter/*) -------------------------------------------------
 
+static int is_rl_exempt_ip(const char *ip) {
+	if (!ip || !ip[0]) return 1;
+	return (strcmp(ip, "127.0.0.1") == 0 ||
+	        strcmp(ip, "::1") == 0 ||
+	        strcmp(ip, "::ffff:127.0.0.1") == 0);
+}
+
+static void emit_ratelimit_headers(holt_http_resp *resp, int limit, int remaining, int reset_s) {
+	char buf[32];
+	snprintf(buf, sizeof(buf), "%d", limit);
+	(void)holt_http_resp_set_header(resp, "X-RateLimit-Limit", buf);
+	snprintf(buf, sizeof(buf), "%d", remaining < 0 ? 0 : remaining);
+	(void)holt_http_resp_set_header(resp, "X-RateLimit-Remaining", buf);
+	snprintf(buf, sizeof(buf), "%d", reset_s < 0 ? 0 : reset_s);
+	(void)holt_http_resp_set_header(resp, "X-RateLimit-Reset", buf);
+}
+
+// Per-IP token-bucket check. Returns 1 if allowed, 0 if rate-limited (429 already written).
+static int filter_ratelimit_check(holt_filter_engine *eng, const char *client_ip,
+                                  int is_nocache, holt_http_resp *resp) {
+	const int burst = is_nocache ? HOLT_FILTER_RL_NC_BURST : HOLT_FILTER_RL_STD_BURST;
+	const double rate = is_nocache ? HOLT_FILTER_RL_NC_RATE : HOLT_FILTER_RL_STD_RATE;
+
+	if (is_rl_exempt_ip(client_ip)) {
+		emit_ratelimit_headers(resp, burst, burst, 0);
+		return 1;
+	}
+
+	uint64_t now_ms = holt_now_ms(eng->parent);
+	pthread_mutex_lock(&eng->rl_mu);
+
+	rl_slot *slot = NULL;
+	rl_slot *free_slot = NULL;
+	rl_slot *oldest = &eng->rl_slots[0];
+	for (size_t i = 0; i < HOLT_FILTER_RL_SLOTS; i++) {
+		rl_slot *s = &eng->rl_slots[i];
+		if (!s->used) {
+			if (!free_slot) free_slot = s;
+			continue;
+		}
+		if (strcmp(s->ip, client_ip) == 0) {
+			slot = s;
+			break;
+		}
+		if (s->last_access_seq < oldest->last_access_seq) {
+			oldest = s;
+		}
+	}
+	if (!slot) {
+		slot = free_slot ? free_slot : oldest;
+		slot->used = 1;
+		fast_copy_str(slot->ip, sizeof(slot->ip), client_ip, strlen(client_ip));
+		slot->std.tokens = (double)HOLT_FILTER_RL_STD_BURST;
+		slot->std.last_ms = now_ms;
+		slot->nocache.tokens = (double)HOLT_FILTER_RL_NC_BURST;
+		slot->nocache.last_ms = now_ms;
+	}
+	slot->last_access_seq = ++eng->rl_seq;
+
+	rl_bucket *b = is_nocache ? &slot->nocache : &slot->std;
+	if (now_ms > b->last_ms) {
+		double elapsed_s = (double)(now_ms - b->last_ms) / 1000.0;
+		b->tokens += elapsed_s * rate;
+		if (b->tokens > (double)burst) b->tokens = (double)burst;
+		b->last_ms = now_ms;
+	}
+
+	if (b->tokens >= 1.0) {
+		b->tokens -= 1.0;
+		int remaining = (int)b->tokens;
+		double deficit = (double)burst - b->tokens;
+		int reset_s = (deficit > 0.0) ? (int)((deficit + rate - 1e-9) / rate) : 0;
+		pthread_mutex_unlock(&eng->rl_mu);
+		emit_ratelimit_headers(resp, burst, remaining, reset_s);
+		return 1;
+	}
+
+	double need = 1.0 - b->tokens;
+	int retry_s = (int)((need + rate - 1e-9) / rate);
+	if (retry_s < 1) retry_s = 1;
+	double deficit = (double)burst - b->tokens;
+	int reset_s = (int)((deficit + rate - 1e-9) / rate);
+	if (reset_s < 1) reset_s = 1;
+	pthread_mutex_unlock(&eng->rl_mu);
+
+	emit_ratelimit_headers(resp, burst, 0, reset_s);
+	char retry_buf[32];
+	snprintf(retry_buf, sizeof(retry_buf), "%d", retry_s);
+	(void)holt_http_resp_set_header(resp, "Retry-After", retry_buf);
+	char json[96];
+	snprintf(json, sizeof(json), "{\"error\":\"rate limit exceeded\",\"retryAfter\":%d}", retry_s);
+	holt_http_resp_set_json(resp, 429, json);
+	return 0;
+}
+
 static void add_filter_cors(holt_http_resp *resp) {
 	if (!resp) return;
 	(void)holt_http_resp_set_header(resp, "Access-Control-Allow-Origin", "*");
@@ -1935,6 +2055,10 @@ static int filter_handle_http_inner(holt_ctx *h, const holt_http_req *req, holt_
 			return 1;
 		}
 
+		if (!filter_ratelimit_check(h->filters, req->client_ip, nocache, resp)) {
+			return 1;
+		}
+
 		holt_filter_req freq = {
 			.url = url,
 			.vendor_slug = vendor[0] ? vendor : "all",
@@ -1989,6 +2113,10 @@ static int filter_handle_http_inner(holt_ctx *h, const holt_http_req *req, holt_
 		(void)holt_json_get_bool(body_str, "nocache", &nocache);
 		(void)holt_json_get_bool(body_str, "showms", &showms);
 		(void)holt_json_get_bool(body_str, "expanded", &expanded);
+
+		if (!filter_ratelimit_check(h->filters, req->client_ip, nocache, resp)) {
+			return 1;
+		}
 
 		holt_filter_bulk_report *bulk = calloc(1, sizeof(*bulk));
 		if (!bulk) {

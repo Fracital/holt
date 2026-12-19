@@ -33,6 +33,29 @@ Access-Control-Max-Age: 86400
 
 Banned client IPs still receive `403 {"error":"banned"}` on `/_holt/*` before any handler runs. Embed and platform endpoints (`/_holt/me`, `/<platform>/_holt/*`) remain strictly gated by `X-Holt-License`.
 
+## Rate limiting
+
+Per-IP token-bucket rate limiting applies to `/_holt/api/filter/check` and `/_holt/api/filter/bulkcheck` (loopback `127.0.0.1`, `::1`, and `::ffff:127.0.0.1` are exempt). Standard and uncached requests use separate buckets:
+
+| Request type | Sustained refill | Burst limit |
+| :--- | :--- | :--- |
+| Standard (`nocache=false`) | 300 req/min (`5.0/s`) | `120` |
+| Uncached (`nocache=true`) | 120 req/min (`2.0/s`) | `40` |
+
+Handled check and bulkcheck responses include:
+
+```http
+X-RateLimit-Limit: 120
+X-RateLimit-Remaining: 119
+X-RateLimit-Reset: 1
+```
+
+When a bucket is exhausted, the API returns HTTP `429` with CORS headers, `Retry-After: <seconds>`, and:
+
+```json
+{"error":"rate limit exceeded","retryAfter":1}
+```
+
 ## Endpoints
 
 ### `GET /_holt/health`
@@ -157,6 +180,12 @@ Response (`200 OK`):
       "title": "Results for: example.org",
       "color": 5763719,
       "description": "GoGuardian ... ",
+      "fields": [
+        {
+          "name": "Public API",
+          "value": "```sh\ncurl \"https://fracit.al/_holt/api/filter/check?url=example.org&vendor=all\"\n```"
+        }
+      ],
       "footer": {
         "text": "Filters use default settings · 0/22 blocked"
       }
@@ -171,6 +200,7 @@ Error responses:
 - `400 {"error":"missing url"}`
 - `400 {"error":"invalid url or vendor"}`
 - `405 {"error":"method not allowed"}`
+- `429 {"error":"rate limit exceeded","retryAfter":1}` (includes `Retry-After` and `X-RateLimit-*` headers)
 
 ### `POST /_holt/api/filter/bulkcheck`
 
@@ -270,7 +300,9 @@ Each successful mutation clears the L1 filter cache immediately so subsequent ch
 ## Caching and classification
 
 - **L1 cache**: 4,096-entry, 4-way set-associative in-memory table protected by `pthread_rwlock_t`, 60 s TTL.
-- **L2 cache**: shared Redis keys `holt:fcheck:v1:<slug>:<host>`, 300 s TTL.
+- **L2 cache**: shared Redis keys with 300 s TTL. Single-vendor checks use `holt:fcheck:v1:<slug>:<host>`; multi-vendor `all` checks are batched into `holt:fcheck:v1:all:<host>`.
+- **Single-flight coalescing**: concurrent uncached lookups for the same `(vendor, host)` share one upstream probe burst.
+- **Live probe coverage**: 11/22 vendors have live zero-key C11 probes (including GoGuardian smart-filtering); the remaining 11 are gated by CAPTCHA/WAF, private keys, dead hosts, or lack a public lookup API. The optional CDP extension bridge caches target discovery for 30 s and limits concurrency to 4 tabs.
 - **Bypass**: `nocache=true` skips both L1 and L2.
 - **Errors**: transient `warn` verdicts are never written to L1 or L2.
 - **Classifications and Discord embed colors**:

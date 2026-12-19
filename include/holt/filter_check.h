@@ -231,9 +231,6 @@ void holt_filter_set_parallel(holt_filter_engine *eng, int enabled);
 // Flush all entries from the in-process L1 cache.
 void holt_filter_l1_clear(holt_filter_engine *eng);
 
-// Flush all entries from the in-process L1 cache.
-void holt_filter_l1_clear(holt_filter_engine *eng);
-
 // Attach an extension-runtime bridge (e.g. wrapping holyWisp's hw_ext_registry).
 void holt_filter_set_ext_bridge(holt_filter_engine *eng, const holt_ext_bridge_ops *ops, void *ud);
 

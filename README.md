@@ -78,7 +78,13 @@ Routes today: `GET /healthz`, `GET /holt-embed.js`, `GET /embed?platform=<id>`, 
 Public filter check REST API (C11 `libhw_holt.so`): `GET /_holt/api/filter/vendors`,
 `GET|POST /_holt/api/filter/check`, `POST /_holt/api/filter/bulkcheck`,
 `GET /_holt/api/filter/extensions`, and `GET /_holt/api/filter/openapi.json`.
+Per-IP rate limits are 300 req/min (burst 120) standard and 120 req/min (burst 40) with `nocache=true`,
+reporting `X-RateLimit-Limit`, `X-RateLimit-Remaining`, and `X-RateLimit-Reset` headers (HTTP `429` with `Retry-After` when exhausted).
 Full reference: `docs/FILTER_API.md`.
+
+Discord bot commands (`fracital/bot-c`, `Meal#0242`, 14 global commands): `/check`, `/bulkcheck` (supports optional `file:` `.txt` attachment up to 32 KB / 25 URLs, Redis pagination `fb:bulk:<token>` TTL 900 s),
+`Check URLs` message context menu (`type: 3`), `/help`, `/invite`, and `/credits`. All are user-installable and work in servers, DMs, and group DMs.
+Streaming `/check all` embeds prepend `Cached · ` to the footer when all 22 rows are cached and append `[source]` when `expanded` is enabled.
 
 ## Embedding (for a partner)
 

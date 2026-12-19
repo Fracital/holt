@@ -734,11 +734,103 @@ static void test_singleflight_coalescing(void) {
 	holt_free(h);
 }
 
+static int resp_has_header(const holt_http_resp *resp, const char *prefix) {
+	for (size_t i = 0; i < resp->extra_header_count; i++) {
+		if (strstr(resp->extra_headers[i], prefix) != NULL) return 1;
+	}
+	return 0;
+}
+
+static void test_ratelimit(void) {
+	test_clock clk = { .mono_ms = 5000, .wall_sec = 1765000000LL };
+	hw_app_ctx app = {
+		.abi_version = HOLT_ABI_VERSION,
+		.now_ms = mock_now_ms,
+		.wall_sec = mock_wall_sec,
+		.clock_ud = &clk
+	};
+	holt_config cfg;
+	holt_config_defaults(&cfg);
+	holt_ctx *h = holt_new(&cfg, &app);
+	CHECK(h != NULL, "holt_new failed");
+
+	holt_http_req hreq;
+	holt_http_resp hresp;
+	memset(&hreq, 0, sizeof(hreq));
+	hreq.method = "GET";
+	hreq.path = "/_holt/api/filter/check";
+	hreq.query = "url=example.org&vendor=goguardian";
+
+	// 1. Loopback 127.0.0.1 is exempt even after >150 rapid calls and still emits headers.
+	hreq.client_ip = "127.0.0.1";
+	for (int i = 0; i < 160; i++) {
+		holt_http_resp_init(&hresp);
+		CHECK_EQ(holt_on_http(h, &hreq, &hresp), 1);
+		CHECK_EQ(hresp.status, 200);
+		if (i == 0) {
+			CHECK(resp_has_header(&hresp, "X-RateLimit-Limit: 120"), "missing limit hdr");
+			CHECK(resp_has_header(&hresp, "X-RateLimit-Remaining: 120"), "missing rem hdr");
+			CHECK(resp_has_header(&hresp, "X-RateLimit-Reset: 0"), "missing reset hdr");
+		}
+		holt_http_resp_free(&hresp);
+	}
+
+	// 2. Non-loopback IP gets 120 burst on standard bucket, then 429 with Retry-After + CORS.
+	hreq.client_ip = "203.0.113.10";
+	for (int i = 0; i < 120; i++) {
+		holt_http_resp_init(&hresp);
+		CHECK_EQ(holt_on_http(h, &hreq, &hresp), 1);
+		CHECK_EQ(hresp.status, 200);
+		if (i == 0) {
+			CHECK(resp_has_header(&hresp, "X-RateLimit-Limit: 120"), "missing std limit");
+			CHECK(resp_has_header(&hresp, "X-RateLimit-Remaining: 119"), "bad std rem");
+		}
+		holt_http_resp_free(&hresp);
+	}
+	holt_http_resp_init(&hresp);
+	CHECK_EQ(holt_on_http(h, &hreq, &hresp), 1);
+	CHECK_EQ(hresp.status, 429);
+	CHECK(resp_has_header(&hresp, "Retry-After: "), "missing Retry-After");
+	CHECK(resp_has_header(&hresp, "X-RateLimit-Remaining: 0"), "bad 429 rem");
+	CHECK(resp_has_header(&hresp, "Access-Control-Allow-Origin: *"), "missing CORS on 429");
+	CHECK(strstr((const char *)hresp.body, "rate limit exceeded") != NULL, "bad 429 body");
+	holt_http_resp_free(&hresp);
+
+	// 3. nocache=true uses its own separate bucket (burst 40) even while std bucket is exhausted.
+	hreq.query = "url=example.org&vendor=goguardian&nocache=true";
+	for (int i = 0; i < 40; i++) {
+		holt_http_resp_init(&hresp);
+		CHECK_EQ(holt_on_http(h, &hreq, &hresp), 1);
+		CHECK_EQ(hresp.status, 200);
+		if (i == 0) {
+			CHECK(resp_has_header(&hresp, "X-RateLimit-Limit: 40"), "missing nc limit");
+			CHECK(resp_has_header(&hresp, "X-RateLimit-Remaining: 39"), "bad nc rem");
+		}
+		holt_http_resp_free(&hresp);
+	}
+	holt_http_resp_init(&hresp);
+	CHECK_EQ(holt_on_http(h, &hreq, &hresp), 1);
+	CHECK_EQ(hresp.status, 429);
+	CHECK(resp_has_header(&hresp, "Retry-After: "), "missing nc Retry-After");
+	holt_http_resp_free(&hresp);
+
+	// 4. Advancing clock refills tokens (1s at 5 tok/s -> 5 std tokens available).
+	clk.mono_ms += 1000;
+	hreq.query = "url=example.org&vendor=goguardian";
+	holt_http_resp_init(&hresp);
+	CHECK_EQ(holt_on_http(h, &hreq, &hresp), 1);
+	CHECK_EQ(hresp.status, 200);
+	holt_http_resp_free(&hresp);
+
+	holt_free(h);
+}
+
 int main(void) {
 	RUN_CASE(test_vendors_and_canonicalize);
 	RUN_CASE(test_check_cache_ext_and_bulk);
 	RUN_CASE(test_dns_wire_and_probes);
 	RUN_CASE(test_singleflight_coalescing);
+	RUN_CASE(test_ratelimit);
 	printf("ALL %d CHECKS PASSED\n", g_checks);
 	return 0;
 }

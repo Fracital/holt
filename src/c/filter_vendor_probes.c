@@ -173,8 +173,9 @@ static CURLSH *g_curl_share = NULL;
 static pthread_mutex_t g_share_locks[CURL_LOCK_DATA_LAST];
 static char g_forti_client_key[65];
 
-/* Forward declaration for destructor cleanup of GoGuardian model cache. */
+/* Forward declarations for destructor cleanup of model and CDP discovery caches. */
 static void goguardian_cache_free(void);
+static void cdp_cache_free(void);
 
 static void share_lock_cb(CURL *handle, curl_lock_data data, curl_lock_access access, void *ud) {
 	(void)handle;
@@ -248,6 +249,7 @@ static void curl_global_init_once(void) {
 __attribute__((destructor))
 static void curl_share_teardown(void) {
 	goguardian_cache_free();
+	cdp_cache_free();
 	if (!g_curl_inited) return;
 	if (g_curl_share) {
 		curl_share_cleanup(g_curl_share);
@@ -2203,6 +2205,29 @@ static int cdp_ws_recv_msg(CURL *curl, char *buf, size_t cap, uint64_t deadline)
 	return -1;
 }
 
+#define CDP_DISCOVERY_TTL_MS   (30u * 1000u)
+#define CDP_MAX_CONCURRENT_TABS 4
+#define CDP_LIST_MAX_CAP       65536u
+
+static pthread_mutex_t g_cdp_mu = PTHREAD_MUTEX_INITIALIZER;
+static char g_cdp_cached_base[512];
+static char g_cdp_cached_ws_url[512];
+static char *g_cdp_cached_list = NULL;
+static uint64_t g_cdp_expires_ms = 0;
+static int g_cdp_loaded = 0;
+static int g_cdp_active_tabs = 0;
+
+static void cdp_cache_free(void) {
+	pthread_mutex_lock(&g_cdp_mu);
+	free(g_cdp_cached_list);
+	g_cdp_cached_list = NULL;
+	g_cdp_cached_base[0] = '\0';
+	g_cdp_cached_ws_url[0] = '\0';
+	g_cdp_expires_ms = 0;
+	g_cdp_loaded = 0;
+	pthread_mutex_unlock(&g_cdp_mu);
+}
+
 static int chrome_cdp_probe_check(void *ud, const holt_filter_vendor_info *vendor,
                                   const char *canonical_url, const char *host,
                                   holt_filter_result *out) {
@@ -2216,38 +2241,54 @@ static int chrome_cdp_probe_check(void *ud, const holt_filter_vendor_info *vendo
 	while (blen > 0 && base[blen - 1u] == '/') blen--;
 	if (blen == 0 || blen > 480u) return -1;
 
-	/* Step A: GET /json/version -> webSocketDebuggerUrl (no WARP SO_MARK). */
-	char ver_url[512];
-	int vn = snprintf(ver_url, sizeof(ver_url), "%.*s/json/version", (int)blen, base);
-	if (vn <= 0 || (size_t)vn >= sizeof(ver_url)) return -1;
+	char norm_base[512];
+	snprintf(norm_base, sizeof(norm_base), "%.*s", (int)blen, base);
 
-	char ver_body[4096];
-	if (http_get_text_opts(ver_url, "Accept: application/json", NULL, PROBE_DEFAULT_UA, 0,
-	                       1500L, ver_body, sizeof(ver_body)) != 0) {
-		return -1;
-	}
-
+	/* Steps A & B: Cached 30s /json/version + /json/list discovery (no WARP SO_MARK). */
+	uint64_t now = probe_mono_ms();
 	char ws_url[512] = { 0 };
-	if (json_find_str_after(ver_body, "webSocketDebuggerUrl", ws_url, sizeof(ws_url)) != 0 ||
-	    !ws_url[0]) {
-		return -1;
-	}
+	int has_ext = 0;
 
-	/* Step B: GET /json/list -> verify matching chrome-extension:// target is loaded. */
-	char list_url[512];
-	int ln = snprintf(list_url, sizeof(list_url), "%.*s/json/list", (int)blen, base);
-	if (ln <= 0 || (size_t)ln >= sizeof(list_url)) return -1;
+	pthread_mutex_lock(&g_cdp_mu);
+	int cache_valid = g_cdp_loaded && now < g_cdp_expires_ms &&
+	                  strcmp(g_cdp_cached_base, norm_base) == 0 &&
+	                  g_cdp_cached_ws_url[0] != '\0' && g_cdp_cached_list != NULL;
+	if (!cache_valid) {
+		char ver_url[512];
+		int vn = snprintf(ver_url, sizeof(ver_url), "%s/json/version", norm_base);
+		char ver_body[4096];
+		if (vn <= 0 || (size_t)vn >= sizeof(ver_url) ||
+		    http_get_text_opts(ver_url, "Accept: application/json", NULL, PROBE_DEFAULT_UA, 0,
+		                       1500L, ver_body, sizeof(ver_body)) != 0 ||
+		    json_find_str_after(ver_body, "webSocketDebuggerUrl", ws_url, sizeof(ws_url)) != 0 ||
+		    !ws_url[0]) {
+			pthread_mutex_unlock(&g_cdp_mu);
+			return -1;
+		}
 
-	size_t list_cap = 65536u;
-	char *list_body = calloc(1, list_cap);
-	if (!list_body) return -1;
-	if (http_get_text_opts(list_url, "Accept: application/json", NULL, PROBE_DEFAULT_UA, 0,
-	                       1500L, list_body, list_cap) != 0) {
-		free(list_body);
-		return -1;
+		char list_url[512];
+		int ln = snprintf(list_url, sizeof(list_url), "%s/json/list", norm_base);
+		char *list_body = calloc(1, CDP_LIST_MAX_CAP);
+		if (ln <= 0 || (size_t)ln >= sizeof(list_url) || !list_body ||
+		    http_get_text_opts(list_url, "Accept: application/json", NULL, PROBE_DEFAULT_UA, 0,
+		                       1500L, list_body, CDP_LIST_MAX_CAP) != 0) {
+			free(list_body);
+			pthread_mutex_unlock(&g_cdp_mu);
+			return -1;
+		}
+
+		free(g_cdp_cached_list);
+		g_cdp_cached_list = list_body;
+		snprintf(g_cdp_cached_base, sizeof(g_cdp_cached_base), "%s", norm_base);
+		snprintf(g_cdp_cached_ws_url, sizeof(g_cdp_cached_ws_url), "%s", ws_url);
+		g_cdp_expires_ms = now + CDP_DISCOVERY_TTL_MS;
+		g_cdp_loaded = 1;
+	} else {
+		snprintf(ws_url, sizeof(ws_url), "%s", g_cdp_cached_ws_url);
 	}
-	int has_ext = cdp_has_vendor_extension(list_body, vendor->slug);
-	free(list_body);
+	has_ext = cdp_has_vendor_extension(g_cdp_cached_list, vendor->slug);
+	pthread_mutex_unlock(&g_cdp_mu);
+
 	if (!has_ext) {
 		out->verdict = HOLT_VERDICT_UNKNOWN;
 		snprintf(out->category, sizeof(out->category), "Unconfigured");
@@ -2263,9 +2304,23 @@ static int chrome_cdp_probe_check(void *ud, const holt_filter_vendor_info *vendo
 		return -1;
 	}
 
+	/* Enforce bounded concurrent CDP tab limit (max 4). */
+	pthread_mutex_lock(&g_cdp_mu);
+	if (g_cdp_active_tabs >= CDP_MAX_CONCURRENT_TABS) {
+		pthread_mutex_unlock(&g_cdp_mu);
+		return -1;
+	}
+	g_cdp_active_tabs++;
+	pthread_mutex_unlock(&g_cdp_mu);
+
 	/* Step C: Connect over libcurl WebSocket (no WARP SO_MARK). */
 	CURL *curl = curl_easy_init();
-	if (!curl) return -1;
+	if (!curl) {
+		pthread_mutex_lock(&g_cdp_mu);
+		g_cdp_active_tabs--;
+		pthread_mutex_unlock(&g_cdp_mu);
+		return -1;
+	}
 
 	curl_easy_setopt(curl, CURLOPT_URL, ws_url);
 	curl_easy_setopt(curl, CURLOPT_CONNECT_ONLY, 2L);
@@ -2278,6 +2333,9 @@ static int chrome_cdp_probe_check(void *ud, const holt_filter_vendor_info *vendo
 
 	if (curl_easy_perform(curl) != CURLE_OK) {
 		curl_easy_cleanup(curl);
+		pthread_mutex_lock(&g_cdp_mu);
+		g_cdp_active_tabs--;
+		pthread_mutex_unlock(&g_cdp_mu);
 		return -1;
 	}
 
@@ -2369,6 +2427,9 @@ cleanup:
 	size_t close_sent = 0;
 	(void)curl_ws_send(curl, "", 0, &close_sent, 0, CURLWS_CLOSE);
 	curl_easy_cleanup(curl);
+	pthread_mutex_lock(&g_cdp_mu);
+	g_cdp_active_tabs--;
+	pthread_mutex_unlock(&g_cdp_mu);
 	return rc;
 }
 
