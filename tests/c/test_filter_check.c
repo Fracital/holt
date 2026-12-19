@@ -352,9 +352,9 @@ static void test_check_cache_ext_and_bulk(void) {
 	CHECK(strstr(embed, "\"author\":{\"name\":\"Holt Filter Check\"}") != NULL, "missing author");
 	CHECK(strstr(embed, "\"title\":\"example.org\"") != NULL, "bad embed title");
 	CHECK(strstr(embed, "\"url\":\"https://example.org/\"") != NULL, "missing embed url");
-	CHECK(strstr(embed, "> **Status:** \xF0\x9F\x9F\xA2 Clean \xC2\xB7 **1/22 blocked** (22 live, 0 unconfigured)") != NULL,
+	CHECK(strstr(embed, "> **Status:** \xF0\x9F\x9F\xA2 Clean \xC2\xB7 **1/22 blocked**") != NULL,
 	      "missing summary header");
-	CHECK(strstr(embed, "**Live Filters**") != NULL, "missing Live Filters section");
+	CHECK(strstr(embed, "**Filters**") != NULL, "missing Filters section");
 	CHECK(strstr(embed, "\xE2\x9D\x8C `GoGuardian        ` Uncategorized") != NULL, "missing aligned block row");
 	CHECK(strstr(embed, "\xE2\x9C\x85 `Lightspeed        ` Education") != NULL, "missing aligned allow row");
 	CHECK(strstr(embed, "Cached \xC2\xB7 Filters use default settings \xC2\xB7 1/22 blocked") != NULL,
@@ -862,15 +862,37 @@ static void test_discord_truncation_and_reasons(void) {
 	snprintf(rep.results[2].category, sizeof(rep.results[2].category), "Unconfigured");
 
 	char buf[16384];
+	holt_filter_classify_report(&rep);
+	CHECK_EQ(rep.total_count, 1);
+
 	rep.expanded = 0;
 	CHECK_EQ(holt_filter_report_to_discord_embed_json(&rep, buf, sizeof(buf)), 0);
 	CHECK(strstr(buf, "Very Long Category Name That De...") != NULL, "missing 34-char truncation");
-	CHECK(strstr(buf, "Unconfigured (Needs org key)") == NULL, "compact must hide reason");
+	CHECK(strstr(buf, "Unconfigured") == NULL, "all embed must hide unconfigured rows");
+	CHECK(strstr(buf, "1/1") == NULL && strstr(buf, "0/1 blocked") != NULL, "total must exclude unconfigured");
 
-	rep.expanded = 1;
+	// Single explicit vendor check still returns its row and reason when expanded.
+	holt_filter_report single;
+	memset(&single, 0, sizeof(single));
+	snprintf(single.host, sizeof(single.host), "example.org");
+	snprintf(single.canonical_url, sizeof(single.canonical_url), "https://example.org/");
+	single.result_count = 1;
+	single.total_count = 1;
+	single.expanded = 1;
+	single.results[0] = rep.results[1];
+	CHECK_EQ(holt_filter_report_to_discord_embed_json(&single, buf, sizeof(buf)), 0);
+	CHECK(strstr(buf, "Unconfigured (Needs org key)") != NULL, "missing iboss reason on single vendor check");
+
+	// Live probe returning UNKNOWN + non-"Unconfigured" category stays visible under Filters with heavy minus.
+	rep.results[1].verdict = HOLT_VERDICT_UNKNOWN;
+	snprintf(rep.results[1].category, sizeof(rep.results[1].category), "Not Rated");
+	snprintf(rep.results[1].source, sizeof(rep.results[1].source), "fortiguard-wf");
+	holt_filter_classify_report(&rep);
+	CHECK_EQ(rep.total_count, 2);
+	rep.expanded = 0;
 	CHECK_EQ(holt_filter_report_to_discord_embed_json(&rep, buf, sizeof(buf)), 0);
-	CHECK(strstr(buf, "Unconfigured (Needs org key)") != NULL, "missing iboss reason");
-	CHECK(strstr(buf, "Unconfigured (Portal gated)") != NULL, "missing palo reason");
+	CHECK(strstr(buf, "\xE2\x9E\x96 `iBoss             ` Not Rated") != NULL, "live unrated row must stay visible");
+	CHECK(strstr(buf, "Palo Alto") == NULL, "unconfigured palo row must stay hidden");
 }
 
 int main(void) {

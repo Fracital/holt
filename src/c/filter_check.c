@@ -810,8 +810,11 @@ void holt_filter_classify_report(holt_filter_report *report) {
 			if (is_risk_vendor) risk_parked++;
 		}
 	}
-	if (report->result_count > 0) report->total_count = report->result_count;
-	(void)evaluated_count;
+	if (report->result_count > 1) {
+		report->total_count = evaluated_count;
+	} else {
+		report->total_count = report->result_count;
+	}
 
 	if (hard_hit || block_hits >= 2) report->classification = HOLT_FCLASS_BLOCKED;
 	else if (block_hits == 1) report->classification = HOLT_FCLASS_YELLOW;
@@ -1390,6 +1393,8 @@ int holt_filter_vendors_to_json(char *out, size_t cap) {
 	return holt_filter_vendors_to_json_for_engine(NULL, out, cap);
 }
 
+static int result_is_unconfigured(const holt_filter_result *it);
+
 static int report_to_json_at(const holt_filter_report *r, char *out, size_t cap, size_t *pos) {
 	char url_esc[640], host_esc[320], in_esc[640];
 	holt_json_escape(r->canonical_url, url_esc, sizeof(url_esc));
@@ -1408,18 +1413,21 @@ static int report_to_json_at(const holt_filter_report *r, char *out, size_t cap,
 		return -1;
 	}
 
+	size_t emitted = 0;
 	for (size_t i = 0; i < r->result_count; i++) {
 		const holt_filter_result *it = &r->results[i];
+		if (r->result_count > 1 && result_is_unconfigured(it)) continue;
 		char cat_esc[260];
 		holt_json_escape(it->category, cat_esc, sizeof(cat_esc));
 		if (json_append(out, cap, pos,
 		                "%s{\"vendor\":\"%s\",\"displayName\":\"%s\",\"verdict\":\"%s\","
 		                "\"category\":\"%s\",\"cached\":%s",
-		                i ? "," : "", it->slug, it->display_name,
+		                emitted ? "," : "", it->slug, it->display_name,
 		                holt_filter_verdict_name(it->verdict), cat_esc,
 		                it->from_cache ? "true" : "false") != 0) {
 			return -1;
 		}
+		emitted++;
 		if (r->showms) {
 			if (json_append(out, cap, pos, ",\"elapsedMs\":%u", it->elapsed_ms) != 0) return -1;
 		}
@@ -1557,31 +1565,21 @@ static int append_discord_description(const holt_filter_report *r, char *out, si
 	}
 
 	size_t live_count = 0;
-	size_t unconf_count = 0;
 	for (size_t i = 0; i < r->result_count; i++) {
-		if (result_is_unconfigured(&r->results[i])) unconf_count++;
-		else live_count++;
+		if (!result_is_unconfigured(&r->results[i])) live_count++;
 	}
 
 	if (json_append(out, cap, pos,
-	                "> **Status:** %s \xC2\xB7 **%zu/%zu blocked** (%zu live, %zu unconfigured)",
+	                "> **Status:** %s \xC2\xB7 **%zu/%zu blocked**",
 	                discord_status_label(r->classification),
-	                r->blocked_count, live_count, live_count, unconf_count) != 0) {
+	                r->blocked_count, live_count) != 0) {
 		return -1;
 	}
 
 	if (live_count > 0) {
-		if (json_append(out, cap, pos, "\\n\\n**Live Filters**") != 0) return -1;
+		if (json_append(out, cap, pos, "\\n\\n**Filters**") != 0) return -1;
 		for (size_t i = 0; i < r->result_count; i++) {
 			if (result_is_unconfigured(&r->results[i])) continue;
-			if (append_discord_row(r, &r->results[i], 1, out, cap, pos) != 0) return -1;
-		}
-	}
-
-	if (unconf_count > 0) {
-		if (json_append(out, cap, pos, "\\n\\n**Unconfigured**") != 0) return -1;
-		for (size_t i = 0; i < r->result_count; i++) {
-			if (!result_is_unconfigured(&r->results[i])) continue;
 			if (append_discord_row(r, &r->results[i], 1, out, cap, pos) != 0) return -1;
 		}
 	}
