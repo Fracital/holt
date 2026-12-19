@@ -77,6 +77,7 @@ set(HOLT_CORE_SOURCES
   src/c/filter_check.c
   src/c/filter_probes.c
   src/c/filter_vendor_probes.c
+  src/c/guard_routes.c
   src/c/holt.c
   src/c/identity_token.c
   src/c/lab_service.c

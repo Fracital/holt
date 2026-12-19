@@ -110,4 +110,7 @@ const holt_platform_config *holt_find_platform(const holt_ctx *h, const char *id
 // Returns 0 when disabled or unavailable.
 uint32_t holt_warp_pick_mark(int is_v6);
 
+// Guard HTTP routes (guard_routes.c): returns 1 when the route was handled.
+int holt_guard_handle_http(holt_ctx *h, const holt_http_req *req, holt_http_resp *resp);
+
 #endif /* HOLT_INTERNAL_H */

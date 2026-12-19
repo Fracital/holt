@@ -283,6 +283,18 @@ holt_filter_engine *holt_get_filter_engine(holt_ctx *h);
 // Internal HTTP handler invoked from holt_on_http() for /_holt/api/filter/*.
 int holt_filter_handle_http(holt_ctx *h, const holt_http_req *req, holt_http_resp *resp);
 
+// Shared HTTP helpers (filter_check.c), used by guard_routes.c as well.
+
+// Reads one percent-decoded query parameter. Returns 1 on hit, 0 on miss, -1 on a NUL byte or
+// a value longer than cap.
+int holt_query_get_param(const char *qs, const char *key, char *out, size_t cap);
+
+// Parses "true"/"1"/"yes" and "false"/"0"/"no" case-insensitively. Returns 1 on a recognized value.
+int holt_parse_bool_str(const char *s, int *out);
+
+// Reads a top-level JSON string array into out[][512]. Returns the number of non-empty items.
+int holt_json_get_str_array(const char *json, const char *key, char out[][512], size_t max_items);
+
 #ifdef __cplusplus
 }
 #endif
