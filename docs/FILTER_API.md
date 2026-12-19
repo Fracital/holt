@@ -93,7 +93,7 @@ Response (`200 OK`):
 ```json
 {
   "count": 22,
-  "configuredCount": 12,
+  "configuredCount": 13,
   "vendors": [
     {
       "slug": "goguardian",
@@ -185,7 +185,7 @@ Response (`200 OK`):
       "title": "example.org",
       "url": "https://example.org/",
       "color": 5763719,
-      "description": "> **Status:** 🟢 Clean · **0/12 blocked** (12 live, 10 unconfigured)\n\n**Live Filters**\n🟢 `GoGuardian        ` Allowed (Smart Filter)\n...\n\n**Unconfigured**\n⚪ `DrewcoTech Horizon` Unconfigured\n...",
+      "description": "> **Status:** 🟢 Clean · **0/13 blocked** (13 live, 9 unconfigured)\n\n**Live Filters**\n🟢 `GoGuardian        ` Allowed (Smart Filter)\n...\n\n**Unconfigured**\n⚪ `DrewcoTech Horizon` Unconfigured\n...",
       "fields": [
         {
           "name": "Public API",
@@ -313,7 +313,7 @@ Each successful mutation clears the L1 filter cache immediately so subsequent ch
 - **L1 cache**: 4,096-entry, 4-way set-associative in-memory table protected by `pthread_rwlock_t`, 60 s TTL.
 - **L2 cache**: shared Redis keys with 300 s TTL. Single-vendor checks use `holt:fcheck:v1:<slug>:<host>`; multi-vendor `all` checks are batched into `holt:fcheck:v1:all:<host>`.
 - **Single-flight coalescing**: concurrent uncached lookups for the same `(vendor, host)` share one upstream probe burst.
-- **Live probe coverage**: 12/22 vendors have live zero-key C11 probes (including GoGuardian smart-filtering and Sophos SXL4 protobuf at `https://4.sophosxl.net/lookup`). The remaining 10 (`symantec`, `smoothwall`, `palo`, `zscaler`, `dnsfilter`, `iboss`, `lanschool`, `contentkeeper`, `gaggle`, `drewcotech-horizon`) are gated by CAPTCHA/Turnstile/WAF, paid/private keys, dead hosts, or lack a public lookup API. The optional CDP extension bridge caches target discovery for 30 s and limits concurrency to 4 tabs.
+- **Live probe coverage**: 13/22 vendors have live zero-key C11 probes (including GoGuardian smart-filtering, Sophos SXL4 protobuf at `https://4.sophosxl.net/lookup`, and Symantec / Norton Safe Web JSON API `norton-safeweb` at `https://safeweb.norton.com/safeweb/sites/v1/details?url=<host>&insert=0` over WARP `SO_MARK`, zero CAPTCHA/Turnstile). The remaining 9 (`palo`, `zscaler`, `smoothwall`, `dnsfilter`, `iboss`, `lanschool`, `contentkeeper`, `gaggle`, `drewcotech-horizon`) are gated by CAPTCHA/WAF, paid/private keys, dead hosts, or lack a public lookup API. The optional CDP extension bridge caches target discovery for 30 s and limits concurrency to 4 tabs.
 - **Auto-loaded extensions**: `HOLT_EXT_AUTO_DIR` (default `/opt/holt/extensions`) auto-loads up to 64 unpacked Chrome Web Store vendor extensions (`goguardian`, `contentkeeper`, `iboss`, `lanschool`, `smoothwall`, `sophos`, `symantec`, `symantec-bp`).
 - **Bypass**: `nocache=true` skips both L1 and L2.
 - **Errors**: transient `warn` verdicts are never written to L1 or L2.

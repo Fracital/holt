@@ -15,6 +15,7 @@
  *   - senso:        https://filtering.senso.cloud/filter/lookup (GET JSON)
  *   - goguardian:   extapi.goguardian.com register + snat.goguardian.com smart-filtering models
  *   - sophos:       https://4.sophosxl.net/lookup (SXL4 protobuf POST)
+ *   - symantec:     https://safeweb.norton.com/safeweb/sites/v1/details (Gen Digital / Symantec)
  *
  * Thread safety & latency:
  *   - curl_global_init() runs exactly once via pthread_once().
@@ -2522,6 +2523,130 @@ static int sophos_probe_check(void *ud, const holt_filter_vendor_info *vendor,
 	return 0;
 }
 
+/* ---- Symantec / Norton Safe Web (Gen Digital WebPulse-backed JSON API) ------------------------ */
+
+static const char *symantec_cat_name(int id, int *is_blocked) {
+	*is_blocked = 0;
+	switch (id) {
+	case 0:  return "Uncategorized";
+	case 3:  *is_blocked = 1; return "Pornography";
+	case 4:  *is_blocked = 1; return "Adult / Mature";
+	case 5:  *is_blocked = 1; return "Malicious / Phishing";
+	case 11: *is_blocked = 1; return "Gambling";
+	case 14: *is_blocked = 1; return "Violence / Hate";
+	case 15: *is_blocked = 1; return "Weapons";
+	case 17: *is_blocked = 1; return "Hacking";
+	case 18: *is_blocked = 1; return "Phishing";
+	case 23: *is_blocked = 1; return "Alcohol";
+	case 24: *is_blocked = 1; return "Drugs";
+	case 25: *is_blocked = 1; return "Tobacco";
+	case 27: return "Education";
+	case 31: return "Finance";
+	case 33: return "Games";
+	case 37: return "Health";
+	case 38: return "Technology / Internet";
+	case 40: return "Search Engines / Portals";
+	case 43: *is_blocked = 1; return "Malware";
+	case 44: *is_blocked = 1; return "Suspicious";
+	case 46: return "News / Media";
+	case 49: return "Reference";
+	case 50: return "Audio / Video";
+	case 53: return "Newsgroups / Forums";
+	case 55: return "Social Networking";
+	case 58: return "Shopping";
+	case 84: return "Audio / Video";
+	case 85: return "Software / Developer Tools";
+	case 86: *is_blocked = 1; return "Proxy Avoidance / VPN";
+	default: return NULL;
+	}
+}
+
+static int symantec_probe_check(void *ud, const holt_filter_vendor_info *vendor,
+                                const char *canonical_url, const char *host,
+                                holt_filter_result *out) {
+	(void)ud;
+	(void)vendor;
+	(void)canonical_url;
+	if (!host || !out || !is_safe_host(host)) return -1;
+
+	char enc_host[512];
+	if (url_encode_component(host, enc_host, sizeof(enc_host)) != 0) return -1;
+
+	char req_url[768];
+	int rn = snprintf(req_url, sizeof(req_url),
+	                  "https://safeweb.norton.com/safeweb/sites/v1/details?url=%s&insert=0",
+	                  enc_host);
+	if (rn <= 0 || (size_t)rn >= sizeof(req_url)) return -1;
+
+	char body[2048];
+	if (http_get_json(req_url, NULL, body, sizeof(body)) != 0) {
+		return -1;
+	}
+
+	char rating[16] = { 0 };
+	(void)json_find_str_after(body, "rating", rating, sizeof(rating));
+	if (strcmp(rating, "b") == 0 || strcmp(rating, "r") == 0) {
+		out->verdict = HOLT_VERDICT_BLOCK;
+		snprintf(out->category, sizeof(out->category), "Malicious / Unsafe");
+		return 0;
+	}
+	if (strcmp(rating, "w") == 0) {
+		out->verdict = HOLT_VERDICT_WARN;
+		snprintf(out->category, sizeof(out->category), "Caution");
+		return 0;
+	}
+
+	const char *p = json_find_key_value(body, "categories");
+	if (!p || *p != '[') {
+		out->verdict = HOLT_VERDICT_UNKNOWN;
+		snprintf(out->category, sizeof(out->category), "Uncategorized");
+		return 0;
+	}
+	p++;
+
+	const char *first_name = NULL;
+	const char *blocked_name = NULL;
+	int first_nonzero_id = 0;
+	int nonzero_count = 0;
+
+	while (*p && *p != ']') {
+		while (*p && (isspace((unsigned char)*p) || *p == ',')) p++;
+		if (!*p || *p == ']') break;
+		if (!isdigit((unsigned char)*p) && *p != '-') break;
+		char *end = NULL;
+		long id = strtol(p, &end, 10);
+		if (end == p) break;
+		p = end;
+		if (id <= 0) continue;
+		if (first_nonzero_id == 0) first_nonzero_id = (int)id;
+		nonzero_count++;
+
+		int sb = 0;
+		const char *nm = symantec_cat_name((int)id, &sb);
+		if (nm) {
+			if (!first_name) first_name = nm;
+			if (sb && !blocked_name) blocked_name = nm;
+		}
+	}
+
+	if (nonzero_count == 0) {
+		out->verdict = HOLT_VERDICT_UNKNOWN;
+		snprintf(out->category, sizeof(out->category), "Uncategorized");
+		return 0;
+	}
+	if (blocked_name) {
+		out->verdict = HOLT_VERDICT_BLOCK;
+		snprintf(out->category, sizeof(out->category), "%s", blocked_name);
+	} else if (first_name) {
+		out->verdict = HOLT_VERDICT_ALLOW;
+		snprintf(out->category, sizeof(out->category), "%s", first_name);
+	} else {
+		out->verdict = HOLT_VERDICT_ALLOW;
+		snprintf(out->category, sizeof(out->category), "Category %d", first_nonzero_id);
+	}
+	return 0;
+}
+
 /* ---- Optional pure-C11 Chrome CDP WebSocket fallback (loopback/tunneled, no WARP SO_MARK) ---- */
 
 static int ci_strstr_bounded(const char *hay, size_t hay_len, const char *needle) {
@@ -2918,6 +3043,15 @@ int holt_filter_install_live_probes(holt_filter_engine *eng) {
 		.destroy = NULL,
 	};
 	if (holt_filter_register_provider(eng, "sophos", &sophos_ops, NULL) == 0) {
+		registered++;
+	}
+
+	holt_filter_provider_ops symantec_ops = {
+		.name = "norton-safeweb",
+		.check = symantec_probe_check,
+		.destroy = NULL,
+	};
+	if (holt_filter_register_provider(eng, "symantec", &symantec_ops, NULL) == 0) {
 		registered++;
 	}
 
