@@ -1457,25 +1457,78 @@ static uint32_t discord_embed_color(enum holt_filter_class c) {
 	}
 }
 
+static const char *discord_status_label(enum holt_filter_class c) {
+	switch (c) {
+	case HOLT_FCLASS_GREEN:        return "\xF0\x9F\x9F\xA2 Clean";   // U+1F7E2 green circle
+	case HOLT_FCLASS_YELLOW:
+	case HOLT_FCLASS_AVOID_NEWREG: return "\xF0\x9F\x9F\xA1 Caution"; // U+1F7E1 yellow circle
+	case HOLT_FCLASS_BLOCKED:
+	default:                       return "\xF0\x9F\x94\xB4 Blocked"; // U+1F534 red circle
+	}
+}
+
+static int append_discord_row(const holt_filter_report *r, const holt_filter_result *it,
+                              int need_nl, char *out, size_t cap, size_t *pos) {
+	char padded_name[64];
+	snprintf(padded_name, sizeof(padded_name), "%-18s", it->display_name);
+	char name_esc[128], cat_esc[260];
+	holt_json_escape(padded_name, name_esc, sizeof(name_esc));
+	holt_json_escape(it->category, cat_esc, sizeof(cat_esc));
+	if (json_append(out, cap, pos, "%s%s `%s`", need_nl ? "\\n" : "",
+	                discord_verdict_emoji(it->verdict), name_esc) != 0) {
+		return -1;
+	}
+	if (cat_esc[0]) {
+		if (json_append(out, cap, pos, " %s", cat_esc) != 0) return -1;
+	}
+	if (r->showms && it->verdict != HOLT_VERDICT_UNKNOWN) {
+		if (json_append(out, cap, pos, " \xC2\xB7 %ums", it->elapsed_ms) != 0) return -1;
+	}
+	if (r->expanded && it->source[0] && it->verdict != HOLT_VERDICT_UNKNOWN) {
+		char src_esc[64];
+		holt_json_escape(it->source, src_esc, sizeof(src_esc));
+		if (json_append(out, cap, pos, " \xC2\xB7 %s", src_esc) != 0) return -1;
+	}
+	return 0;
+}
+
 static int append_discord_description(const holt_filter_report *r, char *out, size_t cap,
                                       size_t *pos) {
-	size_t emitted = 0;
+	if (r->result_count <= 1) {
+		for (size_t i = 0; i < r->result_count; i++) {
+			if (append_discord_row(r, &r->results[i], i > 0, out, cap, pos) != 0) return -1;
+		}
+		return 0;
+	}
+
+	size_t live_count = 0;
+	size_t unconf_count = 0;
 	for (size_t i = 0; i < r->result_count; i++) {
-		const holt_filter_result *it = &r->results[i];
-		char name_esc[128], cat_esc[260];
-		holt_json_escape(it->display_name, name_esc, sizeof(name_esc));
-		holt_json_escape(it->category, cat_esc, sizeof(cat_esc));
-		if (json_append(out, cap, pos, "%s%s %s", emitted ? "\\n" : "", name_esc,
-		                discord_verdict_emoji(it->verdict)) != 0) {
-			return -1;
+		if (r->results[i].verdict == HOLT_VERDICT_UNKNOWN) unconf_count++;
+		else live_count++;
+	}
+
+	if (json_append(out, cap, pos,
+	                "> **Status:** %s \xC2\xB7 **%zu/%zu blocked** (%zu live, %zu unconfigured)",
+	                discord_status_label(r->classification),
+	                r->blocked_count, live_count, live_count, unconf_count) != 0) {
+		return -1;
+	}
+
+	if (live_count > 0) {
+		if (json_append(out, cap, pos, "\\n\\n**Live Filters**") != 0) return -1;
+		for (size_t i = 0; i < r->result_count; i++) {
+			if (r->results[i].verdict == HOLT_VERDICT_UNKNOWN) continue;
+			if (append_discord_row(r, &r->results[i], 1, out, cap, pos) != 0) return -1;
 		}
-		if (cat_esc[0]) {
-			if (json_append(out, cap, pos, " %s", cat_esc) != 0) return -1;
+	}
+
+	if (unconf_count > 0) {
+		if (json_append(out, cap, pos, "\\n\\n**Unconfigured**") != 0) return -1;
+		for (size_t i = 0; i < r->result_count; i++) {
+			if (r->results[i].verdict != HOLT_VERDICT_UNKNOWN) continue;
+			if (append_discord_row(r, &r->results[i], 1, out, cap, pos) != 0) return -1;
 		}
-		if (r->showms) {
-			if (json_append(out, cap, pos, " (%ums)", it->elapsed_ms) != 0) return -1;
-		}
-		emitted++;
 	}
 	return 0;
 }
@@ -1484,24 +1537,32 @@ int holt_filter_report_to_discord_embed_json(const holt_filter_report *report,
                                              char *out, size_t cap) {
 	if (!report || !out || cap == 0) return -1;
 	size_t pos = 0;
-	char host_esc[320];
+	char host_esc[320], url_esc[640];
 	holt_json_escape(report->host, host_esc, sizeof(host_esc));
+	holt_json_escape(report->canonical_url, url_esc, sizeof(url_esc));
 
 	if (json_append(out, cap, &pos,
-	                "{\"embeds\":[{\"title\":\"Results for: %s\",\"color\":%u,\"description\":\"",
-	                host_esc, discord_embed_color(report->classification)) != 0) {
+	                "{\"embeds\":[{\"author\":{\"name\":\"Holt Filter Check\"},"
+	                "\"title\":\"%s\",\"url\":\"%s\",\"color\":%u,\"description\":\"",
+	                host_esc, url_esc, discord_embed_color(report->classification)) != 0) {
 		return -1;
 	}
 	if (append_discord_description(report, out, cap, &pos) != 0) return -1;
 
-	const char *vendor_param = (report->result_count == 1 && report->results[0].slug[0])
-	                               ? report->results[0].slug
-	                               : "all";
+	if (report->result_count == 1 && report->results[0].slug[0]) {
+		return json_append(out, cap, &pos,
+		                   "\",\"fields\":[{\"name\":\"Public API\",\"value\":\"```sh\\ncurl \\\"https://fracit.al/_holt/api/filter/check?url=%s&vendor=%s\\\"\\n```\"}],"
+		                   "\"footer\":{\"text\":\"%sFilters use default settings \xC2\xB7 %zu/%zu blocked\"}}],"
+		                   "\"components\":[]}",
+		                   host_esc, report->results[0].slug,
+		                   report->cached ? "Cached \xC2\xB7 " : "",
+		                   report->blocked_count, report->total_count);
+	}
 	return json_append(out, cap, &pos,
-	                   "\",\"fields\":[{\"name\":\"Public API\",\"value\":\"```sh\\ncurl \\\"https://fracit.al/_holt/api/filter/check?url=%s&vendor=%s\\\"\\n```\"}],"
+	                   "\",\"fields\":[{\"name\":\"Public API\",\"value\":\"```sh\\ncurl \\\"https://fracit.al/_holt/api/filter/check?url=%s\\\"\\n```\"}],"
 	                   "\"footer\":{\"text\":\"%sFilters use default settings \xC2\xB7 %zu/%zu blocked\"}}],"
 	                   "\"components\":[]}",
-	                   host_esc, vendor_param,
+	                   host_esc,
 	                   report->cached ? "Cached \xC2\xB7 " : "",
 	                   report->blocked_count, report->total_count);
 }
@@ -1511,14 +1572,16 @@ int holt_filter_bulk_to_discord_embed_json(const holt_filter_bulk_report *bulk,
 	if (!bulk || bulk->item_count == 0 || !out || cap == 0) return -1;
 	const holt_filter_report *item = &bulk->items[0];
 	const char *mid_raw = (message_id && message_id[0]) ? message_id : "0";
-	char title_esc[640], mid_esc[140];
+	char title_esc[640], mid_esc[140], host_esc[320];
 	holt_json_escape(item->canonical_url, title_esc, sizeof(title_esc));
 	holt_json_escape(mid_raw, mid_esc, sizeof(mid_esc));
+	holt_json_escape(item->host, host_esc, sizeof(host_esc));
 
 	size_t pos = 0;
 	if (json_append(out, cap, &pos,
-	                "{\"embeds\":[{\"title\":\"%s\",\"color\":%u,\"description\":\"",
-	                title_esc, discord_embed_color(item->classification)) != 0) {
+	                "{\"embeds\":[{\"author\":{\"name\":\"Holt Bulk Check\"},"
+	                "\"title\":\"%s\",\"url\":\"%s\",\"color\":%u,\"description\":\"",
+	                title_esc, title_esc, discord_embed_color(item->classification)) != 0) {
 		return -1;
 	}
 	if (append_discord_description(item, out, cap, &pos) != 0) return -1;
@@ -1526,13 +1589,10 @@ int holt_filter_bulk_to_discord_embed_json(const holt_filter_bulk_report *bulk,
 	int prev_disabled = (bulk->page <= 1) ? 1 : 0;
 	int next_disabled = (bulk->page >= bulk->total_pages) ? 1 : 0;
 
-	char host_esc[320];
-	holt_json_escape(item->host, host_esc, sizeof(host_esc));
-
 	return json_append(
 		out, cap, &pos,
 		"\",\"fields\":[{\"name\":\"Public API\",\"value\":\"```sh\\ncurl -X POST https://fracit.al/_holt/api/filter/bulkcheck -H 'Content-Type: application/json' -d '{\\\"urls\\\":\\\"%s\\\"}'\\n```\"}],"
-		"\"footer\":{\"text\":\"%sFilters use default settings \xC2\xB7 %zu/%zu blocked \xC2\xB7 %zu/%zu\"}}],"
+		"\"footer\":{\"text\":\"%sFilters use default settings \xC2\xB7 %zu/%zu blocked \xC2\xB7 Page %zu/%zu\"}}],"
 		"\"components\":[{\"type\":1,\"components\":["
 		"{\"type\":2,\"style\":1,\"custom_id\":\"bp:%s\",\"emoji\":{\"name\":\"\xE2\xAC\x85\xEF\xB8\x8F\"},\"disabled\":%s},"
 		"{\"type\":2,\"style\":1,\"custom_id\":\"bn:%s\",\"emoji\":{\"name\":\"\xE2\x9E\xA1\xEF\xB8\x8F\"},\"disabled\":%s}"

@@ -83,8 +83,8 @@ reporting `X-RateLimit-Limit`, `X-RateLimit-Remaining`, and `X-RateLimit-Reset` 
 Full reference: `docs/FILTER_API.md`.
 
 Discord bot commands (`fracital/bot-c`, `Meal#0242`, 14 global commands): `/check`, `/bulkcheck` (supports optional `file:` `.txt` attachment up to 32 KB / 25 URLs, Redis pagination `fb:bulk:<token>` TTL 900 s),
-`Check URLs` message context menu (`type: 3`), `/help`, `/invite`, and `/credits`. All are user-installable and work in servers, DMs, and group DMs.
-Streaming `/check all` embeds prepend `Cached · ` to the footer when all 22 rows are cached and append `[source]` when `expanded` is enabled.
+`Check URLs` message context menu (`type: 3`), `/help`, `/invite`, and `/status`. All are user-installable and work in servers, DMs, and group DMs.
+Completed `/check all` embeds use an aligned 18-character fixed-width vendor column grouped into `Live Filters` and `Unconfigured` sections, include `Cached · ` in the footer when all 22 rows are cached (plus `[source]` when `expanded` is enabled), and attach `Recheck` and `API Docs` buttons. `/help` and `/invite` include link buttons (`Add to My Apps`, `Add to Server`, `OpenAPI Spec`).
 
 ## Embedding (for a partner)
 

@@ -177,9 +177,13 @@ Response (`200 OK`):
 {
   "embeds": [
     {
-      "title": "Results for: example.org",
+      "author": {
+        "name": "Holt Filter Check"
+      },
+      "title": "example.org",
+      "url": "https://example.org/",
       "color": 5763719,
-      "description": "GoGuardian ... ",
+      "description": "> **Status:** 🟢 Clean · **0/11 blocked** (11 live, 11 unconfigured)\n\n**Live Filters**\n🟢 `GoGuardian        ` Allowed (Smart Filter)\n...\n\n**Unconfigured**\n⚪ `DrewcoTech Horizon` Unconfigured\n...",
       "fields": [
         {
           "name": "Public API",
@@ -194,6 +198,11 @@ Response (`200 OK`):
   "components": []
 }
 ```
+
+Discord embed layout (`format: "discord"`):
+- Uses a left-aligned status emoji and an 18-character fixed-width monospace vendor column (matching `DrewcoTech Horizon`) so categories align vertically.
+- Keeps all 22 vendors visible in two sections when multiple vendors are returned: `Live Filters` and `Unconfigured`.
+- Discord bot (`Meal#0242`) attaches `Recheck` (uncached re-scan) and `API Docs` link buttons on completed `/check all` embeds, and `Add to My Apps`, `Add to Server`, and `OpenAPI Spec` link buttons on `/help` and `/invite`. Use `/status` to inspect live engine health, vendor counts, loaded extensions, and rate-limit configuration.
 
 Error responses:
 - `400 {"error":"invalid request body"}` (empty body or body >= 4096 bytes)

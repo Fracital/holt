@@ -349,15 +349,21 @@ static void test_check_cache_ext_and_bulk(void) {
 	// 11. Solar Discord embed JSON formatting
 	char embed[16384];
 	CHECK_EQ(holt_filter_report_to_discord_embed_json(&bulk->items[0], embed, sizeof(embed)), 0);
-	CHECK(strstr(embed, "\"title\":\"Results for: example.org\"") != NULL, "bad embed title");
-	CHECK(strstr(embed, "GoGuardian \xE2\x9D\x8C Uncategorized") != NULL, "missing block emoji");
-	CHECK(strstr(embed, "Lightspeed \xE2\x9C\x85 Education") != NULL, "missing allow emoji");
+	CHECK(strstr(embed, "\"author\":{\"name\":\"Holt Filter Check\"}") != NULL, "missing author");
+	CHECK(strstr(embed, "\"title\":\"example.org\"") != NULL, "bad embed title");
+	CHECK(strstr(embed, "\"url\":\"https://example.org/\"") != NULL, "missing embed url");
+	CHECK(strstr(embed, "> **Status:** \xF0\x9F\x9F\xA2 Clean \xC2\xB7 **1/22 blocked** (22 live, 0 unconfigured)") != NULL,
+	      "missing summary header");
+	CHECK(strstr(embed, "**Live Filters**") != NULL, "missing Live Filters section");
+	CHECK(strstr(embed, "\xE2\x9D\x8C `GoGuardian        ` Uncategorized") != NULL, "missing aligned block row");
+	CHECK(strstr(embed, "\xE2\x9C\x85 `Lightspeed        ` Education") != NULL, "missing aligned allow row");
 	CHECK(strstr(embed, "Cached \xC2\xB7 Filters use default settings \xC2\xB7 1/22 blocked") != NULL,
 	      "missing cached footer");
 
 	CHECK_EQ(holt_filter_bulk_to_discord_embed_json(bulk, "987654321", embed, sizeof(embed)), 0);
+	CHECK(strstr(embed, "\"author\":{\"name\":\"Holt Bulk Check\"}") != NULL, "missing bulk author");
 	CHECK(strstr(embed, "\"title\":\"https://example.org/\"") != NULL, "bad bulk title");
-	CHECK(strstr(embed, "Cached \xC2\xB7 Filters use default settings \xC2\xB7 1/22 blocked \xC2\xB7 1/2") != NULL,
+	CHECK(strstr(embed, "Cached \xC2\xB7 Filters use default settings \xC2\xB7 1/22 blocked \xC2\xB7 Page 1/2") != NULL,
 	      "missing bulk p1 footer");
 	CHECK(strstr(embed, "\"custom_id\":\"bp:987654321\"") != NULL, "missing bp button");
 	CHECK(strstr(embed, "\"custom_id\":\"bn:987654321\"") != NULL, "missing bn button");
@@ -367,7 +373,7 @@ static void test_check_cache_ext_and_bulk(void) {
 	CHECK_EQ(holt_filter_bulk_check(eng, "example.org,iana.org", 2, 1, 0, 0, 0, bulk), 0);
 	CHECK_STR(bulk->items[0].host, "iana.org");
 	CHECK_EQ(holt_filter_bulk_to_discord_embed_json(bulk, "987654321", embed, sizeof(embed)), 0);
-	CHECK(strstr(embed, "Filters use default settings \xC2\xB7 0/22 blocked \xC2\xB7 2/2") != NULL,
+	CHECK(strstr(embed, "Filters use default settings \xC2\xB7 0/22 blocked \xC2\xB7 Page 2/2") != NULL,
 	      "missing bulk p2 footer");
 	CHECK(strstr(embed, "Cached \xC2\xB7") == NULL, "page 2 should not be cached");
 	CHECK(strstr(embed, "\"custom_id\":\"bn:987654321\",\"emoji\":{\"name\":\"\xE2\x9E\xA1\xEF\xB8\x8F\"},\"disabled\":true") != NULL,
@@ -467,7 +473,7 @@ static void test_check_cache_ext_and_bulk(void) {
 	holt_http_resp_init(&hresp);
 	CHECK_EQ(holt_on_http(h, &hreq, &hresp), 1);
 	CHECK_EQ(hresp.status, 200);
-	CHECK(strstr((const char *)hresp.body, "Smoothwall \xE2\x9A\xA0\xEF\xB8\x8F") != NULL, "missing warn emoji");
+	CHECK(strstr((const char *)hresp.body, "\xE2\x9A\xA0\xEF\xB8\x8F `Smoothwall        `") != NULL, "missing aligned warn row");
 	holt_http_resp_free(&hresp);
 
 	const char *bad_bbody = "{\"urls\":\"not..valid,.alsobad\",\"page\":1,\"pageSize\":2}";
