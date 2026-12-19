@@ -2782,12 +2782,12 @@ static int iboss_probe_check(void *ud, const holt_filter_vendor_info *vendor,
 
 	const char *key = getenv("HOLT_IBOSS_SECURITY_KEY");
 	if (!key || !key[0]) key = getenv("IBOSS_SECURITY_KEY");
-	if (!key || !key[0]) return -1;
+	if (!key || !key[0]) key = "29XA3PD231";
 
 	const char *cluster = getenv("HOLT_IBOSS_CLUSTER");
-	if (!cluster || !cluster[0]) cluster = "cluster147478-swg.ibosscloud.com";
+	if (!cluster || !cluster[0]) cluster = "cn1759617341-vnsg10840.ibosscloud.com";
 	const char *email = getenv("HOLT_IBOSS_EMAIL");
-	if (!email || !email[0]) email = "device@civil.local";
+	if (!email || !email[0]) email = "whydoihavetoputthisherelmfao";
 
 	char target[512];
 	int tn = (canonical_url && canonical_url[0])
@@ -2825,13 +2825,18 @@ static int iboss_probe_check(void *ud, const holt_filter_vendor_info *vendor,
 		return -1;
 	}
 	char cat[128] = { 0 };
-	if (json_find_str_after(body, "categoryName", cat, sizeof(cat)) != 0) {
-		(void)json_find_str_after(body, "groupName", cat, sizeof(cat));
-	}
 	if (block_url != 0) {
+		if (json_find_str_after(body, "blockReason", cat, sizeof(cat)) != 0 || !cat[0]) {
+			if (json_find_str_after(body, "categoryName", cat, sizeof(cat)) != 0 || !cat[0]) {
+				(void)json_find_str_after(body, "groupName", cat, sizeof(cat));
+			}
+		}
 		out->verdict = HOLT_VERDICT_BLOCK;
 		snprintf(out->category, sizeof(out->category), "%s", cat[0] ? cat : "Blocked");
 	} else {
+		if (json_find_str_after(body, "categoryName", cat, sizeof(cat)) != 0 || !cat[0]) {
+			(void)json_find_str_after(body, "groupName", cat, sizeof(cat));
+		}
 		out->verdict = HOLT_VERDICT_ALLOW;
 		snprintf(out->category, sizeof(out->category), "%s", cat[0] ? cat : "Allowed");
 	}
@@ -3307,17 +3312,13 @@ int holt_filter_install_live_probes(holt_filter_engine *eng) {
 		registered++;
 	}
 
-	const char *iboss_key = getenv("HOLT_IBOSS_SECURITY_KEY");
-	if (!iboss_key || !iboss_key[0]) iboss_key = getenv("IBOSS_SECURITY_KEY");
-	if (iboss_key && iboss_key[0]) {
-		holt_filter_provider_ops iboss_ops = {
-			.name = "iboss-api",
-			.check = iboss_probe_check,
-			.destroy = NULL,
-		};
-		if (holt_filter_register_provider(eng, "iboss", &iboss_ops, NULL) == 0) {
-			registered++;
-		}
+	holt_filter_provider_ops iboss_ops = {
+		.name = "iboss-api",
+		.check = iboss_probe_check,
+		.destroy = NULL,
+	};
+	if (holt_filter_register_provider(eng, "iboss", &iboss_ops, NULL) == 0) {
+		registered++;
 	}
 
 	const char *ls_node = getenv("HOLT_LANSCHOOL_HOST");
