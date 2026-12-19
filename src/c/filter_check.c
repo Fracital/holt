@@ -1469,9 +1469,14 @@ int holt_filter_report_to_discord_embed_json(const holt_filter_report *report,
 	}
 	if (append_discord_description(report, out, cap, &pos) != 0) return -1;
 
+	const char *vendor_param = (report->result_count == 1 && report->results[0].slug[0])
+	                               ? report->results[0].slug
+	                               : "all";
 	return json_append(out, cap, &pos,
-	                   "\",\"footer\":{\"text\":\"%sFilters use default settings \xC2\xB7 %zu/%zu blocked\"}}],"
+	                   "\",\"fields\":[{\"name\":\"Public API\",\"value\":\"```sh\\ncurl \\\"https://fracit.al/_holt/api/filter/check?url=%s&vendor=%s\\\"\\n```\"}],"
+	                   "\"footer\":{\"text\":\"%sFilters use default settings \xC2\xB7 %zu/%zu blocked\"}}],"
 	                   "\"components\":[]}",
+	                   host_esc, vendor_param,
 	                   report->cached ? "Cached \xC2\xB7 " : "",
 	                   report->blocked_count, report->total_count);
 }
@@ -1496,13 +1501,18 @@ int holt_filter_bulk_to_discord_embed_json(const holt_filter_bulk_report *bulk,
 	int prev_disabled = (bulk->page <= 1) ? 1 : 0;
 	int next_disabled = (bulk->page >= bulk->total_pages) ? 1 : 0;
 
+	char host_esc[320];
+	holt_json_escape(item->host, host_esc, sizeof(host_esc));
+
 	return json_append(
 		out, cap, &pos,
-		"\",\"footer\":{\"text\":\"%sFilters use default settings \xC2\xB7 %zu/%zu blocked \xC2\xB7 %zu/%zu\"}}],"
+		"\",\"fields\":[{\"name\":\"Public API\",\"value\":\"```sh\\ncurl -X POST https://fracit.al/_holt/api/filter/bulkcheck -H 'Content-Type: application/json' -d '{\\\"urls\\\":\\\"%s\\\"}'\\n```\"}],"
+		"\"footer\":{\"text\":\"%sFilters use default settings \xC2\xB7 %zu/%zu blocked \xC2\xB7 %zu/%zu\"}}],"
 		"\"components\":[{\"type\":1,\"components\":["
 		"{\"type\":2,\"style\":1,\"custom_id\":\"bp:%s\",\"emoji\":{\"name\":\"\xE2\xAC\x85\xEF\xB8\x8F\"},\"disabled\":%s},"
 		"{\"type\":2,\"style\":1,\"custom_id\":\"bn:%s\",\"emoji\":{\"name\":\"\xE2\x9E\xA1\xEF\xB8\x8F\"},\"disabled\":%s}"
 		"]}]}",
+		host_esc,
 		item->cached ? "Cached \xC2\xB7 " : "",
 		item->blocked_count, item->total_count,
 		bulk->page, bulk->total_pages,
