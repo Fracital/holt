@@ -13,6 +13,7 @@
  *   - aristotlek12: wss://lenape.aristotleinsight.com/wss/wf (MessagePack WS)
  *   - deledao:      https://cc.deledao.com/GetCategory (POST JSON)
  *   - senso:        https://filtering.senso.cloud/filter/lookup (GET JSON)
+ *   - goguardian:   extapi.goguardian.com register + snat.goguardian.com smart-filtering models
  *
  * Thread safety & latency:
  *   - curl_global_init() runs exactly once via pthread_once().
@@ -172,6 +173,9 @@ static CURLSH *g_curl_share = NULL;
 static pthread_mutex_t g_share_locks[CURL_LOCK_DATA_LAST];
 static char g_forti_client_key[65];
 
+/* Forward declaration for destructor cleanup of GoGuardian model cache. */
+static void goguardian_cache_free(void);
+
 static void share_lock_cb(CURL *handle, curl_lock_data data, curl_lock_access access, void *ud) {
 	(void)handle;
 	(void)access;
@@ -243,6 +247,7 @@ static void curl_global_init_once(void) {
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((destructor))
 static void curl_share_teardown(void) {
+	goguardian_cache_free();
 	if (!g_curl_inited) return;
 	if (g_curl_share) {
 		curl_share_cleanup(g_curl_share);
@@ -1721,6 +1726,426 @@ static int senso_probe_check(void *ud, const holt_filter_vendor_info *vendor,
 	return 0;
 }
 
+/* ---- GoGuardian Smart-Filtering Models (register + cached keyword models) --------------------- */
+
+#define GG_MODEL_TTL_MS   (3600u * 1000u)
+#define GG_RETRY_BACKOFF  (30u * 1000u)
+#define GG_MODEL_MAX_CAP  (256u * 1024u)
+#define GG_FALLBACK_VER   "4.0.7468.1"
+
+/* Texarkana public district license key (see Civil/misc/filters/goguardian/license.ts). */
+static const char GG_TEXARKANA_LICENSE_KEY[] =
+	"MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA2Zsv+sN+lREXhcFsRT0Ih6XoH3b/WArf"
+	"LLGIBJnMJFtBQxzeg2JxvwOGguKnU/zlr18oqbAJIXACgGGwwuC6aJuGmfkeLZu88PX1Uwulo/9n"
+	"BZQcTgdZr3Jr+brmYrEi9OoSrTvMhd0qShhSScTp76m7KGZR1C7z05yURkEIWMO9Zy37Ci18CC55O"
+	"16hH2kYFB0DgPrn5qCO5In5d17SAy7HaObeW7VMon9Qx2J3BYHOFkUKc6DY/TdU1preUHRCnxQXP"
+	"jjJrjcDfjhhfUZYWRTOo7SkmNsrCnfQegmuLikRLtTkmp2QAhqMoCQbDLXDK31DWXbycFPt4gmHh"
+	"geuBQIDAQAB";
+
+typedef struct gg_kw_list {
+	char **items;
+	size_t count;
+	size_t cap;
+} gg_kw_list;
+
+static pthread_mutex_t g_gg_mu = PTHREAD_MUTEX_INITIALIZER;
+static gg_kw_list g_gg_proxies = { 0 };
+static gg_kw_list g_gg_threats = { 0 };
+static uint64_t g_gg_expires_ms = 0;
+static int g_gg_loaded = 0;
+
+static void gg_kw_list_free(gg_kw_list *l) {
+	if (!l) return;
+	for (size_t i = 0; i < l->count; i++) {
+		free(l->items[i]);
+	}
+	free(l->items);
+	l->items = NULL;
+	l->count = 0;
+	l->cap = 0;
+}
+
+static void goguardian_cache_free(void) {
+	pthread_mutex_lock(&g_gg_mu);
+	gg_kw_list_free(&g_gg_proxies);
+	gg_kw_list_free(&g_gg_threats);
+	g_gg_expires_ms = 0;
+	g_gg_loaded = 0;
+	pthread_mutex_unlock(&g_gg_mu);
+}
+
+static void gg_kw_list_push(gg_kw_list *l, const char *s, size_t len) {
+	if (!l || !s || len == 0 || len > 256u) return;
+	/* Trim surrounding ASCII whitespace. */
+	while (len > 0 && isspace((unsigned char)s[0])) {
+		s++;
+		len--;
+	}
+	while (len > 0 && isspace((unsigned char)s[len - 1u])) {
+		len--;
+	}
+	if (len == 0) return;
+
+	if (l->count == l->cap) {
+		size_t ncap = l->cap ? l->cap * 2u : 64u;
+		char **ni = realloc(l->items, ncap * sizeof(*ni));
+		if (!ni) return;
+		l->items = ni;
+		l->cap = ncap;
+	}
+	char *copy = malloc(len + 1u);
+	if (!copy) return;
+	for (size_t i = 0; i < len; i++) {
+		copy[i] = (char)tolower((unsigned char)s[i]);
+	}
+	copy[len] = '\0';
+	l->items[l->count++] = copy;
+}
+
+static int b64_val(unsigned char c) {
+	if (c >= 'A' && c <= 'Z') return (int)(c - 'A');
+	if (c >= 'a' && c <= 'z') return (int)(c - 'a') + 26;
+	if (c >= '0' && c <= '9') return (int)(c - '0') + 52;
+	if (c == '+') return 62;
+	if (c == '/') return 63;
+	return -1;
+}
+
+static int gg_b64_decode(const char *in, uint8_t *out, size_t out_cap, size_t *out_len) {
+	size_t n = 0;
+	int val = 0;
+	int valb = -8;
+	for (const unsigned char *p = (const unsigned char *)in; *p; p++) {
+		if (*p == '=') break;
+		int d = b64_val(*p);
+		if (d < 0) continue;
+		val = (val << 6) + d;
+		valb += 6;
+		if (valb >= 0) {
+			if (n >= out_cap) return -1;
+			out[n++] = (uint8_t)((val >> valb) & 0xFF);
+			valb -= 8;
+		}
+	}
+	*out_len = n;
+	return 0;
+}
+
+static int gg_compute_ext_id(const char *manifest_key_b64, char out[33]) {
+	uint8_t key_bytes[512];
+	size_t key_len = 0;
+	if (gg_b64_decode(manifest_key_b64, key_bytes, sizeof(key_bytes), &key_len) != 0 ||
+	    key_len == 0) {
+		return -1;
+	}
+	uint8_t digest[HOLT_SHA256_LEN];
+	holt_sha256(key_bytes, key_len, digest);
+	for (size_t i = 0; i < 16u; i++) {
+		out[i * 2u] = (char)('a' + ((digest[i] >> 4) & 0x0Fu));
+		out[i * 2u + 1u] = (char)('a' + (digest[i] & 0x0Fu));
+	}
+	out[32] = '\0';
+	return 0;
+}
+
+static int gg_http_get_redirect_noauth(const char *url, const char *tok, const char *ver,
+                                       char *out, size_t out_cap) {
+	ensure_curl_ready();
+	CURL *curl = curl_easy_init();
+	if (!curl) return -1;
+
+	char h_auth[256];
+	char h_comp[256];
+	char h_ver[96];
+	snprintf(h_auth, sizeof(h_auth), "Authorization: %s", tok);
+	snprintf(h_comp, sizeof(h_comp), "Comprand-Authorization: %s", tok);
+	snprintf(h_ver, sizeof(h_ver), "extensionversion: %s", ver);
+
+	struct curl_slist *hdrs = NULL;
+	hdrs = curl_slist_append(hdrs, "Accept: application/json");
+	hdrs = curl_slist_append(hdrs, h_auth);
+	hdrs = curl_slist_append(hdrs, h_comp);
+	hdrs = curl_slist_append(hdrs, h_ver);
+
+	http_buf buf = { .data = NULL, .len = 0, .cap = 0, .max_cap = out_cap };
+	curl_easy_setopt(curl, CURLOPT_URL, url);
+	curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
+	curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_cb);
+	curl_easy_setopt(curl, CURLOPT_WRITEDATA, &buf);
+	curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, 2000L);
+	curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, 4000L);
+	curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
+	curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+	curl_easy_setopt(curl, CURLOPT_USERAGENT, PROBE_DEFAULT_UA);
+	curl_easy_setopt(curl, CURLOPT_SOCKOPTFUNCTION, warp_sockopt_cb);
+	if (g_curl_share) curl_easy_setopt(curl, CURLOPT_SHARE, g_curl_share);
+
+	CURLcode res = curl_easy_perform(curl);
+	long status = 0;
+	char *redir = NULL;
+	curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
+	curl_easy_getinfo(curl, CURLINFO_REDIRECT_URL, &redir);
+
+	if (res == CURLE_OK && (status == 301 || status == 302 || status == 303 ||
+	                        status == 307 || status == 308) && redir && redir[0]) {
+		char redir_copy[2048];
+		snprintf(redir_copy, sizeof(redir_copy), "%s", redir);
+		free(buf.data);
+		curl_slist_free_all(hdrs);
+		curl_easy_cleanup(curl);
+		return http_get_text_opts(redir_copy, "Accept: application/json", NULL,
+		                          PROBE_DEFAULT_UA, 1, 4000L, out, out_cap);
+	}
+
+	curl_slist_free_all(hdrs);
+	curl_easy_cleanup(curl);
+	if (res != CURLE_OK || status < 200 || status >= 300 || !buf.data || buf.len == 0 ||
+	    buf.len >= out_cap) {
+		free(buf.data);
+		return -1;
+	}
+	memcpy(out, buf.data, buf.len + 1u);
+	free(buf.data);
+	return 0;
+}
+
+static void gg_parse_proxy_keywords(const char *json, gg_kw_list *out) {
+	const char *p = json_find_key_value(json, "proxy_keywords");
+	if (!p || *p != '[') return;
+	p++;
+	while (*p && *p != ']') {
+		while (*p && (isspace((unsigned char)*p) || *p == ',')) p++;
+		if (*p != '"') break;
+		p++;
+		const char *s = p;
+		while (*p && *p != '"') {
+			if (*p == '\\' && p[1]) p += 2;
+			else p++;
+		}
+		if (*p == '"') {
+			gg_kw_list_push(out, s, (size_t)(p - s));
+			p++;
+		}
+	}
+}
+
+static void gg_parse_threat_keywords(const char *json, gg_kw_list *out) {
+	/* Extract every "value": "..." entry from predicate arrays. */
+	const char *search = json;
+	while ((search = strstr(search, "\"value\"")) != NULL) {
+		const char *p = search + 7;
+		while (*p && isspace((unsigned char)*p)) p++;
+		if (*p == ':') {
+			p++;
+			while (*p && isspace((unsigned char)*p)) p++;
+			if (*p == '"') {
+				p++;
+				const char *s = p;
+				while (*p && *p != '"') {
+					if (*p == '\\' && p[1]) p += 2;
+					else p++;
+				}
+				if (*p == '"') {
+					gg_kw_list_push(out, s, (size_t)(p - s));
+					search = p + 1;
+					continue;
+				}
+			}
+		}
+		search += 7;
+	}
+}
+
+static int gg_fetch_models_locked(gg_kw_list *proxies_out, gg_kw_list *threats_out) {
+	char ext_id[33];
+	if (gg_compute_ext_id(GG_TEXARKANA_LICENSE_KEY, ext_id) != 0) return -1;
+
+	/* Step 1: Resolve current extension version from stable.xml (with fallback). */
+	char ver[64] = GG_FALLBACK_VER;
+	char xml_buf[2048];
+	if (http_get_text_opts("https://ext.goguardian.com/stable.xml", "Accept: application/xml",
+	                       NULL, PROBE_DEFAULT_UA, 1, 2000L, xml_buf, sizeof(xml_buf)) == 0) {
+		const char *uc = strstr(xml_buf, "updatecheck");
+		if (uc) {
+			const char *vp = strstr(uc, "version=");
+			if (vp) {
+				vp += 8;
+				char q = *vp;
+				if (q == '\'' || q == '"') {
+					vp++;
+					size_t n = 0;
+					while (*vp && *vp != q && n + 1u < sizeof(ver)) {
+						ver[n++] = *vp++;
+					}
+					if (n > 0) ver[n] = '\0';
+				}
+			}
+		}
+	}
+
+	/* Step 2: Register to obtain compRandUuid token. */
+	char reg_body[128];
+	snprintf(reg_body, sizeof(reg_body), "{\"orgRands\":[\"%s\"]}", ext_id);
+	char ver_hdr[96];
+	snprintf(ver_hdr, sizeof(ver_hdr), "extensionversion: %s", ver);
+
+	ensure_curl_ready();
+	CURL *curl = curl_easy_init();
+	if (!curl) return -1;
+	struct curl_slist *hdrs = NULL;
+	hdrs = curl_slist_append(hdrs, "Accept: application/json");
+	hdrs = curl_slist_append(hdrs, "Content-Type: application/json");
+	hdrs = curl_slist_append(hdrs, ver_hdr);
+
+	http_buf rbuf = { .data = NULL, .len = 0, .cap = 0, .max_cap = 8192u };
+	curl_easy_setopt(curl, CURLOPT_URL, "https://extapi.goguardian.com/api/v1/ext/register");
+	curl_easy_setopt(curl, CURLOPT_POST, 1L);
+	curl_easy_setopt(curl, CURLOPT_POSTFIELDS, reg_body);
+	curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
+	curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_cb);
+	curl_easy_setopt(curl, CURLOPT_WRITEDATA, &rbuf);
+	curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, 2000L);
+	curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, 3000L);
+	curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+	curl_easy_setopt(curl, CURLOPT_USERAGENT, PROBE_DEFAULT_UA);
+	curl_easy_setopt(curl, CURLOPT_SOCKOPTFUNCTION, warp_sockopt_cb);
+	if (g_curl_share) curl_easy_setopt(curl, CURLOPT_SHARE, g_curl_share);
+
+	CURLcode res = curl_easy_perform(curl);
+	long status = 0;
+	curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
+	curl_slist_free_all(hdrs);
+	curl_easy_cleanup(curl);
+
+	char tok[160] = { 0 };
+	if (res != CURLE_OK || status < 200 || status >= 300 || !rbuf.data ||
+	    json_find_str_after(rbuf.data, "compRandUuid", tok, sizeof(tok)) != 0 || !tok[0]) {
+		free(rbuf.data);
+		return -1;
+	}
+	free(rbuf.data);
+
+	/* Step 3: Fetch proxies and threats models (following S3 redirect without auth headers). */
+	char *model_buf = calloc(1, GG_MODEL_MAX_CAP);
+	if (!model_buf) return -1;
+
+	static const char *const model_names[2] = { "proxies", "threats" };
+	int ok_any = 0;
+	for (size_t i = 0; i < 2u; i++) {
+		char vurl[256];
+		snprintf(vurl, sizeof(vurl),
+		         "https://snat.goguardian.com/api/v1/ext/smart-filtering/models/%s/version/current",
+		         model_names[i]);
+		char vresp[1024];
+		if (gg_http_get_redirect_noauth(vurl, tok, ver, vresp, sizeof(vresp)) != 0) {
+			continue;
+		}
+		char mver[64] = { 0 };
+		if (json_find_str_after(vresp, "version", mver, sizeof(mver)) != 0 || !mver[0]) {
+			continue;
+		}
+		char murl[320];
+		snprintf(murl, sizeof(murl),
+		         "https://snat.goguardian.com/api/v1/ext/smart-filtering/models/%s/%s/model.json",
+		         model_names[i], mver);
+		if (gg_http_get_redirect_noauth(murl, tok, ver, model_buf, GG_MODEL_MAX_CAP) != 0) {
+			continue;
+		}
+		if (i == 0) {
+			gg_parse_proxy_keywords(model_buf, proxies_out);
+		} else {
+			gg_parse_threat_keywords(model_buf, threats_out);
+		}
+		ok_any = 1;
+	}
+
+	free(model_buf);
+	return ok_any ? 0 : -1;
+}
+
+static int gg_is_word_char(unsigned char c) {
+	return isalnum(c) || c == '_';
+}
+
+static int gg_match_keyword_list(const char *hay_lower, size_t hay_len, const gg_kw_list *list) {
+	for (size_t i = 0; i < list->count; i++) {
+		const char *kw = list->items[i];
+		size_t klen = strlen(kw);
+		if (klen == 0 || klen > hay_len) continue;
+		const char *p = hay_lower;
+		while ((p = strstr(p, kw)) != NULL) {
+			size_t off = (size_t)(p - hay_lower);
+			int left_ok = (off == 0) || !gg_is_word_char((unsigned char)hay_lower[off - 1u]);
+			int right_ok = (off + klen == hay_len) ||
+			               !gg_is_word_char((unsigned char)hay_lower[off + klen]);
+			if (left_ok && right_ok) return 1;
+			p += 1;
+		}
+	}
+	return 0;
+}
+
+static int goguardian_probe_check(void *ud, const holt_filter_vendor_info *vendor,
+                                  const char *canonical_url, const char *host,
+                                  holt_filter_result *out) {
+	(void)ud;
+	(void)vendor;
+	if (!host || !out || !is_safe_host(host)) return -1;
+
+	uint64_t now = probe_mono_ms();
+	pthread_mutex_lock(&g_gg_mu);
+	if (!g_gg_loaded || now >= g_gg_expires_ms) {
+		gg_kw_list new_proxies = { 0 };
+		gg_kw_list new_threats = { 0 };
+		if (gg_fetch_models_locked(&new_proxies, &new_threats) == 0) {
+			gg_kw_list_free(&g_gg_proxies);
+			gg_kw_list_free(&g_gg_threats);
+			g_gg_proxies = new_proxies;
+			g_gg_threats = new_threats;
+			g_gg_expires_ms = now + GG_MODEL_TTL_MS;
+			g_gg_loaded = 1;
+		} else {
+			gg_kw_list_free(&new_proxies);
+			gg_kw_list_free(&new_threats);
+			if (!g_gg_loaded) {
+				g_gg_expires_ms = now + GG_RETRY_BACKOFF;
+				pthread_mutex_unlock(&g_gg_mu);
+				return -1;
+			}
+			g_gg_expires_ms = now + GG_RETRY_BACKOFF;
+		}
+	}
+
+	char hay[640];
+	int hn = snprintf(hay, sizeof(hay), "%s %s",
+	                  (canonical_url && canonical_url[0]) ? canonical_url : "", host);
+	if (hn <= 0) {
+		pthread_mutex_unlock(&g_gg_mu);
+		return -1;
+	}
+	size_t hlen = (size_t)hn < sizeof(hay) ? (size_t)hn : sizeof(hay) - 1u;
+	for (size_t i = 0; i < hlen; i++) {
+		hay[i] = (char)tolower((unsigned char)hay[i]);
+	}
+	hay[hlen] = '\0';
+
+	int proxy_hit = gg_match_keyword_list(hay, hlen, &g_gg_proxies);
+	int threat_hit = !proxy_hit && gg_match_keyword_list(hay, hlen, &g_gg_threats);
+	pthread_mutex_unlock(&g_gg_mu);
+
+	if (proxy_hit) {
+		out->verdict = HOLT_VERDICT_BLOCK;
+		snprintf(out->category, sizeof(out->category), "Proxy (Smart Filter)");
+	} else if (threat_hit) {
+		out->verdict = HOLT_VERDICT_BLOCK;
+		snprintf(out->category, sizeof(out->category), "Threat (Smart Filter)");
+	} else {
+		out->verdict = HOLT_VERDICT_ALLOW;
+		snprintf(out->category, sizeof(out->category), "Allowed (Smart Filter)");
+	}
+	return 0;
+}
+
 /* ---- Optional pure-C11 Chrome CDP WebSocket fallback (loopback/tunneled, no WARP SO_MARK) ---- */
 
 static int ci_strstr_bounded(const char *hay, size_t hay_len, const char *needle) {
@@ -2040,6 +2465,15 @@ int holt_filter_install_live_probes(holt_filter_engine *eng) {
 		.destroy = NULL,
 	};
 	if (holt_filter_register_provider(eng, "senso", &senso_ops, NULL) == 0) {
+		registered++;
+	}
+
+	holt_filter_provider_ops goguardian_ops = {
+		.name = "goguardian-sf",
+		.check = goguardian_probe_check,
+		.destroy = NULL,
+	};
+	if (holt_filter_register_provider(eng, "goguardian", &goguardian_ops, NULL) == 0) {
 		registered++;
 	}
 
