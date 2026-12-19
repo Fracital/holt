@@ -764,10 +764,33 @@ static int ext_ci_contains(const char *hay, const char *needle) {
 	return 0;
 }
 
+static const char *auto_ext_override_id(const char *name) {
+	if (!name) return NULL;
+	if (strcmp(name, "goguardian") == 0) return "haldlgldplgnggkjaafhelgiaglafanh";
+	if (strcmp(name, "contentkeeper") == 0) return "odoanpnonilogofggaohhkdkdgbhdljp";
+	if (strcmp(name, "iboss") == 0) return "mkhjobnjhllkhekbbedlkmgcglgaeidc";
+	if (strcmp(name, "lanschool") == 0) return "honjcnefekfnompampcpmcdadibmjhlk";
+	if (strcmp(name, "smoothwall") == 0) return "jbldkhfglmgeihlcaeliadhipokhocnm";
+	if (strcmp(name, "dnsfilter") == 0) return "ahailcbfmbjeilfjapehbjlclkeffojh";
+	if (strcmp(name, "sophos") == 0) return "lkffbjbdklhachngaoeelmcgijmlicph";
+	if (strcmp(name, "symantec") == 0) return "iolbmilfmmnjgokbpioleboailbcggdo";
+	if (strcmp(name, "symantec-bp") == 0) return "hielpjjagjimpgppnopiibaefhfpbpfn";
+	return NULL;
+}
+
 static int ext_matches_vendor(const char *vendor_slug, const char *ext_name, const char *ext_id) {
 	if (!vendor_slug || !*vendor_slug) return 1;
 	const char *name = ext_name ? ext_name : "";
 	const char *id = ext_id ? ext_id : "";
+
+	const char *known_id = auto_ext_override_id(vendor_slug);
+	if (known_id && strcmp(id, known_id) == 0) {
+		return 1;
+	}
+	if (strcmp(vendor_slug, "symantec") == 0 &&
+	    strcmp(id, "hielpjjagjimpgppnopiibaefhfpbpfn") == 0) {
+		return 1;
+	}
 
 	if (strcmp(vendor_slug, "blocksi") == 0) {
 		if (ext_ci_contains(name, "blocksiai") || ext_ci_contains(name, "blocksi ai") ||
@@ -946,15 +969,6 @@ static void try_wire_hw_ext_bridge(holt_mod_state *st) {
 		.seed_policy = st->ext_syms.seed_managed ? ext_bridge_seed_policy : NULL,
 	};
 	holt_filter_set_ext_bridge(holt_get_filter_engine(st->holt), &ops, st);
-}
-
-static const char *auto_ext_override_id(const char *name) {
-	if (!name) return NULL;
-	if (strcmp(name, "goguardian") == 0) return "haldlgldplgnggkjaafhelgiaglafanh";
-	if (strcmp(name, "contentkeeper") == 0) return "odoanpnonilogofggaohhkdkdgbhdljp";
-	if (strcmp(name, "iboss") == 0) return "mkhjobnjhllkhekbbedlkmgcglgaeidc";
-	if (strcmp(name, "lanschool") == 0) return "honjcnefekfnompampcpmcdadibmjhlk";
-	return NULL;
 }
 
 static void auto_load_ext_dir(holt_mod_state *st) {

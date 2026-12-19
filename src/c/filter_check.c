@@ -1349,24 +1349,45 @@ static int json_append(char *out, size_t cap, size_t *pos, const char *fmt, ...)
 	return 0;
 }
 
-int holt_filter_vendors_to_json(char *out, size_t cap) {
+int holt_filter_vendors_to_json_for_engine(const holt_filter_engine *eng, char *out, size_t cap) {
 	if (!out || cap == 0) return -1;
+	int configured[HOLT_FILTER_VENDOR_COUNT];
+	memset(configured, 0, sizeof(configured));
+	size_t configured_count = 0;
+
+	if (eng) {
+		pthread_mutex_lock(&((holt_filter_engine *)eng)->mu);
+		int has_fb = (eng->fallback.active && eng->fallback.ops.check != NULL);
+		for (size_t i = 0; i < HOLT_FILTER_VENDOR_COUNT; i++) {
+			if ((eng->per_vendor[i].active && eng->per_vendor[i].ops.check != NULL) || has_fb) {
+				configured[i] = 1;
+				configured_count++;
+			}
+		}
+		pthread_mutex_unlock(&((holt_filter_engine *)eng)->mu);
+	}
+
 	size_t pos = 0;
-	if (json_append(out, cap, &pos, "{\"count\":%u,\"vendors\":[",
-	                (unsigned)HOLT_FILTER_VENDOR_COUNT) != 0) {
+	if (json_append(out, cap, &pos, "{\"count\":%u,\"configuredCount\":%zu,\"vendors\":[",
+	                (unsigned)HOLT_FILTER_VENDOR_COUNT, configured_count) != 0) {
 		return -1;
 	}
 	for (size_t i = 0; i < HOLT_FILTER_VENDOR_COUNT; i++) {
 		const holt_filter_vendor_info *v = &g_vendors[i];
 		if (json_append(out, cap, &pos,
 		                "%s{\"slug\":\"%s\",\"displayName\":\"%s\",\"description\":\"%s\","
-		                "\"roleWeight\":%d,\"defaultEnabled\":%s}",
+		                "\"roleWeight\":%d,\"defaultEnabled\":%s,\"configured\":%s}",
 		                i ? "," : "", v->slug, v->display_name, v->description,
-		                v->role_weight, v->default_enabled ? "true" : "false") != 0) {
+		                v->role_weight, v->default_enabled ? "true" : "false",
+		                configured[i] ? "true" : "false") != 0) {
 			return -1;
 		}
 	}
 	return json_append(out, cap, &pos, "]}");
+}
+
+int holt_filter_vendors_to_json(char *out, size_t cap) {
+	return holt_filter_vendors_to_json_for_engine(NULL, out, cap);
 }
 
 static int report_to_json_at(const holt_filter_report *r, char *out, size_t cap, size_t *pos) {
@@ -1890,7 +1911,7 @@ static int filter_handle_http_inner(holt_ctx *h, const holt_http_req *req, holt_
 			return 1;
 		}
 		char json[8192];
-		if (holt_filter_vendors_to_json(json, sizeof(json)) != 0) {
+		if (holt_filter_vendors_to_json_for_engine(h->filters, json, sizeof(json)) != 0) {
 			holt_http_resp_set_json(resp, 500, "{\"error\":\"serialize failed\"}");
 			return 1;
 		}

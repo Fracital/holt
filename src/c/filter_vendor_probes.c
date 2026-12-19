@@ -14,6 +14,7 @@
  *   - deledao:      https://cc.deledao.com/GetCategory (POST JSON)
  *   - senso:        https://filtering.senso.cloud/filter/lookup (GET JSON)
  *   - goguardian:   extapi.goguardian.com register + snat.goguardian.com smart-filtering models
+ *   - sophos:       https://4.sophosxl.net/lookup (SXL4 protobuf POST)
  *
  * Thread safety & latency:
  *   - curl_global_init() runs exactly once via pthread_once().
@@ -172,6 +173,7 @@ static int g_curl_inited = 0;
 static CURLSH *g_curl_share = NULL;
 static pthread_mutex_t g_share_locks[CURL_LOCK_DATA_LAST];
 static char g_forti_client_key[65];
+static uint8_t g_sophos_machine_id[16];
 
 /* Forward declarations for destructor cleanup of model and CDP discovery caches. */
 static void goguardian_cache_free(void);
@@ -242,6 +244,12 @@ static void curl_global_init_once(void) {
 		curl_share_setopt(g_curl_share, CURLSHOPT_SHARE, CURL_LOCK_DATA_CONNECT);
 	}
 	generate_random_hex(g_forti_client_key, 32u);
+	for (size_t i = 0; i < sizeof(g_sophos_machine_id); i++) {
+		unsigned int byte_val = 0;
+		if (sscanf(g_forti_client_key + (i * 2u), "%2x", &byte_val) == 1) {
+			g_sophos_machine_id[i] = (uint8_t)byte_val;
+		}
+	}
 	g_curl_inited = 1;
 }
 
@@ -2148,6 +2156,372 @@ static int goguardian_probe_check(void *ud, const holt_filter_vendor_info *vendo
 	return 0;
 }
 
+/* ---- Sophos Labs SXL4 (binary protobuf over HTTPS) -------------------------------------------- */
+
+typedef struct pb_buf {
+	uint8_t *data;
+	size_t len;
+	size_t cap;
+	int err;
+} pb_buf;
+
+static void pb_put_byte(pb_buf *b, uint8_t v) {
+	if (b->err || b->len >= b->cap) {
+		b->err = 1;
+		return;
+	}
+	b->data[b->len++] = v;
+}
+
+static void pb_put_varint(pb_buf *b, uint64_t v) {
+	do {
+		uint8_t byte = (uint8_t)(v & 0x7Fu);
+		v >>= 7;
+		if (v) byte |= 0x80u;
+		pb_put_byte(b, byte);
+	} while (v && !b->err);
+}
+
+static void pb_put_field_varint(pb_buf *b, uint32_t field_num, uint64_t v) {
+	pb_put_varint(b, ((uint64_t)field_num << 3) | 0u);
+	pb_put_varint(b, v);
+}
+
+static void pb_put_field_bytes(pb_buf *b, uint32_t field_num, const void *src, size_t n) {
+	pb_put_varint(b, ((uint64_t)field_num << 3) | 2u);
+	pb_put_varint(b, (uint64_t)n);
+	if (b->err || b->len + n > b->cap) {
+		b->err = 1;
+		return;
+	}
+	memcpy(b->data + b->len, src, n);
+	b->len += n;
+}
+
+static int pb_read_varint(const uint8_t *buf, size_t end, size_t *pos, uint64_t *out) {
+	uint64_t val = 0;
+	unsigned shift = 0;
+	while (*pos < end) {
+		uint8_t byte = buf[(*pos)++];
+		if (shift >= 64u) return -1;
+		val |= (uint64_t)(byte & 0x7Fu) << shift;
+		if ((byte & 0x80u) == 0u) {
+			*out = val;
+			return 0;
+		}
+		shift += 7u;
+	}
+	return -1;
+}
+
+static int pb_skip_field(const uint8_t *buf, size_t end, size_t *pos, uint32_t wire_type) {
+	uint64_t dummy = 0;
+	switch (wire_type) {
+	case 0u: return pb_read_varint(buf, end, pos, &dummy);
+	case 1u:
+		if (*pos + 8u > end) return -1;
+		*pos += 8u;
+		return 0;
+	case 2u:
+		if (pb_read_varint(buf, end, pos, &dummy) != 0) return -1;
+		if (*pos + (size_t)dummy > end) return -1;
+		*pos += (size_t)dummy;
+		return 0;
+	case 5u:
+		if (*pos + 4u > end) return -1;
+		*pos += 4u;
+		return 0;
+	default:
+		return -1;
+	}
+}
+
+static const char *sophos_prod_cat_name(uint64_t id, int *verdict_kind) {
+	/* verdict_kind: 0 = allow, 1 = block, 2 = warn, 3 = unknown */
+	*verdict_kind = 0;
+	switch (id) {
+	case 0:  *verdict_kind = 3; return "Uncategorized";
+	case 1:  return "Advertisements";
+	case 2:  *verdict_kind = 1; return "Alcohol & Tobacco";
+	case 3:  *verdict_kind = 1; return "Anonymizers / Proxy";
+	case 4:  return "Auctions & Classifieds";
+	case 5:  return "Blogs & Forums";
+	case 6:  return "General Business";
+	case 7:  return "Business Cloud Apps";
+	case 8:  return "Business Networking";
+	case 9:  *verdict_kind = 1; return "Command & Control";
+	case 10: return "Content Delivery";
+	case 11: *verdict_kind = 1; return "Controlled Substances";
+	case 12: *verdict_kind = 1; return "Criminal Activity";
+	case 13: return "CRL & OCSP";
+	case 14: return "Downloads";
+	case 15: *verdict_kind = 2; return "Dynamic DNS";
+	case 16: return "Education";
+	case 17: return "Entertainment";
+	case 18: *verdict_kind = 1; return "Extreme";
+	case 19: return "Fashion & Beauty";
+	case 20: return "Financial Services";
+	case 21: *verdict_kind = 1; return "Gambling";
+	case 22: return "Games";
+	case 23: return "Government";
+	case 24: *verdict_kind = 1; return "Hacking";
+	case 25: return "Health & Medicine";
+	case 26: return "Hobbies";
+	case 27: return "Hunting & Fishing";
+	case 28: return "Image Search";
+	case 29: return "Information Technology";
+	case 30: *verdict_kind = 1; return "Intellectual Piracy";
+	case 31: *verdict_kind = 1; return "Intolerance & Hate";
+	case 32: return "Job Search";
+	case 33: return "Kids Sites";
+	case 34: *verdict_kind = 1; return "Legal Highs";
+	case 35: return "Live Audio";
+	case 36: return "Live Video";
+	case 37: *verdict_kind = 1; return "Marijuana";
+	case 38: *verdict_kind = 1; return "Militancy & Extremist";
+	case 39: return "Military";
+	case 40: *verdict_kind = 2; return "Newly Registered Domain";
+	case 41: return "News";
+	case 42: return "NGOs & Non-Profits";
+	case 43: *verdict_kind = 1; return "Nudity";
+	case 44: return "Online Chat";
+	case 45: return "Online Shopping";
+	case 46: return "Parked Domains";
+	case 47: *verdict_kind = 1; return "P2P & Torrents";
+	case 48: return "Personal Cloud Apps";
+	case 49: return "Personal Network Storage";
+	case 50: *verdict_kind = 1; return "Personals & Dating";
+	case 51: return "Personal Sites";
+	case 52: *verdict_kind = 1; return "Phishing & Fraud";
+	case 53: return "Photo Galleries";
+	case 54: return "Plagiarism";
+	case 55: return "Political Organizations";
+	case 56: return "Portal Sites";
+	case 57: return "Professional Organizations";
+	case 58: *verdict_kind = 1; return "Suicide & Self-harm";
+	case 59: return "Radio & Audio Hosting";
+	case 60: return "Real Estate";
+	case 61: return "Reference";
+	case 62: return "Religion & Spirituality";
+	case 63: return "Restaurants & Dining";
+	case 64: return "Search Engines";
+	case 65: return "Sex Education";
+	case 66: *verdict_kind = 1; return "Sexually Explicit";
+	case 67: return "Social Networks";
+	case 68: return "Software Updates";
+	case 69: *verdict_kind = 1; return "Spam URLs";
+	case 70: return "Sports";
+	case 71: *verdict_kind = 1; return "Spyware & Malware";
+	case 72: return "Stocks & Trading";
+	case 73: return "Surveillance";
+	case 74: *verdict_kind = 1; return "Swimwear & Lingerie";
+	case 75: return "Translators";
+	case 76: return "Travel";
+	case 77: *verdict_kind = 1; return "Unauthorized Software";
+	case 78: return "Video Hosting";
+	case 79: return "Voice & Video Calls";
+	case 80: *verdict_kind = 1; return "Weapons";
+	case 81: return "Web Email";
+	case 82: *verdict_kind = 1; return "Child Safety / IWF";
+	case 83: return "Society & Culture";
+	case 84: return "Vehicles";
+	default: return NULL;
+	}
+}
+
+static int sophos_probe_check(void *ud, const holt_filter_vendor_info *vendor,
+                              const char *canonical_url, const char *host,
+                              holt_filter_result *out) {
+	(void)ud;
+	(void)vendor;
+	if (!host || !out || !is_safe_host(host)) return -1;
+	ensure_curl_ready();
+
+	char target[512];
+	int tn = (canonical_url && canonical_url[0])
+	             ? snprintf(target, sizeof(target), "%s", canonical_url)
+	             : snprintf(target, sizeof(target), "https://%s/", host);
+	if (tn <= 0 || (size_t)tn >= sizeof(target)) return -1;
+
+	/* Encode SXL4 Request protobuf (VERSION_1_4_0 = 503307768, product_id = 26). */
+	uint8_t creds_raw[64];
+	pb_buf cb = { .data = creds_raw, .len = 0, .cap = sizeof(creds_raw), .err = 0 };
+	pb_put_field_bytes(&cb, 1u, "CHROME_EXTENSION", 16u);
+	pb_put_field_bytes(&cb, 2u, g_sophos_machine_id, sizeof(g_sophos_machine_id));
+
+	uint8_t prod_raw[48];
+	pb_buf pb = { .data = prod_raw, .len = 0, .cap = sizeof(prod_raw), .err = 0 };
+	pb_put_field_varint(&pb, 1u, 26u);
+	pb_put_field_bytes(&pb, 4u, "2.0.2218", 8u);
+
+	uint8_t ukey_raw[528];
+	pb_buf uk = { .data = ukey_raw, .len = 0, .cap = sizeof(ukey_raw), .err = 0 };
+	pb_put_field_bytes(&uk, 1u, target, (size_t)tn);
+
+	uint8_t uq_raw[544];
+	pb_buf uq = { .data = uq_raw, .len = 0, .cap = sizeof(uq_raw), .err = 0 };
+	pb_put_field_bytes(&uq, 1u, uk.data, uk.len);
+
+	uint8_t lk_raw[560];
+	pb_buf lk = { .data = lk_raw, .len = 0, .cap = sizeof(lk_raw), .err = 0 };
+	pb_put_field_varint(&lk, 1u, 2u); /* Priority HIGH */
+	pb_put_field_bytes(&lk, 3u, uq.data, uq.len);
+
+	uint8_t req_raw[768];
+	pb_buf rb = { .data = req_raw, .len = 0, .cap = sizeof(req_raw), .err = 0 };
+	pb_put_field_varint(&rb, 1u, 503307768u); /* VERSION_1_4_0 */
+	pb_put_field_varint(&rb, 2u, 2u);         /* id */
+	pb_put_field_bytes(&rb, 3u, cb.data, cb.len);
+	pb_put_field_bytes(&rb, 4u, pb.data, pb.len);
+	pb_put_field_bytes(&rb, 5u, lk.data, lk.len);
+	if (cb.err || pb.err || uk.err || uq.err || lk.err || rb.err) return -1;
+
+	CURL *curl = curl_easy_init();
+	if (!curl) return -1;
+
+	http_buf resp = { .data = NULL, .len = 0, .cap = 0, .max_cap = PROBE_RESP_CAP };
+	struct curl_slist *hdrs = curl_slist_append(NULL, "Content-Type: application/octet-stream");
+
+	curl_easy_setopt(curl, CURLOPT_URL, "https://4.sophosxl.net/lookup");
+	curl_easy_setopt(curl, CURLOPT_POST, 1L);
+	curl_easy_setopt(curl, CURLOPT_POSTFIELDS, rb.data);
+	curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, (long)rb.len);
+	curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
+	curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_cb);
+	curl_easy_setopt(curl, CURLOPT_WRITEDATA, &resp);
+	curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, 1200L);
+	curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, 2000L);
+	curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+	curl_easy_setopt(curl, CURLOPT_USERAGENT, PROBE_DEFAULT_UA);
+	curl_easy_setopt(curl, CURLOPT_SOCKOPTFUNCTION, warp_sockopt_cb);
+	if (g_curl_share) curl_easy_setopt(curl, CURLOPT_SHARE, g_curl_share);
+
+	CURLcode cres = curl_easy_perform(curl);
+	long status = 0;
+	curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
+	curl_slist_free_all(hdrs);
+	curl_easy_cleanup(curl);
+
+	if (cres != CURLE_OK || status < 200 || status >= 300 || !resp.data || resp.len == 0) {
+		free(resp.data);
+		return -1;
+	}
+
+	/* Decode Response -> lookup(3) -> url_results(2) -> category(2) / threat_name(3). */
+	const uint8_t *buf = (const uint8_t *)resp.data;
+	size_t end = resp.len;
+	size_t pos = 0;
+	int have_cat = 0;
+	uint64_t prod_cat = 0;
+	uint64_t univ_cat = 0;
+	char threat_name[96] = { 0 };
+
+	while (pos < end) {
+		uint64_t tag = 0;
+		if (pb_read_varint(buf, end, &pos, &tag) != 0) break;
+		uint32_t fnum = (uint32_t)(tag >> 3);
+		uint32_t wtype = (uint32_t)(tag & 7u);
+		if (fnum == 3u && wtype == 2u) {
+			uint64_t llen = 0;
+			if (pb_read_varint(buf, end, &pos, &llen) != 0 || pos + (size_t)llen > end) break;
+			size_t lend = pos + (size_t)llen;
+			while (pos < lend) {
+				uint64_t t2 = 0;
+				if (pb_read_varint(buf, lend, &pos, &t2) != 0) break;
+				uint32_t f2 = (uint32_t)(t2 >> 3);
+				uint32_t w2 = (uint32_t)(t2 & 7u);
+				if (f2 == 2u && w2 == 2u) {
+					uint64_t ulen = 0;
+					if (pb_read_varint(buf, lend, &pos, &ulen) != 0 || pos + (size_t)ulen > lend) {
+						break;
+					}
+					size_t uend = pos + (size_t)ulen;
+					while (pos < uend) {
+						uint64_t t3 = 0;
+						if (pb_read_varint(buf, uend, &pos, &t3) != 0) break;
+						uint32_t f3 = (uint32_t)(t3 >> 3);
+						uint32_t w3 = (uint32_t)(t3 & 7u);
+						if (f3 == 2u && w3 == 2u) {
+							uint64_t clen = 0;
+							if (pb_read_varint(buf, uend, &pos, &clen) != 0 ||
+							    pos + (size_t)clen > uend) {
+								break;
+							}
+							size_t cend = pos + (size_t)clen;
+							have_cat = 1;
+							while (pos < cend) {
+								uint64_t t4 = 0;
+								if (pb_read_varint(buf, cend, &pos, &t4) != 0) break;
+								uint32_t f4 = (uint32_t)(t4 >> 3);
+								uint32_t w4 = (uint32_t)(t4 & 7u);
+								if (f4 == 1u && w4 == 0u) {
+									(void)pb_read_varint(buf, cend, &pos, &univ_cat);
+								} else if (f4 == 5u && w4 == 0u) {
+									(void)pb_read_varint(buf, cend, &pos, &prod_cat);
+								} else if (pb_skip_field(buf, cend, &pos, w4) != 0) {
+									break;
+								}
+							}
+							pos = cend;
+						} else if (f3 == 3u && w3 == 2u) {
+							uint64_t slen = 0;
+							if (pb_read_varint(buf, uend, &pos, &slen) != 0 ||
+							    pos + (size_t)slen > uend) {
+								break;
+							}
+							size_t copy_n = (size_t)slen < sizeof(threat_name) - 1u
+							                    ? (size_t)slen
+							                    : sizeof(threat_name) - 1u;
+							memcpy(threat_name, buf + pos, copy_n);
+							threat_name[copy_n] = '\0';
+							pos += (size_t)slen;
+						} else if (pb_skip_field(buf, uend, &pos, w3) != 0) {
+							break;
+						}
+					}
+					pos = uend;
+				} else if (pb_skip_field(buf, lend, &pos, w2) != 0) {
+					break;
+				}
+			}
+			pos = lend;
+		} else if (pb_skip_field(buf, end, &pos, wtype) != 0) {
+			break;
+		}
+	}
+	free(resp.data);
+
+	if (threat_name[0]) {
+		out->verdict = HOLT_VERDICT_BLOCK;
+		snprintf(out->category, sizeof(out->category), "Threat (%s)", threat_name);
+		return 0;
+	}
+	if (!have_cat || (prod_cat == 0 && univ_cat == 0)) {
+		out->verdict = HOLT_VERDICT_UNKNOWN;
+		snprintf(out->category, sizeof(out->category), "Uncategorized");
+		return 0;
+	}
+
+	int vkind = 0;
+	const char *cname = sophos_prod_cat_name(prod_cat, &vkind);
+	if (cname) {
+		snprintf(out->category, sizeof(out->category), "%s", cname);
+	} else {
+		snprintf(out->category, sizeof(out->category), "Category %llu",
+		         (unsigned long long)(prod_cat ? prod_cat : univ_cat));
+	}
+	if (vkind == 3) {
+		out->verdict = HOLT_VERDICT_UNKNOWN;
+	} else if (vkind == 2) {
+		out->verdict = HOLT_VERDICT_WARN;
+	} else if (vkind == 1) {
+		out->verdict = HOLT_VERDICT_BLOCK;
+	} else {
+		out->verdict = HOLT_VERDICT_ALLOW;
+	}
+	return 0;
+}
+
 /* ---- Optional pure-C11 Chrome CDP WebSocket fallback (loopback/tunneled, no WARP SO_MARK) ---- */
 
 static int ci_strstr_bounded(const char *hay, size_t hay_len, const char *needle) {
@@ -2535,6 +2909,15 @@ int holt_filter_install_live_probes(holt_filter_engine *eng) {
 		.destroy = NULL,
 	};
 	if (holt_filter_register_provider(eng, "goguardian", &goguardian_ops, NULL) == 0) {
+		registered++;
+	}
+
+	holt_filter_provider_ops sophos_ops = {
+		.name = "sophos-sxl4",
+		.check = sophos_probe_check,
+		.destroy = NULL,
+	};
+	if (holt_filter_register_provider(eng, "sophos", &sophos_ops, NULL) == 0) {
 		registered++;
 	}
 

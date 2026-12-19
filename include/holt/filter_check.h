@@ -259,6 +259,7 @@ const char *holt_filter_class_name(enum holt_filter_class c);
 
 // JSON serializers (return 0 on success, -1 on truncation/error).
 int holt_filter_vendors_to_json(char *out, size_t cap);
+int holt_filter_vendors_to_json_for_engine(const holt_filter_engine *eng, char *out, size_t cap);
 int holt_filter_report_to_json(const holt_filter_report *report, char *out, size_t cap);
 int holt_filter_bulk_to_json(const holt_filter_bulk_report *bulk, char *out, size_t cap);
 int holt_filter_extensions_to_json(const holt_filter_engine *eng, char *out, size_t cap);

@@ -75,7 +75,7 @@ cd main && npm run holt   # 127.0.0.1:8830; serves main/dist, so build first
 Routes today: `GET /healthz`, `GET /holt-embed.js`, `GET /embed?platform=<id>`, the compiled assets,
 `POST /api/session`, `GET /api/me`. The chat itself arrives in later phases.
 
-Public filter check REST API (C11 `libhw_holt.so`): `GET /_holt/api/filter/vendors`,
+Public filter check REST API (C11 `libhw_holt.so`, 12/22 live zero-key probes including GoGuardian smart-filtering and Sophos SXL4): `GET /_holt/api/filter/vendors` (reports `configuredCount` and per-vendor `configured`),
 `GET|POST /_holt/api/filter/check`, `POST /_holt/api/filter/bulkcheck`,
 `GET /_holt/api/filter/extensions`, and `GET /_holt/api/filter/openapi.json`.
 Per-IP rate limits are 300 req/min (burst 120) standard and 120 req/min (burst 40) with `nocache=true`,

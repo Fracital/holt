@@ -416,6 +416,8 @@ static void test_check_cache_ext_and_bulk(void) {
 	CHECK_EQ(holt_on_http(h, &hreq, &hresp), 1);
 	CHECK_EQ(hresp.status, 200);
 	CHECK(strstr((const char *)hresp.body, "\"drewcotech-horizon\"") != NULL, "missing drewcotech-horizon");
+	CHECK(strstr((const char *)hresp.body, "\"configuredCount\":22") != NULL, "missing configuredCount");
+	CHECK(strstr((const char *)hresp.body, "\"configured\":true") != NULL, "missing configured field");
 	saw_cors = 0;
 	for (size_t i = 0; i < hresp.extra_header_count; i++) {
 		if (strstr(hresp.extra_headers[i], "Access-Control-Allow-Origin: *") != NULL) {
