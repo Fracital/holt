@@ -1,5 +1,5 @@
 /*
- * holt/filter_check.h - Solar-aligned 39-vendor web filter checking framework in pure C11.
+ * holt/filter_check.h - Solar-aligned 43-vendor web filter checking framework in pure C11.
  *
  * Mirrors Solar's live /check (all + vendor subcommands) and /bulkcheck contract, plus
  * cloaks-fracital's strict count, role-weighted score, and classifyCheck() rubric.
@@ -21,7 +21,7 @@
 extern "C" {
 #endif
 
-#define HOLT_FILTER_VENDOR_COUNT   39
+#define HOLT_FILTER_VENDOR_COUNT   43
 #define HOLT_FILTER_MAX_BULK_URLS  32
 #define HOLT_FILTER_CACHE_TTL_MS   (300u * 1000u)
 #define HOLT_FILTER_L1_CAP         4096u
@@ -67,7 +67,11 @@ enum holt_filter_vendor {
 	HOLT_FV_INTERCLASS,
 	HOLT_FV_LOILO,
 	HOLT_FV_MOBILEGUARDIAN,
-	HOLT_FV_NETSUPPORT
+	HOLT_FV_NETSUPPORT,
+	HOLT_FV_CIRA,
+	HOLT_FV_YANDEX,
+	HOLT_FV_SAFESURFER,
+	HOLT_FV_DNSFORFAMILY
 };
 
 enum holt_filter_verdict {

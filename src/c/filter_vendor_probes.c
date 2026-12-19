@@ -5418,6 +5418,14 @@ int holt_filter_install_live_probes(holt_filter_engine *eng) {
 		"156.154.112.16",
 		"156.154.113.16",
 	};
+	static const char *const cira_block_ips[] = {
+		"75.2.78.201",
+		"99.83.232.37",
+	};
+	static const char *const yandex_block_ips[] = {
+		"93.158.134.250",
+		"213.180.193.250",
+	};
 	static const struct {
 		const char *slug;
 		const char *ip;
@@ -5432,6 +5440,10 @@ int holt_filter_install_live_probes(holt_filter_engine *eng) {
 		{ "quad9",         "9.9.9.9",         1, NULL,               0, "quad9-dns" },
 		{ "controld",      "76.76.2.4",       0, NULL,               0, "controld-dns" },
 		{ "ultradns",      "156.154.70.3",    0, ultradns_block_ips, 4, "ultradns-dns" },
+		{ "cira",          "149.112.121.30",  0, cira_block_ips,     2, "cira-dns" },
+		{ "yandex",        "77.88.8.7",       0, yandex_block_ips,   2, "yandex-dns" },
+		{ "safesurfer",    "104.197.28.121",  1, NULL,               0, "safesurfer-dns" },
+		{ "dnsforfamily",  "94.130.180.225",  0, NULL,               0, "dnsforfamily-dns" },
 	};
 	for (size_t i = 0; i < sizeof(extra_dns) / sizeof(extra_dns[0]); i++) {
 		holt_dns_probe_cfg cfg = {

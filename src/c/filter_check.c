@@ -1,5 +1,5 @@
 /*
- * src/c/filter_check.c - Solar-aligned 39-vendor web filter checking engine in pure C11.
+ * src/c/filter_check.c - Solar-aligned 43-vendor web filter checking engine in pure C11.
  *
  * Layers a thread-safe 4096-entry in-process L1 cache (pthread_rwlock_t, 60s TTL, 4-way
  * set-associative) in front of the shared L2 Redis cache (holt:fcheck:v1:<slug>:<host>, 300s TTL).
@@ -95,8 +95,12 @@ static const holt_filter_vendor_info g_vendors[HOLT_FILTER_VENDOR_COUNT] = {
 	{ HOLT_FV_IMTLAZARUS,         "imtlazarus",         "IMTLazarus",         "Check against IMTLazarus",           0, 1 },
 	{ HOLT_FV_INTERCLASS,         "interclass",         "InterCLASS",         "Check against InterCLASS",           0, 1 },
 	{ HOLT_FV_LOILO,              "loilo",              "LoiLo",              "Check against LoiLo",                0, 1 },
-	{ HOLT_FV_MOBILEGUARDIAN,     "mobileguardian",     "Mobile Guardian",    "Check against Mobile Guardian",      0, 1 },
-	{ HOLT_FV_NETSUPPORT,         "netsupport",         "NetSupport",         "Check against NetSupport",           0, 1 }
+	{ HOLT_FV_MOBILEGUARDIAN,     "mobileguardian",     "Mobile Guardian",      "Check against Mobile Guardian",        0, 1 },
+	{ HOLT_FV_NETSUPPORT,         "netsupport",         "NetSupport",           "Check against NetSupport",             0, 1 },
+	{ HOLT_FV_CIRA,               "cira",               "CIRA Canadian Shield", "Check against CIRA Canadian Shield",  20, 1 },
+	{ HOLT_FV_YANDEX,             "yandex",             "Yandex Family DNS",    "Check against Yandex Family DNS",     15, 1 },
+	{ HOLT_FV_SAFESURFER,         "safesurfer",         "Safe Surfer DNS",      "Check against Safe Surfer DNS",       15, 1 },
+	{ HOLT_FV_DNSFORFAMILY,       "dnsforfamily",       "DNS for Family",       "Check against DNS for Family",        15, 1 }
 };
 
 typedef struct vendor_meta {
@@ -143,7 +147,11 @@ static const vendor_meta g_vendor_meta[HOLT_FILTER_VENDOR_COUNT] = {
 	{ 10, 10 }, // interclass / InterCLASS
 	{  5,  5 }, // loilo / LoiLo
 	{ 14, 15 }, // mobileguardian / Mobile Guardian
-	{ 10, 10 }  // netsupport / NetSupport
+	{ 10, 10 }, // netsupport / NetSupport
+	{  4, 20 }, // cira / CIRA Canadian Shield
+	{  6, 17 }, // yandex / Yandex Family DNS
+	{ 10, 15 }, // safesurfer / Safe Surfer DNS
+	{ 12, 14 }  // dnsforfamily / DNS for Family
 };
 
 typedef struct provider_slot {
@@ -1923,6 +1931,11 @@ static int append_discord_description(const holt_filter_report *r, char *out, si
 		if (append_discord_row(r, &r->results[i], emitted > 0, out, cap, pos) != 0) return -1;
 		emitted++;
 	}
+	for (size_t i = 0; i < r->result_count; i++) {
+		if (!result_is_unconfigured(&r->results[i])) continue;
+		if (append_discord_row(r, &r->results[i], emitted > 0, out, cap, pos) != 0) return -1;
+		emitted++;
+	}
 	return 0;
 }
 
@@ -2204,12 +2217,12 @@ int holt_parse_bool_str(const char *s, int *out) {
 static const char *const g_filter_openapi_parts[] = {
 	"{\"openapi\":\"3.1.0\","
 	"\"info\":{\"title\":\"Holt Filter Check API\",\"version\":\"1.0.0\","
-	"\"description\":\"Public REST API for checking URLs against 29 web filter vendors with L1+Redis caching and optional extension runtime evaluation. Read/check routes are public with CORS *; extension mutations require X-BYOD-Token and X-Holt-License.\"},"
+	"\"description\":\"Public REST API for checking URLs against 43 web filter vendors with L1+Redis caching and optional extension runtime evaluation. Read/check routes are public with CORS *; extension mutations require X-BYOD-Token and X-Holt-License.\"},"
 	"\"servers\":[{\"url\":\"https://fracit.al\"}],"
 	"\"paths\":{"
 	"\"/_holt/health\":{\"get\":{\"summary\":\"Health check\",\"responses\":{\"200\":{\"description\":\"OK\"}}}},"
 	"\"/_holt/api/filter/openapi.json\":{\"get\":{\"summary\":\"OpenAPI 3.1 spec\",\"responses\":{\"200\":{\"description\":\"OpenAPI JSON\"}}}},"
-	"\"/_holt/api/filter/vendors\":{\"get\":{\"summary\":\"List 29 filter vendors\",\"responses\":{\"200\":{\"description\":\"Vendor list\"}}}},"
+	"\"/_holt/api/filter/vendors\":{\"get\":{\"summary\":\"List 43 filter vendors\",\"responses\":{\"200\":{\"description\":\"Vendor list\"}}}},"
 	"\"/_holt/api/filter/extensions\":{\"get\":{\"summary\":\"List loaded extensions\",\"responses\":{\"200\":{\"description\":\"Extension list\"}}}},"
 	"\"/_holt/api/filter/check\":{"
 	"\"get\":{\"summary\":\"Check URL (query)\","
