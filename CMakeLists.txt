@@ -53,6 +53,18 @@ if(HOLT_USE_LIBPQ)
   endif()
 endif()
 
+set(HOLT_CURL_LIBS "")
+set(HOLT_CURL_INCS "")
+find_package(CURL QUIET)
+if(CURL_FOUND)
+  set(HOLT_CURL_LIBS ${CURL_LIBRARIES})
+  set(HOLT_CURL_INCS ${CURL_INCLUDE_DIRS})
+  target_compile_definitions(holt_flags INTERFACE HOLT_HAVE_CURL=1)
+  message(STATUS "holt: libcurl enabled (${CURL_LIBRARIES})")
+else()
+  message(STATUS "holt: libcurl not found; HTTP vendor probes disabled")
+endif()
+
 set(HOLT_CORE_SOURCES
   src/c/auth.c
   src/c/bridge_db.c
@@ -61,6 +73,9 @@ set(HOLT_CORE_SOURCES
   src/c/crypto.c
   src/c/domain_gate.c
   src/c/embed_policy.c
+  src/c/filter_check.c
+  src/c/filter_probes.c
+  src/c/filter_vendor_probes.c
   src/c/holt.c
   src/c/identity_token.c
   src/c/lab_service.c
@@ -80,12 +95,12 @@ add_library(holt STATIC ${HOLT_CORE_SOURCES})
 set_target_properties(holt PROPERTIES OUTPUT_NAME holt)
 target_include_directories(holt
   PUBLIC  ${CMAKE_CURRENT_SOURCE_DIR}/include
-  PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/c ${HOLT_PG_INCS}
+  PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/c ${HOLT_PG_INCS} ${HOLT_CURL_INCS}
 )
 if(HOLT_HAS_HW_APP)
   target_include_directories(holt PUBLIC "${HOLYWISP_DIR}/include")
 endif()
-target_link_libraries(holt PUBLIC holt_flags Threads::Threads ${HOLT_PG_LIBS})
+target_link_libraries(holt PUBLIC holt_flags Threads::Threads ${HOLT_PG_LIBS} ${HOLT_CURL_LIBS} ${CMAKE_DL_LIBS})
 
 # Dynamic module target (`libhw_holt.so`) loaded by holyWisp's `use holt;` via dlopen().
 if(HOLT_HAS_HW_APP)
@@ -93,9 +108,9 @@ if(HOLT_HAS_HW_APP)
   set_target_properties(hw_holt PROPERTIES OUTPUT_NAME hw_holt)
   target_include_directories(hw_holt
     PUBLIC  ${CMAKE_CURRENT_SOURCE_DIR}/include "${HOLYWISP_DIR}/include"
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/c ${HOLT_PG_INCS}
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/c ${HOLT_PG_INCS} ${HOLT_CURL_INCS}
   )
-  target_link_libraries(hw_holt PRIVATE holt_flags Threads::Threads ${HOLT_PG_LIBS})
+  target_link_libraries(hw_holt PRIVATE holt_flags Threads::Threads ${HOLT_PG_LIBS} ${HOLT_CURL_LIBS} ${CMAKE_DL_LIBS})
 endif()
 
 add_executable(holt-standalone src/c/main.c)
@@ -112,6 +127,7 @@ if(HOLT_BUILD_TESTS)
     test_identity_token
     test_bridge_db
     test_embed_policy
+    test_filter_check
     test_chat_service
     test_lab_service
   )
@@ -125,6 +141,13 @@ if(HOLT_BUILD_TESTS)
     target_link_libraries(${t} PRIVATE holt)
     add_test(NAME ${t} COMMAND ${t})
   endforeach()
+
+  add_executable(bench_filter_check tests/c/bench_filter_check.c)
+  target_include_directories(bench_filter_check PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/c
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/c
+  )
+  target_link_libraries(bench_filter_check PRIVATE holt)
 
   if(HOLT_HAS_HW_APP AND EXISTS "${HOLYWISP_DIR}/src/server/app_registry.c")
     add_executable(test_hw_app_module

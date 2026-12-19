@@ -474,6 +474,18 @@ static void test_embed_dist_and_config_json(void) {
 	hw_app_http_resp_free(&resp);
 
 	// 5. GET /abulxt/ (proxy embed page) enforces X-Holt-License and serves proxy HTML.
+	hw_app_http_req proxy_unlic = {
+		.method = "GET",
+		.path = "/abulxt/",
+		.query = "",
+		.host = "holt.example",
+		.client_ip = "203.0.113.10",
+	};
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(reg, &proxy_unlic, &resp), 1);
+	CHECK_EQ(resp.status, 403);
+	hw_app_http_resp_free(&resp);
+
 	hw_app_header lic_hdr[1] = { { "X-Holt-License", lic_tok } };
 	hw_app_http_req proxy_req = {
 		.method = "GET",

@@ -4,6 +4,7 @@
 #ifndef HOLT_INTERNAL_H
 #define HOLT_INTERNAL_H
 
+#include "holt/filter_check.h"
 #include "holt/holt.h"
 
 #include <pthread.h>
@@ -86,9 +87,14 @@ struct holt_ctx {
 	holt_byod_router *byod;
 	holt_domain_gate *gate;
 	holt_room_mgr *rooms;
+	holt_filter_engine *filters;
 };
 
 // Platform lookup helper (holt.c).
 const holt_platform_config *holt_find_platform(const holt_ctx *h, const char *id);
+
+// WARP kernel WireGuard tunnel fwmark selector (filter_vendor_probes.c).
+// Returns 0 when disabled or unavailable.
+uint32_t holt_warp_pick_mark(int is_v6);
 
 #endif /* HOLT_INTERNAL_H */

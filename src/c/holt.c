@@ -175,7 +175,8 @@ holt_ctx *holt_new(const holt_config *cfg, hw_app_ctx *app) {
 	h->byod = holt_byod_router_new(&h->cfg.byod, h);
 	h->gate = holt_domain_gate_new(&h->cfg.gate, h);
 	h->rooms = holt_room_mgr_new();
-	if (!h->byod || !h->gate || !h->rooms) {
+	h->filters = holt_filter_engine_new(h);
+	if (!h->byod || !h->gate || !h->rooms || !h->filters) {
 		holt_free(h);
 		return NULL;
 	}
@@ -184,6 +185,7 @@ holt_ctx *holt_new(const holt_config *cfg, hw_app_ctx *app) {
 
 void holt_free(holt_ctx *h) {
 	if (!h) return;
+	holt_filter_engine_free(h->filters);
 	holt_room_mgr_free(h->rooms);
 	holt_domain_gate_free(h->gate);
 	holt_byod_router_free(h->byod);
@@ -509,9 +511,20 @@ int holt_on_http(void *module_state, const holt_http_req *req, holt_http_resp *r
 
 	// 5. Direct /_holt/* mount (enforces licensing whenever licensing_enabled is on).
 	if (strncmp(path, "/_holt/", 7) == 0) {
+		if (strcmp(path, "/_holt/health") == 0) {
+			if (strcmp(method, "GET") != 0 && strcmp(method, "HEAD") != 0) {
+				holt_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}");
+				return 1;
+			}
+			holt_http_resp_set_json(resp, 200, "{\"ok\":true,\"service\":\"holt\"}");
+			return 1;
+		}
 		if (holt_is_ip_banned(h, req->client_ip) == 1) {
 			holt_http_resp_set_json(resp, 403, "{\"error\":\"banned\"}");
 			return 1;
+		}
+		if (strncmp(path, "/_holt/api/filter/", 18) == 0) {
+			if (holt_filter_handle_http(h, req, resp)) return 1;
 		}
 		const char *lic = holt_http_req_header(req, "X-Holt-License");
 		if (holt_check_license(h, "holt", lic, NULL) != HOLT_LIC_OK) {

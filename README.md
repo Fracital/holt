@@ -8,6 +8,48 @@ in holt sends the user to the platform's own pages.
 Read `docs/PLAN.md` first. `AGENTS.md` has the rules for agents working here; `VENDOR.md` explains
 the client-protection pipeline borrowed from abulxt.
 
+## Install (Linux, macOS, Windows)
+
+Requires Node.js 20+.
+
+Linux, macOS, WSL, and Git Bash:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Fracital/holt/main/install.sh | sh
+```
+
+Windows (PowerShell 5.1+ or 7+):
+
+```powershell
+irm https://raw.githubusercontent.com/Fracital/holt/main/install.ps1 | iex
+```
+
+This installs the `holt` CLI and `holt-mcp` server under `~/.holt` (`%USERPROFILE%\.holt` on Windows), places launchers in `~/.local/bin` (`%USERPROFILE%\.holt\bin` added to User `PATH` on Windows), and installs Bash completion for all commands and 22 vendor slugs.
+
+Common commands:
+
+```sh
+holt check example.org
+holt check pornhub.com --vendor lightspeed
+holt check example.org --expanded            # show unconfigured vendors too
+holt bulkcheck "example.org,iana.org" --page 1
+holt vendors
+holt health
+holt update
+holt mcp                                     # start holt-mcp stdio server
+```
+
+Installer overrides (environment variables or flags after `sh -s --`):
+- `HOLT_HOME` / `--home <dir>` (default `~/.holt`)
+- `HOLT_BIN_DIR` / `--bin-dir <dir>` (default `~/.local/bin` on POSIX, `%USERPROFILE%\.holt\bin` on Windows)
+- `HOLT_NO_MODIFY_PATH=1` / `--no-path`
+- `HOLT_NO_COMPLETIONS=1` / `--no-completions`
+- `HOLT_API_URL` (override API base URL; default `https://fracit.al`)
+
+Docs:
+- Filter REST API reference: [`docs/FILTER_API.md`](docs/FILTER_API.md)
+- `holt-mcp` admin and Discord MCP tools: [`docs/HOLT_MCP.md`](docs/HOLT_MCP.md)
+
 ## Layout
 
 | Path | What it is |
@@ -32,6 +74,11 @@ cd main && npm run holt   # 127.0.0.1:8830; serves main/dist, so build first
 
 Routes today: `GET /healthz`, `GET /holt-embed.js`, `GET /embed?platform=<id>`, the compiled assets,
 `POST /api/session`, `GET /api/me`. The chat itself arrives in later phases.
+
+Public filter check REST API (C11 `libhw_holt.so`): `GET /_holt/api/filter/vendors`,
+`GET|POST /_holt/api/filter/check`, `POST /_holt/api/filter/bulkcheck`,
+`GET /_holt/api/filter/extensions`, and `GET /_holt/api/filter/openapi.json`.
+Full reference: `docs/FILTER_API.md`.
 
 ## Embedding (for a partner)
 

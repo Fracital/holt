@@ -17,13 +17,16 @@
  */
 #include "holt/chat_service.h"
 #include "holt/embed_policy.h"
+#include "holt/filter_check.h"
 #include "holt/holt.h"
 #include "holt/identity_token.h"
 #include "holt/lab_service.h"
 #include "holywisp/app.h"
+#include "holywisp/ext_runtime.h"
 #include "internal.h"
 
 #include <ctype.h>
+#include <dlfcn.h>
 #include <limits.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -179,6 +182,18 @@ typedef struct plat_backing {
 	int chat;
 } plat_backing;
 
+typedef struct hw_ext_syms {
+	hw_ext_registry *(*get_global)(void);
+	size_t (*list)(const hw_ext_registry *reg, hw_ext_info *out, size_t cap);
+	size_t (*match_all)(const hw_ext_registry *reg, const char *url, uint32_t resource_type,
+	                    hw_ext_match_result *out, size_t cap);
+	int (*install_dir)(hw_ext_registry *reg, const char *dir_path, const char *override_id,
+	                   char id_out[HW_EXT_ID_LEN + 1], char *err, size_t err_cap);
+	int (*uninstall)(hw_ext_registry *reg, const char *ext_id);
+	int (*seed_managed)(hw_ext_registry *reg, const char *ext_id,
+	                    const char *key, const char *value_json);
+} hw_ext_syms;
+
 typedef struct holt_mod_state {
 	hw_redis_client *redis_wrap;
 	hw_pg_pool *pg_wrap;
@@ -188,6 +203,7 @@ typedef struct holt_mod_state {
 	holt_event_bus *events;
 	holt_rate_limiter *rate_limiter;
 	holt_jti_cache *jti_cache;
+	hw_ext_syms ext_syms;
 
 	pthread_rwlock_t assets_rw;
 	char config_path[PATH_MAX];
@@ -730,6 +746,206 @@ static int serve_proxy_embed_page_locked(const holt_mod_state *st, const holt_ht
 	return rc == 0 ? 1 : -1;
 }
 
+// ---- Optional holyWisp Chrome extension runtime bridge (zero hard link dependency) -----------
+
+static int ext_ci_contains(const char *hay, const char *needle) {
+	if (!hay || !needle || !*needle) return 0;
+	size_t nlen = strlen(needle);
+	for (const char *p = hay; *p; p++) {
+		size_t i = 0;
+		while (i < nlen && p[i] &&
+		       tolower((unsigned char)p[i]) == tolower((unsigned char)needle[i])) {
+			i++;
+		}
+		if (i == nlen) return 1;
+	}
+	return 0;
+}
+
+static int ext_matches_vendor(const char *vendor_slug, const char *ext_name, const char *ext_id) {
+	if (!vendor_slug || !*vendor_slug) return 1;
+	const char *name = ext_name ? ext_name : "";
+	const char *id = ext_id ? ext_id : "";
+
+	if (strcmp(vendor_slug, "blocksi") == 0) {
+		if (ext_ci_contains(name, "blocksiai") || ext_ci_contains(name, "blocksi ai") ||
+		    ext_ci_contains(name, "blocksi-ai") || ext_ci_contains(name, "blocksi_ai")) {
+			return 0;
+		}
+		return ext_ci_contains(name, "blocksi") || ext_ci_contains(id, "blocksi");
+	}
+	if (strcmp(vendor_slug, "blocksiai") == 0) {
+		return ext_ci_contains(name, "blocksiai") || ext_ci_contains(name, "blocksi ai") ||
+		       ext_ci_contains(name, "blocksi-ai") || ext_ci_contains(name, "blocksi_ai") ||
+		       ext_ci_contains(id, "blocksiai");
+	}
+	if (strcmp(vendor_slug, "drewcotech-horizon") == 0) {
+		return ext_ci_contains(name, "drewcotech") || ext_ci_contains(name, "horizon") ||
+		       ext_ci_contains(id, "drewcotech") || ext_ci_contains(id, "horizon");
+	}
+	if (strcmp(vendor_slug, "cisco") == 0) {
+		return ext_ci_contains(name, "cisco") || ext_ci_contains(name, "umbrella") ||
+		       ext_ci_contains(id, "cisco") || ext_ci_contains(id, "umbrella");
+	}
+	if (strcmp(vendor_slug, "aristotlek12") == 0) {
+		return ext_ci_contains(name, "aristotle") || ext_ci_contains(id, "aristotle");
+	}
+	if (ext_ci_contains(name, vendor_slug) || ext_ci_contains(id, vendor_slug)) {
+		return 1;
+	}
+	const holt_filter_vendor_info *info = holt_filter_find_vendor(vendor_slug);
+	if (info && info->display_name &&
+	    (ext_ci_contains(name, info->display_name) || ext_ci_contains(id, info->display_name))) {
+		return 1;
+	}
+	return 0;
+}
+
+static void copy_cstr_bounded(char *dst, size_t dst_cap, const char *src, size_t src_cap) {
+	if (!dst || dst_cap == 0) return;
+	size_t max_len = src_cap < dst_cap - 1u ? src_cap : dst_cap - 1u;
+	size_t n = strnlen(src, max_len);
+	if (n > 0) memcpy(dst, src, n);
+	dst[n] = '\0';
+}
+
+static size_t ext_bridge_list(void *ud, holt_ext_summary *out, size_t cap) {
+	holt_mod_state *st = (holt_mod_state *)ud;
+	if (!st || !st->ext_syms.get_global || !st->ext_syms.list) return 0;
+	hw_ext_registry *reg = st->ext_syms.get_global();
+	if (!reg) return 0;
+
+	hw_ext_info infos[HW_EXT_MAX_EXTENSIONS];
+	memset(infos, 0, sizeof(infos));
+	size_t total = st->ext_syms.list(reg, infos, HW_EXT_MAX_EXTENSIONS);
+	if (out && cap > 0) {
+		size_t n = total < cap ? total : cap;
+		if (n > HW_EXT_MAX_EXTENSIONS) n = HW_EXT_MAX_EXTENSIONS;
+		for (size_t i = 0; i < n; i++) {
+			memset(&out[i], 0, sizeof(out[i]));
+			copy_cstr_bounded(out[i].id, sizeof(out[i].id), infos[i].id, sizeof(infos[i].id));
+			copy_cstr_bounded(out[i].name, sizeof(out[i].name),
+			                  infos[i].name, sizeof(infos[i].name));
+			copy_cstr_bounded(out[i].version, sizeof(out[i].version),
+			                  infos[i].version, sizeof(infos[i].version));
+			out[i].manifest_version = infos[i].manifest_version;
+			out[i].static_rules = infos[i].static_rule_count;
+			out[i].dynamic_rules = infos[i].dynamic_rule_count;
+		}
+	}
+	return total;
+}
+
+static int ext_action_rank(enum hw_ext_dnr_action_type act) {
+	switch (act) {
+	case HW_EXT_DNR_ALLOW:
+	case HW_EXT_DNR_ALLOW_ALL_REQUESTS: return 3;
+	case HW_EXT_DNR_BLOCK:              return 2;
+	case HW_EXT_DNR_REDIRECT:           return 1;
+	default:                            return 0;
+	}
+}
+
+static int ext_bridge_match_vendor(void *ud, const char *vendor_slug, const char *url,
+                                   holt_ext_verdict *out) {
+	holt_mod_state *st = (holt_mod_state *)ud;
+	if (!st || !url || !out || !st->ext_syms.get_global || !st->ext_syms.match_all) return -1;
+	hw_ext_registry *reg = st->ext_syms.get_global();
+	if (!reg) return 0;
+
+	hw_ext_match_result matches[HW_EXT_MAX_EXTENSIONS];
+	memset(matches, 0, sizeof(matches));
+	size_t count = st->ext_syms.match_all(reg, url, HW_EXT_RES_MAIN_FRAME,
+	                                        matches, HW_EXT_MAX_EXTENSIONS);
+	if (count > HW_EXT_MAX_EXTENSIONS) count = HW_EXT_MAX_EXTENSIONS;
+
+	int best_idx = -1;
+	int best_rank = 0;
+	for (size_t i = 0; i < count; i++) {
+		int rank = ext_action_rank(matches[i].action);
+		if (rank == 0) continue;
+		if (!ext_matches_vendor(vendor_slug, matches[i].ext_name, matches[i].ext_id)) continue;
+		if (rank > best_rank) {
+			best_rank = rank;
+			best_idx = (int)i;
+		}
+	}
+	if (best_idx < 0) return 0;
+
+	const hw_ext_match_result *m = &matches[best_idx];
+	memset(out, 0, sizeof(*out));
+	copy_cstr_bounded(out->ext_id, sizeof(out->ext_id), m->ext_id, sizeof(m->ext_id));
+	copy_cstr_bounded(out->ext_name, sizeof(out->ext_name), m->ext_name, sizeof(m->ext_name));
+	out->rule_id = m->matched_rule_id;
+	if (m->action == HW_EXT_DNR_ALLOW || m->action == HW_EXT_DNR_ALLOW_ALL_REQUESTS) {
+		out->allowed = 1;
+		snprintf(out->detail, sizeof(out->detail), "Allowed by DNR rule %d", (int)m->matched_rule_id);
+	} else if (m->action == HW_EXT_DNR_REDIRECT) {
+		out->blocked = 1;
+		snprintf(out->detail, sizeof(out->detail), "Redirected by DNR rule %d", (int)m->matched_rule_id);
+	} else {
+		out->blocked = 1;
+		snprintf(out->detail, sizeof(out->detail), "Blocked by DNR rule %d", (int)m->matched_rule_id);
+	}
+	return 1;
+}
+
+static int ext_bridge_install(void *ud, const char *dir_path, const char *override_id,
+                              char id_out[33], char *err, size_t err_cap) {
+	holt_mod_state *st = (holt_mod_state *)ud;
+	if (!st || !st->ext_syms.get_global || !st->ext_syms.install_dir) return -1;
+	hw_ext_registry *reg = st->ext_syms.get_global();
+	if (!reg) {
+		if (err && err_cap) snprintf(err, err_cap, "extension registry unavailable");
+		return -1;
+	}
+	return st->ext_syms.install_dir(reg, dir_path, override_id, id_out, err, err_cap);
+}
+
+static int ext_bridge_uninstall(void *ud, const char *ext_id) {
+	holt_mod_state *st = (holt_mod_state *)ud;
+	if (!st || !st->ext_syms.get_global || !st->ext_syms.uninstall) return -1;
+	hw_ext_registry *reg = st->ext_syms.get_global();
+	if (!reg) return -1;
+	return st->ext_syms.uninstall(reg, ext_id);
+}
+
+static int ext_bridge_seed_policy(void *ud, const char *ext_id, const char *key,
+                                  const char *value_json) {
+	holt_mod_state *st = (holt_mod_state *)ud;
+	if (!st || !st->ext_syms.get_global || !st->ext_syms.seed_managed) return -1;
+	hw_ext_registry *reg = st->ext_syms.get_global();
+	if (!reg) return -1;
+	return st->ext_syms.seed_managed(reg, ext_id, key, value_json);
+}
+
+static void dl_bind_sym(void *dst_fn_ptr, size_t sz, const char *name) {
+	void *sym = dlsym(RTLD_DEFAULT, name);
+	if (sym) memcpy(dst_fn_ptr, &sym, sz);
+}
+
+static void try_wire_hw_ext_bridge(holt_mod_state *st) {
+	dl_bind_sym(&st->ext_syms.get_global, sizeof(st->ext_syms.get_global), "hw_ext_global_registry");
+	dl_bind_sym(&st->ext_syms.list, sizeof(st->ext_syms.list), "hw_ext_list");
+	dl_bind_sym(&st->ext_syms.match_all, sizeof(st->ext_syms.match_all), "hw_ext_match_all");
+	dl_bind_sym(&st->ext_syms.install_dir, sizeof(st->ext_syms.install_dir), "hw_ext_install_dir");
+	dl_bind_sym(&st->ext_syms.uninstall, sizeof(st->ext_syms.uninstall), "hw_ext_uninstall");
+	dl_bind_sym(&st->ext_syms.seed_managed, sizeof(st->ext_syms.seed_managed), "hw_ext_storage_seed_managed");
+
+	if (!st->ext_syms.get_global || !st->ext_syms.list || !st->ext_syms.match_all) {
+		return; // Host binary does not export holyWisp's extension runtime; leave unattached.
+	}
+
+	holt_ext_bridge_ops ops = {
+		.list_exts = ext_bridge_list,
+		.match_vendor = ext_bridge_match_vendor,
+		.install_ext = st->ext_syms.install_dir ? ext_bridge_install : NULL,
+		.uninstall_ext = st->ext_syms.uninstall ? ext_bridge_uninstall : NULL,
+		.seed_policy = st->ext_syms.seed_managed ? ext_bridge_seed_policy : NULL,
+	};
+	holt_filter_set_ext_bridge(holt_get_filter_engine(st->holt), &ops, st);
+}
+
 // ---- hw_app_module callbacks -----------------------------------------------------------------
 
 static void *mod_init(const hw_app_host_ctx *host, char *err, size_t err_cap) {
@@ -802,6 +1018,8 @@ static void *mod_init(const hw_app_host_ctx *host, char *err, size_t err_cap) {
 	st->events = holt_event_bus_new(&ev_cfg);
 	st->rate_limiter = holt_rate_limiter_new(4096, 60, 60000);
 	st->jti_cache = holt_jti_cache_new(0);
+	try_wire_hw_ext_bridge(st);
+	(void)holt_filter_install_live_probes(holt_get_filter_engine(st->holt));
 	return st;
 }
 
@@ -885,6 +1103,19 @@ static int mod_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp
 					rc = serve_dist_asset_locked(st, slash + 1, &hresp);
 					pthread_rwlock_unlock(&st->assets_rw);
 				}
+			}
+		} else {
+			/* holyWisp's normalize_app_path() strips trailing slashes, so GET /<platform>/
+			 * arrives here as "/<platform>". Serving the licensed proxy embed page directly
+			 * prevents an infinite 308 -> /<platform>/ -> /<platform> redirect loop. */
+			size_t plen = strlen(hreq.path + 1);
+			if (plen > 0 && plen <= 32) {
+				char plat_id[33];
+				memcpy(plat_id, hreq.path + 1, plen);
+				plat_id[plen] = '\0';
+				pthread_rwlock_rdlock(&st->assets_rw);
+				rc = serve_proxy_embed_page_locked(st, &hreq, plat_id, &hresp);
+				pthread_rwlock_unlock(&st->assets_rw);
 			}
 		}
 	}
