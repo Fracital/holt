@@ -776,7 +776,7 @@ void holt_filter_classify_report(holt_filter_report *report) {
 				report->role_score += info->role_weight;
 			}
 		}
-		if (r->verdict == HOLT_VERDICT_BLOCK || r->verdict == HOLT_VERDICT_WARN) {
+		if (r->verdict == HOLT_VERDICT_BLOCK) {
 			report->blocked_count++;
 		}
 
@@ -1484,16 +1484,6 @@ static uint32_t discord_embed_color(enum holt_filter_class c) {
 	}
 }
 
-static const char *discord_status_label(enum holt_filter_class c) {
-	switch (c) {
-	case HOLT_FCLASS_GREEN:        return "\xF0\x9F\x9F\xA2 Clean";   // U+1F7E2 green circle
-	case HOLT_FCLASS_YELLOW:
-	case HOLT_FCLASS_AVOID_NEWREG: return "\xF0\x9F\x9F\xA1 Caution"; // U+1F7E1 yellow circle
-	case HOLT_FCLASS_BLOCKED:
-	default:                       return "\xF0\x9F\x94\xB4 Blocked"; // U+1F534 red circle
-	}
-}
-
 static const char *unconfigured_reason_for_slug(const char *slug) {
 	if (!slug || !*slug) return "No public API";
 	if (strcmp(slug, "iboss") == 0) return "Needs org key";
@@ -1564,24 +1554,11 @@ static int append_discord_description(const holt_filter_report *r, char *out, si
 		return 0;
 	}
 
-	size_t live_count = 0;
+	size_t emitted = 0;
 	for (size_t i = 0; i < r->result_count; i++) {
-		if (!result_is_unconfigured(&r->results[i])) live_count++;
-	}
-
-	if (json_append(out, cap, pos,
-	                "> **Status:** %s \xC2\xB7 **%zu/%zu blocked**",
-	                discord_status_label(r->classification),
-	                r->blocked_count, live_count) != 0) {
-		return -1;
-	}
-
-	if (live_count > 0) {
-		if (json_append(out, cap, pos, "\\n\\n**Filters**") != 0) return -1;
-		for (size_t i = 0; i < r->result_count; i++) {
-			if (result_is_unconfigured(&r->results[i])) continue;
-			if (append_discord_row(r, &r->results[i], 1, out, cap, pos) != 0) return -1;
-		}
+		if (result_is_unconfigured(&r->results[i])) continue;
+		if (append_discord_row(r, &r->results[i], emitted > 0, out, cap, pos) != 0) return -1;
+		emitted++;
 	}
 	return 0;
 }

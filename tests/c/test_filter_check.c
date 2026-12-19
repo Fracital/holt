@@ -352,9 +352,8 @@ static void test_check_cache_ext_and_bulk(void) {
 	CHECK(strstr(embed, "\"author\":{\"name\":\"Holt Filter Check\"}") != NULL, "missing author");
 	CHECK(strstr(embed, "\"title\":\"example.org\"") != NULL, "bad embed title");
 	CHECK(strstr(embed, "\"url\":\"https://example.org/\"") != NULL, "missing embed url");
-	CHECK(strstr(embed, "> **Status:** \xF0\x9F\x9F\xA2 Clean \xC2\xB7 **1/22 blocked**") != NULL,
-	      "missing summary header");
-	CHECK(strstr(embed, "**Filters**") != NULL, "missing Filters section");
+	CHECK(strstr(embed, "> **Status:**") == NULL, "must not include status blockquote blip");
+	CHECK(strstr(embed, "**Filters**") == NULL, "must not include redundant Filters header");
 	CHECK(strstr(embed, "\xE2\x9D\x8C `GoGuardian        ` Uncategorized") != NULL, "missing aligned block row");
 	CHECK(strstr(embed, "\xE2\x9C\x85 `Lightspeed        ` Education") != NULL, "missing aligned allow row");
 	CHECK(strstr(embed, "Cached \xC2\xB7 Filters use default settings \xC2\xB7 1/22 blocked") != NULL,

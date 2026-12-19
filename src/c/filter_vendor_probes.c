@@ -874,6 +874,23 @@ static void format_linewize_cat(const char *raw, char *out, size_t out_cap) {
 	}
 	const char *dot = strrchr(raw, '.');
 	const char *src = (dot && dot[1]) ? dot + 1 : raw;
+
+	static const struct { const char *slug; const char *label; } k_linewize_pretty[] = {
+		{ "softwareandtech",  "Software & Tech" },
+		{ "searchengines",    "Search Engines" },
+		{ "socialnetworking", "Social Networking" },
+		{ "onlinegames",      "Online Games" },
+		{ "streamingmedia",   "Streaming Media" },
+		{ "webhosting",       "Web Hosting" },
+		{ "newsandmedia",     "News & Media" },
+		{ "adultcontent",     "Adult Content" },
+	};
+	for (size_t i = 0; i < sizeof(k_linewize_pretty) / sizeof(k_linewize_pretty[0]); i++) {
+		if (strcasecmp(src, k_linewize_pretty[i].slug) == 0) {
+			snprintf(out, out_cap, "%s", k_linewize_pretty[i].label);
+			return;
+		}
+	}
 	size_t n = 0;
 	int cap_next = 1;
 	for (; *src && n + 1u < out_cap; src++) {
