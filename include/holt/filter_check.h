@@ -1,7 +1,7 @@
 /*
- * holt/filter_check.h - Solar-aligned 22-vendor web filter checking framework in pure C11.
+ * holt/filter_check.h - Solar-aligned 39-vendor web filter checking framework in pure C11.
  *
- * Mirrors Solar's live /check (all + 22 vendor subcommands) and /bulkcheck contract, plus
+ * Mirrors Solar's live /check (all + vendor subcommands) and /bulkcheck contract, plus
  * cloaks-fracital's strict count, role-weighted score, and classifyCheck() rubric.
  *
  * Keeps zero hard link dependency on libholywisp-server: holyWisp's C11 Chrome extension runtime
@@ -21,7 +21,7 @@
 extern "C" {
 #endif
 
-#define HOLT_FILTER_VENDOR_COUNT   28
+#define HOLT_FILTER_VENDOR_COUNT   39
 #define HOLT_FILTER_MAX_BULK_URLS  32
 #define HOLT_FILTER_CACHE_TTL_MS   (300u * 1000u)
 #define HOLT_FILTER_L1_CAP         4096u
@@ -56,14 +56,26 @@ enum holt_filter_vendor {
 	HOLT_FV_ADGUARD,
 	HOLT_FV_QUAD9,
 	HOLT_FV_CONTROLD,
-	HOLT_FV_ULTRADNS
+	HOLT_FV_ULTRADNS,
+	HOLT_FV_HAPARA,
+	HOLT_FV_PRISMA,
+	HOLT_FV_DYKNOW,
+	HOLT_FV_CLASSLINK,
+	HOLT_FV_GOPHERBUDDY,
+	HOLT_FV_IMPERO,
+	HOLT_FV_IMTLAZARUS,
+	HOLT_FV_INTERCLASS,
+	HOLT_FV_LOILO,
+	HOLT_FV_MOBILEGUARDIAN,
+	HOLT_FV_NETSUPPORT
 };
 
 enum holt_filter_verdict {
 	HOLT_VERDICT_ALLOW = 0,
 	HOLT_VERDICT_BLOCK = 1,
 	HOLT_VERDICT_WARN = 2,
-	HOLT_VERDICT_UNKNOWN = 3
+	HOLT_VERDICT_UNKNOWN = 3,
+	HOLT_VERDICT_ERROR = 4
 };
 
 enum holt_filter_class {
@@ -96,7 +108,7 @@ typedef struct holt_filter_result {
 // Mirrors Solar's /check options: url, vendor ("all" or slug), nocache, showms, expanded, hidden.
 typedef struct holt_filter_req {
 	const char *url;
-	const char *vendor_slug; // NULL or "all" checks all 22 vendors
+	const char *vendor_slug; // NULL or "all" checks all configured vendors
 	int nocache;
 	int showms;
 	int expanded;
@@ -170,6 +182,8 @@ typedef struct holt_ext_bridge_ops {
 
 typedef struct holt_filter_provider_ops {
 	const char *name;
+	// Auth kind reported in /vendors ("none" when NULL, or "env").
+	const char *auth;
 	// Probe vendor for canonical_url / host. Returns 0 on success (out populated), -1 on error.
 	int (*check)(void *ud, const holt_filter_vendor_info *info,
 	             const char *canonical_url, const char *host,
@@ -262,6 +276,10 @@ void holt_filter_classify_report(holt_filter_report *report);
 
 const char *holt_filter_verdict_name(enum holt_filter_verdict v);
 const char *holt_filter_class_name(enum holt_filter_class c);
+
+// Map a raw vendor category string (or comma-separated list) into Civil's normalized vocabulary.
+// Writes up to min(cap, 3) unique static category names into out[] and returns the count written.
+size_t holt_filter_normalize_category(const char *raw, const char *out[], size_t cap);
 
 // JSON serializers (return 0 on success, -1 on truncation/error).
 int holt_filter_vendors_to_json(char *out, size_t cap);

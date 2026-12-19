@@ -417,3 +417,25 @@ CREATE TABLE IF NOT EXISTS partner_avatar_source (
     error TEXT,
     checked TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+
+-- migration: 005_holt_guard_checks
+-- Persistent client guard check records for profile/device correlation and source analytics.
+CREATE TABLE IF NOT EXISTS holt_guard_checks (
+    id BIGSERIAL PRIMARY KEY,
+    user_id TEXT NOT NULL DEFAULT '',
+    ip_net TEXT NOT NULL DEFAULT '',
+    ua_fam TEXT NOT NULL DEFAULT '',
+    purpose TEXT NOT NULL DEFAULT 'gate',
+    status TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT '',
+    profile_key TEXT NOT NULL DEFAULT '',
+    device_key TEXT NOT NULL DEFAULT '',
+    bot_flags BIGINT NOT NULL DEFAULT 0,
+    checked_at BIGINT NOT NULL DEFAULT 0,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS holt_guard_checks_profile_idx ON holt_guard_checks (profile_key, checked_at DESC) WHERE profile_key <> '';
+CREATE INDEX IF NOT EXISTS holt_guard_checks_device_idx ON holt_guard_checks (device_key, checked_at DESC) WHERE device_key <> '';
+CREATE INDEX IF NOT EXISTS holt_guard_checks_user_idx ON holt_guard_checks (user_id, checked_at DESC) WHERE user_id <> '';
+CREATE INDEX IF NOT EXISTS holt_guard_checks_source_idx ON holt_guard_checks (source, checked_at DESC);

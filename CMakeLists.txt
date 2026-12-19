@@ -77,6 +77,9 @@ set(HOLT_CORE_SOURCES
   src/c/filter_check.c
   src/c/filter_probes.c
   src/c/filter_vendor_probes.c
+  src/c/filter_block_detect.c
+  src/c/filter_settle.c
+  src/c/guard_ip_allow.c
   src/c/guard_routes.c
   src/c/holt.c
   src/c/identity_token.c
@@ -130,6 +133,7 @@ if(HOLT_BUILD_TESTS)
     test_bridge_db
     test_embed_policy
     test_filter_check
+    test_filter_settle
     test_chat_service
     test_client_guard
     test_lab_service

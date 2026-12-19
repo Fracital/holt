@@ -1,9 +1,9 @@
 /*
- * src/c/filter_check.c - Solar-aligned 22-vendor web filter checking engine in pure C11.
+ * src/c/filter_check.c - Solar-aligned 39-vendor web filter checking engine in pure C11.
  *
  * Layers a thread-safe 4096-entry in-process L1 cache (pthread_rwlock_t, 60s TTL, 4-way
  * set-associative) in front of the shared L2 Redis cache (holt:fcheck:v1:<slug>:<host>, 300s TTL).
- * Both caches are bypassed when nocache=1, and transient HOLT_VERDICT_WARN errors are never cached.
+ * Both caches are bypassed when nocache=1, and HOLT_VERDICT_WARN and HOLT_VERDICT_ERROR are never cached.
  *
  * Optional bounded pthread fan-out evaluates uncached external vendor probes concurrently while
  * keeping zero thread-spawn overhead on L1/L2 hits and local-only extension runtime checks.
@@ -85,7 +85,18 @@ static const holt_filter_vendor_info g_vendors[HOLT_FILTER_VENDOR_COUNT] = {
 	{ HOLT_FV_ADGUARD,            "adguard",            "AdGuard Family",     "Check against AdGuard Family",      25, 1 },
 	{ HOLT_FV_QUAD9,              "quad9",              "Quad9 Security",     "Check against Quad9 Security",      20, 1 },
 	{ HOLT_FV_CONTROLD,           "controld",           "Control D Family",   "Check against Control D Family",    20, 1 },
-	{ HOLT_FV_ULTRADNS,           "ultradns",           "UltraDNS Family",    "Check against UltraDNS Family",     20, 1 }
+	{ HOLT_FV_ULTRADNS,           "ultradns",           "UltraDNS Family",    "Check against UltraDNS Family",     20, 1 },
+	{ HOLT_FV_HAPARA,             "hapara",             "Hapara",             "Check against Hapara",               0, 1 },
+	{ HOLT_FV_PRISMA,             "prisma",             "Prisma Browser",     "Check against Prisma Browser",       0, 1 },
+	{ HOLT_FV_DYKNOW,             "dyknow",             "Dyknow Cloud",       "Check against Dyknow Cloud",         0, 1 },
+	{ HOLT_FV_CLASSLINK,          "classlink",          "ClassLink",          "Check against ClassLink",            0, 1 },
+	{ HOLT_FV_GOPHERBUDDY,        "gopherbuddy",        "Gopher Buddy",       "Check against Gopher Buddy",         0, 1 },
+	{ HOLT_FV_IMPERO,             "impero",             "Impero",             "Check against Impero",               0, 1 },
+	{ HOLT_FV_IMTLAZARUS,         "imtlazarus",         "IMTLazarus",         "Check against IMTLazarus",           0, 1 },
+	{ HOLT_FV_INTERCLASS,         "interclass",         "InterCLASS",         "Check against InterCLASS",           0, 1 },
+	{ HOLT_FV_LOILO,              "loilo",              "LoiLo",              "Check against LoiLo",                0, 1 },
+	{ HOLT_FV_MOBILEGUARDIAN,     "mobileguardian",     "Mobile Guardian",    "Check against Mobile Guardian",      0, 1 },
+	{ HOLT_FV_NETSUPPORT,         "netsupport",         "NetSupport",         "Check against NetSupport",           0, 1 }
 };
 
 typedef struct vendor_meta {
@@ -121,7 +132,18 @@ static const vendor_meta g_vendor_meta[HOLT_FILTER_VENDOR_COUNT] = {
 	{  7, 14 }, // adguard / AdGuard Family
 	{  5, 14 }, // quad9 / Quad9 Security
 	{  8, 16 }, // controld / Control D Family
-	{  8, 15 }  // ultradns / UltraDNS Family
+	{  8, 15 }, // ultradns / UltraDNS Family
+	{  6,  6 }, // hapara / Hapara
+	{  6, 14 }, // prisma / Prisma Browser
+	{  6, 12 }, // dyknow / Dyknow Cloud
+	{  9,  9 }, // classlink / ClassLink
+	{ 11, 12 }, // gopherbuddy / Gopher Buddy
+	{  6,  6 }, // impero / Impero
+	{ 10, 10 }, // imtlazarus / IMTLazarus
+	{ 10, 10 }, // interclass / InterCLASS
+	{  5,  5 }, // loilo / LoiLo
+	{ 14, 15 }, // mobileguardian / Mobile Guardian
+	{ 10, 10 }  // netsupport / NetSupport
 };
 
 typedef struct provider_slot {
@@ -255,6 +277,7 @@ const char *holt_filter_verdict_name(enum holt_filter_verdict v) {
 	case HOLT_VERDICT_ALLOW:   return "allow";
 	case HOLT_VERDICT_BLOCK:   return "block";
 	case HOLT_VERDICT_WARN:    return "warn";
+	case HOLT_VERDICT_ERROR:   return "error";
 	case HOLT_VERDICT_UNKNOWN:
 	default:                   return "unknown";
 	}
@@ -268,6 +291,218 @@ const char *holt_filter_class_name(enum holt_filter_class c) {
 	case HOLT_FCLASS_BLOCKED:
 	default:                       return "blocked";
 	}
+}
+
+/* ---- Normalized category taxonomy (ported from Civil/misc/filters/categories.ts) ------------- */
+
+static int cat_is_word(unsigned char c) {
+	return isalnum(c);
+}
+
+static int cat_has_sub(const char *s, size_t len, const char *sub) {
+	size_t slen = strlen(sub);
+	if (slen == 0 || slen > len) return 0;
+	for (size_t i = 0; i + slen <= len; i++) {
+		if (memcmp(s + i, sub, slen) == 0) return 1;
+	}
+	return 0;
+}
+
+static int cat_has_word(const char *s, size_t len, const char *word) {
+	size_t wlen = strlen(word);
+	if (wlen == 0 || wlen > len) return 0;
+	for (size_t i = 0; i + wlen <= len; i++) {
+		if (memcmp(s + i, word, wlen) != 0) continue;
+		int left_ok = (i == 0) || !cat_is_word((unsigned char)s[i - 1u]);
+		int right_ok = (i + wlen == len) || !cat_is_word((unsigned char)s[i + wlen]);
+		if (left_ok && right_ok) return 1;
+	}
+	return 0;
+}
+
+static int cat_has_word_prefix(const char *s, size_t len, const char *prefix) {
+	size_t plen = strlen(prefix);
+	if (plen == 0 || plen > len) return 0;
+	for (size_t i = 0; i + plen <= len; i++) {
+		if (memcmp(s + i, prefix, plen) != 0) continue;
+		if (i == 0 || !cat_is_word((unsigned char)s[i - 1u])) return 1;
+	}
+	return 0;
+}
+
+static const char *normalize_single_category(const char *raw, size_t raw_len) {
+	char w[256];
+	size_t n = 0;
+	int prev_space = 1;
+	for (size_t i = 0; i < raw_len && n + 1u < sizeof(w); i++) {
+		unsigned char c = (unsigned char)raw[i];
+		if (c == '.' || c == '_' || c == '/' || c == '-' || isspace(c)) {
+			if (!prev_space) {
+				w[n++] = ' ';
+				prev_space = 1;
+			}
+		} else {
+			w[n++] = (char)g_lower[c];
+			prev_space = 0;
+		}
+	}
+	while (n > 0 && w[n - 1u] == ' ') n--;
+	w[n] = '\0';
+	if (n == 0) return NULL;
+
+	/* First match wins; rules sit above broader rules that also match their names. */
+	if (cat_has_sub(w, n, "sex educ") || cat_has_sub(w, n, "sexeduc") ||
+	    cat_has_sub(w, n, "education sex")) return "Sex Education";
+	if (cat_has_sub(w, n, "child abuse") || cat_has_sub(w, n, "child safety") ||
+	    cat_has_word(w, n, "iwf")) return "Child Abuse";
+	if (cat_has_sub(w, n, "porn")) return "Pornography";
+	if (cat_has_sub(w, n, "nudit") || cat_has_sub(w, n, "lingerie") ||
+	    cat_has_sub(w, n, "swimsuit") || cat_has_sub(w, n, "risque")) return "Nudity";
+	if (cat_has_sub(w, n, "self harm") || cat_has_sub(w, n, "selfharm") ||
+	    cat_has_sub(w, n, "suicide") || cat_has_sub(w, n, "crisis")) return "Self-Harm";
+	if (cat_has_sub(w, n, "bully")) return "Bullying";
+	if (cat_has_sub(w, n, "profan") || cat_has_sub(w, n, "vulgar") ||
+	    cat_has_sub(w, n, "mature language") || cat_has_sub(w, n, "offensive")) return "Profanity";
+	if (cat_has_sub(w, n, "adult") || cat_has_sub(w, n, "mature")) return "Mature";
+	if (cat_has_sub(w, n, "dating") || cat_has_sub(w, n, "personals")) return "Dating";
+	if (cat_has_sub(w, n, "marijuana") || cat_has_sub(w, n, "cannabis") ||
+	    cat_has_sub(w, n, "drug")) return "Drugs";
+	if (cat_has_sub(w, n, "alcohol") || cat_has_sub(w, n, "tobacco") ||
+	    cat_has_sub(w, n, "vape") || cat_has_sub(w, n, "vaping")) return "Alcohol & Tobacco";
+	if (cat_has_sub(w, n, "gambl") || cat_has_sub(w, n, "casino") ||
+	    cat_has_sub(w, n, "betting") || cat_has_sub(w, n, "lotter")) return "Gambling";
+	if (cat_has_sub(w, n, "terror") || cat_has_sub(w, n, "extremi")) return "Extremism";
+	if (cat_has_sub(w, n, "violen") || cat_has_sub(w, n, "gore")) return "Violence";
+	if (cat_has_sub(w, n, "weapon") || cat_has_sub(w, n, "firearm") ||
+	    cat_has_sub(w, n, "hunting")) return "Weapons";
+	if (cat_has_sub(w, n, "hate") || cat_has_sub(w, n, "discriminat")) return "Hate Speech";
+	if (cat_has_sub(w, n, "hack") || cat_has_sub(w, n, "nettools")) return "Hacking";
+	if (cat_has_sub(w, n, "malware") || cat_has_sub(w, n, "malicious") ||
+	    cat_has_sub(w, n, "phish") || cat_has_sub(w, n, "spyware") ||
+	    cat_has_sub(w, n, "botnet") || cat_has_sub(w, n, "spam") ||
+	    cat_has_sub(w, n, "crypto mining") || cat_has_sub(w, n, "cryptomining") ||
+	    cat_has_sub(w, n, "unwanted program") || cat_has_sub(w, n, "suspicious")) {
+		return "Malware & Phishing";
+	}
+	if (cat_has_sub(w, n, "newly") || cat_has_sub(w, n, "dynamic dns") ||
+	    cat_has_sub(w, n, "parked") || cat_has_sub(w, n, "parking") ||
+	    cat_has_sub(w, n, "expired") || cat_has_sub(w, n, "meaningless")) {
+		return "New & Parked Domains";
+	}
+	if (cat_has_sub(w, n, "prox") || cat_has_sub(w, n, "anonymi") ||
+	    cat_has_sub(w, n, "vpn") || cat_has_sub(w, n, "translat") ||
+	    cat_has_sub(w, n, "avoidance")) return "Proxy & VPN";
+	if (cat_has_sub(w, n, "peer to peer") || cat_has_sub(w, n, "peertopeer") ||
+	    cat_has_word(w, n, "p2p") || cat_has_sub(w, n, "file sharing") ||
+	    cat_has_sub(w, n, "filesharing") || cat_has_sub(w, n, "file transfer") ||
+	    cat_has_sub(w, n, "filehosting") || cat_has_sub(w, n, "warez") ||
+	    cat_has_sub(w, n, "torrent") || cat_has_sub(w, n, "pirac") ||
+	    cat_has_sub(w, n, "illegal download") || cat_has_sub(w, n, "storage")) {
+		return "File Sharing";
+	}
+	if (cat_has_sub(w, n, "illegal") || cat_has_sub(w, n, "unethical") ||
+	    cat_has_sub(w, n, "crime") || cat_has_sub(w, n, "criminal")) return "Illegal Activity";
+	if (cat_has_sub(w, n, "social network") || cat_has_sub(w, n, "socialnetwork") ||
+	    cat_has_sub(w, n, "facebook") || cat_has_sub(w, n, "twitter") ||
+	    cat_has_sub(w, n, "instagram") || cat_has_sub(w, n, "pinterest") ||
+	    cat_has_sub(w, n, "tiktok") || cat_has_sub(w, n, "snapchat")) return "Social Media";
+	if (cat_has_sub(w, n, "chat") || cat_has_sub(w, n, "instant messag") ||
+	    cat_has_sub(w, n, "messaging") || cat_has_word(w, n, "im") ||
+	    cat_has_sub(w, n, "telephony") || cat_has_sub(w, n, "meeting")) return "Chat & Messaging";
+	if (cat_has_sub(w, n, "mail")) return "Email";
+	if (cat_has_sub(w, n, "forum") || cat_has_sub(w, n, "newsgroup") ||
+	    cat_has_sub(w, n, "message board") || cat_has_sub(w, n, "blog") ||
+	    cat_has_sub(w, n, "communit")) return "Forums & Blogs";
+	if (cat_has_sub(w, n, "plagiar")) return "Plagiarism";
+	if (cat_has_sub(w, n, "educat") || cat_has_sub(w, n, "reference") ||
+	    cat_has_sub(w, n, "school") || cat_has_sub(w, n, "kids") ||
+	    cat_has_sub(w, n, "literature") || cat_has_sub(w, n, "science") ||
+	    cat_has_sub(w, n, "history")) return "Education";
+	if (cat_has_sub(w, n, "stream") || cat_has_sub(w, n, "radio") ||
+	    cat_has_sub(w, n, "video") || cat_has_sub(w, n, "youtube") ||
+	    cat_has_sub(w, n, "music") || cat_has_sub(w, n, "audio")) return "Streaming Media";
+	if (cat_has_word(w, n, "game") || cat_has_word(w, n, "games") ||
+	    cat_has_word(w, n, "gaming") || cat_has_sub(w, n, "esports")) return "Games";
+	if (cat_has_word(w, n, "sport") || cat_has_word(w, n, "sports")) return "Sports";
+	if (cat_has_sub(w, n, "news")) return "News";
+	if (cat_has_sub(w, n, "shop") || cat_has_sub(w, n, "auction") ||
+	    cat_has_sub(w, n, "commerce") || cat_has_sub(w, n, "retail")) return "Shopping";
+	if (cat_has_sub(w, n, "financ") || cat_has_sub(w, n, "bank") ||
+	    cat_has_sub(w, n, "brokerage") || cat_has_sub(w, n, "trading") ||
+	    cat_has_sub(w, n, "crypto currenc") || cat_has_sub(w, n, "cryptocurrenc") ||
+	    cat_has_sub(w, n, "real estate") || cat_has_sub(w, n, "insurance")) return "Finance";
+	if (cat_has_word(w, n, "ai") || cat_has_sub(w, n, "artificial intelligence")) {
+		return "Artificial Intelligence";
+	}
+	if (cat_has_sub(w, n, "health") || cat_has_sub(w, n, "medic") ||
+	    cat_has_sub(w, n, "wellness") || cat_has_sub(w, n, "fitness")) return "Health";
+	if (cat_has_sub(w, n, "religio") || cat_has_sub(w, n, "belief") ||
+	    cat_has_sub(w, n, "folklore")) return "Religion";
+	if (cat_has_sub(w, n, "govern") || cat_has_sub(w, n, "politic") ||
+	    cat_has_sub(w, n, "legal") || cat_has_word(w, n, "law") ||
+	    cat_has_sub(w, n, "military") || cat_has_sub(w, n, "armed forces") ||
+	    cat_has_sub(w, n, "advocacy") || cat_has_sub(w, n, "abortion")) {
+		return "Government & Politics";
+	}
+	if (cat_has_sub(w, n, "business") || cat_has_sub(w, n, "job") ||
+	    cat_has_sub(w, n, "employment") || cat_has_sub(w, n, "organiz") ||
+	    cat_has_sub(w, n, "organis") || cat_has_sub(w, n, "construction") ||
+	    cat_has_sub(w, n, "manufactur")) return "Business";
+	if (cat_has_sub(w, n, "search") || cat_has_sub(w, n, "portal") ||
+	    cat_has_sub(w, n, "director")) return "Search Engines";
+	if (cat_has_sub(w, n, "travel") || cat_has_sub(w, n, "hotel") ||
+	    cat_has_sub(w, n, "airline")) return "Travel";
+	if (cat_has_sub(w, n, "advert") || cat_has_word(w, n, "ads") ||
+	    cat_has_sub(w, n, "analytics") || cat_has_sub(w, n, "marketing")) return "Advertising";
+	if (cat_has_sub(w, n, "entertain") || cat_has_word(w, n, "arts") ||
+	    cat_has_word_prefix(w, n, "culture") || cat_has_sub(w, n, "humor") ||
+	    cat_has_sub(w, n, "celebrit") || cat_has_sub(w, n, "movie")) return "Entertainment";
+	if (cat_has_sub(w, n, "tech") || cat_has_sub(w, n, "computer") ||
+	    cat_has_sub(w, n, "software") || cat_has_sub(w, n, "freeware") ||
+	    cat_has_sub(w, n, "shareware") || cat_has_sub(w, n, "hosting") ||
+	    cat_has_sub(w, n, "internet") || cat_has_sub(w, n, "web based") ||
+	    cat_has_sub(w, n, "webbased") || cat_has_sub(w, n, "content server") ||
+	    cat_has_sub(w, n, "content delivery") || cat_has_word(w, n, "cdn") ||
+	    cat_has_sub(w, n, "secure website") || cat_has_sub(w, n, "remote access") ||
+	    cat_has_sub(w, n, "shorten") || cat_has_sub(w, n, "dynamic content") ||
+	    cat_has_sub(w, n, "electronic") || cat_has_sub(w, n, "information") ||
+	    cat_has_sub(w, n, "security") || cat_has_sub(w, n, "privacy") ||
+	    cat_has_sub(w, n, "microsoft")) return "Technology";
+	if (cat_has_sub(w, n, "lifestyle") || cat_has_sub(w, n, "society") ||
+	    cat_has_sub(w, n, "hobby") || cat_has_sub(w, n, "photograph") ||
+	    cat_has_sub(w, n, "food") || cat_has_sub(w, n, "restaurant") ||
+	    cat_has_sub(w, n, "dining") || cat_has_sub(w, n, "vehicle") ||
+	    cat_has_sub(w, n, "automobile") || cat_has_sub(w, n, "family") ||
+	    cat_has_sub(w, n, "fashion")) return "Lifestyle";
+	if (cat_has_sub(w, n, "not rated") || cat_has_sub(w, n, "unrated") ||
+	    cat_has_sub(w, n, "uncategori") || cat_has_sub(w, n, "unknown") ||
+	    cat_has_sub(w, n, "under review")) return "Uncategorized";
+	return "Other";
+}
+
+size_t holt_filter_normalize_category(const char *raw, const char *out[], size_t cap) {
+	if (!raw || !out || cap == 0) return 0;
+	size_t max_out = cap < 3u ? cap : 3u;
+	size_t count = 0;
+	const char *p = raw;
+	while (*p && count < max_out) {
+		const char *comma = strchr(p, ',');
+		size_t seg_len = comma ? (size_t)(comma - p) : strlen(p);
+		const char *cat = normalize_single_category(p, seg_len);
+		if (cat) {
+			int dup = 0;
+			for (size_t i = 0; i < count; i++) {
+				if (strcmp(out[i], cat) == 0) {
+					dup = 1;
+					break;
+				}
+			}
+			if (!dup) out[count++] = cat;
+		}
+		if (!comma) break;
+		p = comma + 1;
+	}
+	return count;
 }
 
 // ---- In-process L1 cache (4096 entries, 4-way set-associative, 60s TTL) -----------------------
@@ -307,7 +542,7 @@ static int l1_read_locked(const holt_filter_engine *eng, enum holt_filter_vendor
 static void l1_write_locked(holt_filter_engine *eng, enum holt_filter_vendor vendor,
                             const char *host, size_t host_len, uint64_t hash, uint64_t now_ms,
                             const holt_filter_result *res) {
-	if (!eng->l1 || res->verdict == HOLT_VERDICT_WARN) return;
+	if (!eng->l1 || res->verdict == HOLT_VERDICT_WARN || res->verdict == HOLT_VERDICT_ERROR) return;
 	size_t base = (size_t)(hash & (HOLT_FILTER_L1_SETS - 1u)) * HOLT_FILTER_L1_WAYS;
 	size_t victim = base;
 	uint64_t oldest_seq = UINT64_MAX;
@@ -587,6 +822,7 @@ static enum holt_filter_verdict parse_verdict_name(const char *vname) {
 	if (strcmp(vname, "allow") == 0) return HOLT_VERDICT_ALLOW;
 	if (strcmp(vname, "block") == 0) return HOLT_VERDICT_BLOCK;
 	if (strcmp(vname, "warn") == 0) return HOLT_VERDICT_WARN;
+	if (strcmp(vname, "error") == 0) return HOLT_VERDICT_ERROR;
 	return HOLT_VERDICT_UNKNOWN;
 }
 
@@ -618,7 +854,7 @@ static int cache_read(holt_ctx *h, const char *slug, const char *host, holt_filt
 static void cache_write(holt_ctx *h, const char *slug, const char *host,
                         const holt_filter_result *res) {
 	if (!h || !h->app || !h->app->redis || !h->app->redis->ops || !h->app->redis->ops->set) return;
-	if (res->verdict == HOLT_VERDICT_WARN) return; // Do not cache transient vendor errors
+	if (res->verdict == HOLT_VERDICT_WARN || res->verdict == HOLT_VERDICT_ERROR) return; // Do not cache transient vendor errors
 	char key[384];
 	snprintf(key, sizeof(key), "holt:fcheck:v1:%s:%s", slug, host);
 	char cat_esc[260];
@@ -676,9 +912,9 @@ static size_t cache_read_all_bundle(holt_ctx *h, const char *host,
 					slug_buf[slen] = '\0';
 					const holt_filter_vendor_info *info = holt_filter_find_vendor(slug_buf);
 					if (info && info->id < HOLT_FILTER_VENDOR_COUNT &&
-					    t2 == t1 + 2 && t1[1] >= '0' && t1[1] <= '3') {
+					    t2 == t1 + 2 && t1[1] >= '0' && t1[1] <= '4') {
 						enum holt_filter_verdict v = (enum holt_filter_verdict)(t1[1] - '0');
-						if (v != HOLT_VERDICT_WARN) {
+						if (v != HOLT_VERDICT_WARN && v != HOLT_VERDICT_ERROR) {
 							size_t clen = (size_t)(lend - (t2 + 1));
 							for (size_t k = 0; k < nl1_miss; k++) {
 								size_t pos = l1_miss[k];
@@ -719,7 +955,7 @@ static void cache_write_all_bundle(holt_ctx *h, const char *host,
 	for (size_t i = 0; i < ntarget; i++) {
 		if (!should_cache[i]) continue;
 		const holt_filter_result *r = &results[i];
-		if (r->verdict == HOLT_VERDICT_WARN) continue;
+		if (r->verdict == HOLT_VERDICT_WARN || r->verdict == HOLT_VERDICT_ERROR) continue;
 		size_t slen = strlen(r->slug);
 		size_t clen = strnlen(r->category, sizeof(r->category) - 1u);
 		if (off + slen + 4u + clen > sizeof(buf)) break;
@@ -779,6 +1015,7 @@ void holt_filter_classify_report(holt_filter_report *report) {
 	for (size_t i = 0; i < report->result_count; i++) {
 		const holt_filter_result *r = &report->results[i];
 		if ((unsigned)r->vendor >= HOLT_FILTER_VENDOR_COUNT) continue;
+		if (r->verdict == HOLT_VERDICT_ERROR) continue;
 		const holt_filter_vendor_info *info = &g_vendors[r->vendor];
 		int is_unconfigured = (r->verdict == HOLT_VERDICT_UNKNOWN &&
 		                       strcmp(r->category, "Unconfigured") == 0);
@@ -826,7 +1063,10 @@ void holt_filter_classify_report(holt_filter_report *report) {
 	if (report->result_count > 1) {
 		report->total_count = evaluated_count;
 	} else {
-		report->total_count = report->result_count;
+		report->total_count = (report->result_count == 1 &&
+		                       report->results[0].verdict == HOLT_VERDICT_ERROR)
+		                          ? 0
+		                          : report->result_count;
 	}
 
 	if (hard_hit || block_hits >= 2) report->classification = HOLT_FCLASS_BLOCKED;
@@ -864,13 +1104,33 @@ static int eval_one_vendor(const engine_snapshot *snap, const holt_filter_vendor
 			}
 			resolved = 1;
 		} else {
-			out->verdict = HOLT_VERDICT_WARN;
-			snprintf(out->category, sizeof(out->category), "Probe error");
+			out->verdict = HOLT_VERDICT_ERROR;
+			if (strncmp(out->category, "Probe error:", 12) != 0) {
+				snprintf(out->category, sizeof(out->category), "Probe error: upstream failure");
+			}
 			snprintf(out->source, sizeof(out->source), "%s",
 			         slot->ops.name ? slot->ops.name : "provider");
 			resolved = 1;
 		}
 	}
+
+	/* An installed extension is the vendor's own rule set, so it knows the tenant policy a
+	 * generic probe cannot see. A probe that answers ALLOW must not short-circuit it, or a
+	 * vendor whose probe is weaker than its bundle reports every host as clean. A probe that
+	 * answers BLOCK still wins, because that is direct evidence. */
+	if (resolved && out->verdict == HOLT_VERDICT_ALLOW &&
+	    snap->has_ext && snap->ext_ops.match_vendor) {
+		holt_ext_verdict ev;
+		memset(&ev, 0, sizeof(ev));
+		int mrc = snap->ext_ops.match_vendor(snap->ext_ud, info->slug, canonical_url, &ev);
+		if (mrc == 1 && ev.blocked) {
+			out->verdict = HOLT_VERDICT_BLOCK;
+			snprintf(out->category, sizeof(out->category), "%s",
+			         ev.detail[0] ? ev.detail : "Blocked by extension rule");
+			snprintf(out->source, sizeof(out->source), "ext-runtime");
+		}
+	}
+
 	if (!resolved && snap->has_ext && snap->ext_ops.match_vendor) {
 		holt_ext_verdict ev;
 		memset(&ev, 0, sizeof(ev));
@@ -894,8 +1154,10 @@ static int eval_one_vendor(const engine_snapshot *snap, const holt_filter_vendor
 			}
 			resolved = 1;
 		} else {
-			out->verdict = HOLT_VERDICT_WARN;
-			snprintf(out->category, sizeof(out->category), "Probe error");
+			out->verdict = HOLT_VERDICT_ERROR;
+			if (strncmp(out->category, "Probe error:", 12) != 0) {
+				snprintf(out->category, sizeof(out->category), "Probe error: upstream failure");
+			}
 			snprintf(out->source, sizeof(out->source), "%s",
 			         fb->ops.name ? fb->ops.name : "provider");
 			resolved = 1;
@@ -1365,19 +1627,37 @@ static int json_append(char *out, size_t cap, size_t *pos, const char *fmt, ...)
 	return 0;
 }
 
+static const char *unconfigured_reason_for_slug(const char *slug);
+
 int holt_filter_vendors_to_json_for_engine(const holt_filter_engine *eng, char *out, size_t cap) {
 	if (!out || cap == 0) return -1;
 	int configured[HOLT_FILTER_VENDOR_COUNT];
+	char probes[HOLT_FILTER_VENDOR_COUNT][48];
+	const char *auths[HOLT_FILTER_VENDOR_COUNT];
 	memset(configured, 0, sizeof(configured));
+	memset(probes, 0, sizeof(probes));
+	for (size_t i = 0; i < HOLT_FILTER_VENDOR_COUNT; i++) {
+		auths[i] = "none";
+	}
 	size_t configured_count = 0;
 
 	if (eng) {
 		pthread_mutex_lock(&((holt_filter_engine *)eng)->mu);
 		int has_fb = (eng->fallback.active && eng->fallback.ops.check != NULL);
 		for (size_t i = 0; i < HOLT_FILTER_VENDOR_COUNT; i++) {
-			if ((eng->per_vendor[i].active && eng->per_vendor[i].ops.check != NULL) || has_fb) {
+			const provider_slot *slot = NULL;
+			if (eng->per_vendor[i].active && eng->per_vendor[i].ops.check != NULL) {
+				slot = &eng->per_vendor[i];
+			} else if (has_fb) {
+				slot = &eng->fallback;
+			}
+			if (slot) {
 				configured[i] = 1;
 				configured_count++;
+				if (slot->ops.name && slot->ops.name[0]) {
+					snprintf(probes[i], sizeof(probes[i]), "%s", slot->ops.name);
+				}
+				auths[i] = (slot->ops.auth && slot->ops.auth[0]) ? slot->ops.auth : "none";
 			}
 		}
 		pthread_mutex_unlock(&((holt_filter_engine *)eng)->mu);
@@ -1390,12 +1670,19 @@ int holt_filter_vendors_to_json_for_engine(const holt_filter_engine *eng, char *
 	}
 	for (size_t i = 0; i < HOLT_FILTER_VENDOR_COUNT; i++) {
 		const holt_filter_vendor_info *v = &g_vendors[i];
+		const char *reason = configured[i] ? "" : unconfigured_reason_for_slug(v->slug);
+		char reason_esc[256];
+		char probe_esc[96];
+		holt_json_escape(reason, reason_esc, sizeof(reason_esc));
+		holt_json_escape(probes[i], probe_esc, sizeof(probe_esc));
 		if (json_append(out, cap, &pos,
 		                "%s{\"slug\":\"%s\",\"displayName\":\"%s\",\"description\":\"%s\","
-		                "\"roleWeight\":%d,\"defaultEnabled\":%s,\"configured\":%s}",
+		                "\"roleWeight\":%d,\"defaultEnabled\":%s,\"configured\":%s,"
+		                "\"reason\":\"%s\",\"probe\":\"%s\",\"auth\":\"%s\"}",
 		                i ? "," : "", v->slug, v->display_name, v->description,
 		                v->role_weight, v->default_enabled ? "true" : "false",
-		                configured[i] ? "true" : "false") != 0) {
+		                configured[i] ? "true" : "false",
+		                reason_esc, probe_esc, auths[i]) != 0) {
 			return -1;
 		}
 	}
@@ -1434,9 +1721,21 @@ static int report_to_json_at(const holt_filter_report *r, char *out, size_t cap,
 		holt_json_escape(it->category, cat_esc, sizeof(cat_esc));
 		if (json_append(out, cap, pos,
 		                "%s{\"vendor\":\"%s\",\"displayName\":\"%s\",\"verdict\":\"%s\","
-		                "\"category\":\"%s\",\"cached\":%s",
+		                "\"category\":\"%s\",\"categories\":[",
 		                emitted ? "," : "", it->slug, it->display_name,
-		                holt_filter_verdict_name(it->verdict), cat_esc,
+		                holt_filter_verdict_name(it->verdict), cat_esc) != 0) {
+			return -1;
+		}
+		const char *norm_cats[3];
+		size_t ncat = holt_filter_normalize_category(it->category, norm_cats, 3u);
+		for (size_t c = 0; c < ncat; c++) {
+			char nesc[64];
+			holt_json_escape(norm_cats[c], nesc, sizeof(nesc));
+			if (json_append(out, cap, pos, "%s\"%s\"", c ? "," : "", nesc) != 0) {
+				return -1;
+			}
+		}
+		if (json_append(out, cap, pos, "],\"cached\":%s",
 		                it->from_cache ? "true" : "false") != 0) {
 			return -1;
 		}
@@ -1481,6 +1780,7 @@ static const char *discord_verdict_emoji(enum holt_filter_verdict v) {
 	switch (v) {
 	case HOLT_VERDICT_ALLOW:   return "\xE2\x9C\x85";         // U+2705 white heavy check mark
 	case HOLT_VERDICT_WARN:    return "\xE2\x9A\xA0\xEF\xB8\x8F"; // U+26A0 U+FE0F warning sign
+	case HOLT_VERDICT_ERROR:   return "\xF0\x9F\x9F\xA0";     // U+1F7E0 large orange circle
 	case HOLT_VERDICT_UNKNOWN: return "\xE2\x9A\xAA";         // U+26AA white circle (unconfigured)
 	case HOLT_VERDICT_BLOCK:
 	default:                   return "\xE2\x9D\x8C";         // U+274C cross mark
@@ -1499,10 +1799,60 @@ static uint32_t discord_embed_color(enum holt_filter_class c) {
 
 static const char *unconfigured_reason_for_slug(const char *slug) {
 	if (!slug || !*slug) return "No public API";
-	if (strcmp(slug, "iboss") == 0) return "Needs org key";
-	if (strcmp(slug, "lanschool") == 0) return "Needs host";
-	if (strcmp(slug, "smoothwall") == 0) return "Tenant policy";
-	if (strcmp(slug, "palo") == 0 || strcmp(slug, "zscaler") == 0) return "Portal gated";
+	if (strcmp(slug, "palo") == 0) {
+		return "Needs HOLT_PALO_API_URL and HOLT_PALO_API_KEY (NGFW or Panorama XML API)";
+	}
+	if (strcmp(slug, "zscaler") == 0) {
+		return "Needs HOLT_ZSCALER_TENANT, HOLT_ZSCALER_CLIENT_ID, HOLT_ZSCALER_CLIENT_SECRET (ZIA API)";
+	}
+	if (strcmp(slug, "dnsfilter") == 0) {
+		return "Needs HOLT_WEBSHRINKER_KEY and HOLT_WEBSHRINKER_SECRET (Webshrinker v3)";
+	}
+	if (strcmp(slug, "contentkeeper") == 0) {
+		return "Needs an Impero tenant and API key; no public categorization endpoint is documented";
+	}
+	if (strcmp(slug, "smoothwall") == 0) {
+		return "Needs a managed tenant TenantId and UNCL serial";
+	}
+	if (strcmp(slug, "gaggle") == 0) {
+		return "No public URL API; Workspace or M365 district integration only";
+	}
+	if (strcmp(slug, "drewcotech-horizon") == 0) {
+		return "No public API or extension";
+	}
+	if (strcmp(slug, "hapara") == 0) {
+		return "Needs HOLT_HAPARA_EMAIL (a school student address)";
+	}
+	if (strcmp(slug, "prisma") == 0) {
+		return "Needs a Prisma Access Browser tenant and extension policy; no public categorization API";
+	}
+	if (strcmp(slug, "dyknow") == 0) {
+		return "Needs a Dyknow Cloud district tenant; classroom monitoring extension with no public URL API";
+	}
+	if (strcmp(slug, "classlink") == 0) {
+		return "Needs a ClassLink district SSO tenant; roster/analytics platform with no public URL API";
+	}
+	if (strcmp(slug, "gopherbuddy") == 0) {
+		return "Needs a managed Gopher Buddy / GoGuardian Admin tenant; no public categorization API";
+	}
+	if (strcmp(slug, "impero") == 0) {
+		return "Needs an Impero tenant and API key; no public categorization endpoint is documented";
+	}
+	if (strcmp(slug, "imtlazarus") == 0) {
+		return "Needs an IMTLazarus managed district tenant; no public URL categorization API";
+	}
+	if (strcmp(slug, "interclass") == 0) {
+		return "Needs an InterCLASS Filtering Service tenant; no public URL categorization API";
+	}
+	if (strcmp(slug, "loilo") == 0) {
+		return "Needs a LoiLo Web Filters school tenant; no public URL categorization API";
+	}
+	if (strcmp(slug, "mobileguardian") == 0) {
+		return "Needs a Mobile Guardian managed school tenant; no public URL categorization API";
+	}
+	if (strcmp(slug, "netsupport") == 0) {
+		return "Needs a NetSupport / classroom.cloud school tenant; classroom monitoring with no public URL API";
+	}
 	return "No public API";
 }
 
@@ -1695,12 +2045,17 @@ static int is_rl_exempt_ip(const char *ip) {
 
 static void emit_ratelimit_headers(holt_http_resp *resp, int limit, int remaining, int reset_s) {
 	char buf[32];
+	int rem = remaining < 0 ? 0 : remaining;
+	int rst = reset_s < 0 ? 0 : reset_s;
 	snprintf(buf, sizeof(buf), "%d", limit);
 	(void)holt_http_resp_set_header(resp, "X-RateLimit-Limit", buf);
-	snprintf(buf, sizeof(buf), "%d", remaining < 0 ? 0 : remaining);
+	(void)holt_http_resp_set_header(resp, "RateLimit-Limit", buf);
+	snprintf(buf, sizeof(buf), "%d", rem);
 	(void)holt_http_resp_set_header(resp, "X-RateLimit-Remaining", buf);
-	snprintf(buf, sizeof(buf), "%d", reset_s < 0 ? 0 : reset_s);
+	(void)holt_http_resp_set_header(resp, "RateLimit-Remaining", buf);
+	snprintf(buf, sizeof(buf), "%d", rst);
 	(void)holt_http_resp_set_header(resp, "X-RateLimit-Reset", buf);
+	(void)holt_http_resp_set_header(resp, "RateLimit-Reset", buf);
 }
 
 // Per-IP token-bucket check. Returns 1 if allowed, 0 if rate-limited (429 already written).
@@ -1775,8 +2130,10 @@ static int filter_ratelimit_check(holt_filter_engine *eng, const char *client_ip
 	char retry_buf[32];
 	snprintf(retry_buf, sizeof(retry_buf), "%d", retry_s);
 	(void)holt_http_resp_set_header(resp, "Retry-After", retry_buf);
-	char json[96];
-	snprintf(json, sizeof(json), "{\"error\":\"rate limit exceeded\",\"retryAfter\":%d}", retry_s);
+	char json[128];
+	snprintf(json, sizeof(json),
+	         "{\"error\":\"rate limit exceeded\",\"retryAfter\":%d,\"retryAfterSeconds\":%d}",
+	         retry_s, retry_s);
 	holt_http_resp_set_json(resp, 429, json);
 	return 0;
 }
@@ -1847,12 +2204,12 @@ int holt_parse_bool_str(const char *s, int *out) {
 static const char *const g_filter_openapi_parts[] = {
 	"{\"openapi\":\"3.1.0\","
 	"\"info\":{\"title\":\"Holt Filter Check API\",\"version\":\"1.0.0\","
-	"\"description\":\"Public REST API for checking URLs against 22 web filter vendors with L1+Redis caching and optional extension runtime evaluation. Read/check routes are public with CORS *; extension mutations require X-BYOD-Token and X-Holt-License.\"},"
+	"\"description\":\"Public REST API for checking URLs against 29 web filter vendors with L1+Redis caching and optional extension runtime evaluation. Read/check routes are public with CORS *; extension mutations require X-BYOD-Token and X-Holt-License.\"},"
 	"\"servers\":[{\"url\":\"https://fracit.al\"}],"
 	"\"paths\":{"
 	"\"/_holt/health\":{\"get\":{\"summary\":\"Health check\",\"responses\":{\"200\":{\"description\":\"OK\"}}}},"
 	"\"/_holt/api/filter/openapi.json\":{\"get\":{\"summary\":\"OpenAPI 3.1 spec\",\"responses\":{\"200\":{\"description\":\"OpenAPI JSON\"}}}},"
-	"\"/_holt/api/filter/vendors\":{\"get\":{\"summary\":\"List 28 filter vendors\",\"responses\":{\"200\":{\"description\":\"Vendor list\"}}}},"
+	"\"/_holt/api/filter/vendors\":{\"get\":{\"summary\":\"List 29 filter vendors\",\"responses\":{\"200\":{\"description\":\"Vendor list\"}}}},"
 	"\"/_holt/api/filter/extensions\":{\"get\":{\"summary\":\"List loaded extensions\",\"responses\":{\"200\":{\"description\":\"Extension list\"}}}},"
 	"\"/_holt/api/filter/check\":{"
 	"\"get\":{\"summary\":\"Check URL (query)\","
@@ -2180,7 +2537,7 @@ static int filter_handle_http_inner(holt_ctx *h, const holt_http_req *req, holt_
 			holt_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}");
 			return 1;
 		}
-		char json[8192];
+		char json[16384];
 		if (holt_filter_vendors_to_json_for_engine(h->filters, json, sizeof(json)) != 0) {
 			holt_http_resp_set_json(resp, 500, "{\"error\":\"serialize failed\"}");
 			return 1;

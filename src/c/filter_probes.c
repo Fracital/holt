@@ -8,7 +8,7 @@
  *
  * Deliberately avoids blocking getaddrinfo() and never caches transient network errors:
  * transport/parse failures and non-block DNS error rcodes return -1 so filter_check.c emits
- * HOLT_VERDICT_WARN without populating L1/L2 caches.
+ * HOLT_VERDICT_ERROR without populating L1/L2 caches.
  */
 #include "holt/filter_check.h"
 #include "internal.h"
@@ -302,9 +302,12 @@ static int dns_probe_check(void *ud, const holt_filter_vendor_info *info,
 	uint16_t txid = (uint16_t)((seq ^ (uint32_t)ts.tv_nsec ^ ((uint32_t)ts.tv_nsec >> 16)) & 0xFFFFu);
 	if (txid == 0) txid = 1u;
 
+	snprintf(out->source, sizeof(out->source), "%s", st->label);
+
 	uint8_t query[DNS_MAX_PACKET];
 	size_t qlen = 0;
 	if (holt_dns_build_a_query(host, txid, query, sizeof(query), &qlen) != 0) {
+		snprintf(out->category, sizeof(out->category), "Probe error: invalid host");
 		return -1;
 	}
 
@@ -313,6 +316,7 @@ static int dns_probe_check(void *ud, const holt_filter_vendor_info *info,
 	holt_dns_transport_fn tx = st->transport ? st->transport : udp_dns_transport;
 	if (tx(st->transport_ud, st->resolver_ip, st->resolver_port,
 	       query, qlen, resp, sizeof(resp), &rlen, st->timeout_ms) != 0) {
+		snprintf(out->category, sizeof(out->category), "Probe error: DNS timeout");
 		return -1;
 	}
 
@@ -320,10 +324,9 @@ static int dns_probe_check(void *ud, const holt_filter_vendor_info *info,
 	uint32_t ips[16];
 	size_t nip = 0;
 	if (holt_dns_parse_a_response(resp, rlen, txid, &rcode, ips, 16, &nip) != 0) {
+		snprintf(out->category, sizeof(out->category), "Probe error: DNS parse failure");
 		return -1;
 	}
-
-	snprintf(out->source, sizeof(out->source), "%s", st->label);
 
 	if (rcode == 3u) { // NXDOMAIN
 		if (st->block_on_nxdomain) {
@@ -341,7 +344,8 @@ static int dns_probe_check(void *ud, const holt_filter_vendor_info *info,
 		return 0;
 	}
 	if (rcode != 0u) {
-		return -1; // Transient SERVFAIL/FORMERR -> caller marks WARN and skips cache
+		snprintf(out->category, sizeof(out->category), "Probe error: DNS rcode %u", (unsigned)rcode);
+		return -1; // Transient SERVFAIL/FORMERR -> caller marks ERROR and skips cache
 	}
 
 	int is_localhost = (strcmp(host, "localhost") == 0);

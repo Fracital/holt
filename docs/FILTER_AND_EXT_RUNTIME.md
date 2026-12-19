@@ -103,6 +103,19 @@ Loadavg: `22.09 26.75 22.19`.
   - `GET https://k.eli.gift/_kewl/health`: `200 OK` (`"v8Attached":true,"v8Ticks":10,"lobbyBootstrapped":true`, 84 ms).
   - `hw_libs_health`: `13` libraries checked, `0` unhealthy.
 
+## Page-settling CDP probe behavior
+
+When `HOLT_CDP_URL` is configured, `chrome_cdp_probe_check()` in `src/c/filter_vendor_probes.c` drives a real Chromium tab over CDP. After `Page.loadEventFired` or `Page.frameStoppedLoading`, it calls `holt_settle_page()` (`include/holt/filter_settle.h`) before reading the DOM:
+
+- A filter extension injects its own UI and runs its checks before displaying the final block or allow page, so reading immediately on load can see an intermediate screen. The probe waits until the rendered HTML stays unchanged for `quiet_ms` (default `400` ms) within `budget_ms` (default `6000` ms).
+- If the page shows an interstitial continuation control (such as "Continue" or "Proceed to site"), the planner activates it up to `max_actions` times (default `1`; `0` disables). It refuses to activate controls when a CAPTCHA or human-verification marker is present on the page.
+- A page that does not settle within the budget (`HOLT_SETTLE_UNSETTLED`) produces `verdict: "error"` with `category: "Probe error: page did not settle"`, never `allow`.
+- Once settled (`HOLT_SETTLE_LOADED` or `HOLT_SETTLE_PROGRESSED`), `holt_block_detect_inspect()` checks the vendor slug, settled URL, and settled HTML:
+  - A block produces `verdict: "block"`, and the per-vendor block detector's label wins as `category`.
+  - A challenge page produces `verdict: "warn"` with the detector's label, never `allow` and never `block`.
+  - Otherwise, the probe produces `verdict: "allow"` with `category: "Allowed (Chrome CDP)"`.
+- Both `warn` and `error` verdicts are excluded from L1 and L2 caches so unsettled or challenged pages are never cached as clean.
+
 ## Remaining integration work to answer live "is this domain blocked?"
 
 1. **Bind `hw_ext_registry` into `holt_filter_engine` inside `holyWisp` (`src/server/` + `hw_module.c`)**:

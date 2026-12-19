@@ -4,6 +4,8 @@
  * Solar Discord embed JSON formatters, extension bridge, admin routes, and bulkcheck pagination.
  */
 #include "holt/filter_check.h"
+#include "holt/filter_probe_parsers.h"
+#include "holt/filter_block_detect.h"
 #include "internal.h"
 #include "test.h"
 
@@ -186,12 +188,23 @@ static void test_vendors_and_canonicalize(void) {
 	size_t n = 0;
 	const holt_filter_vendor_info *vs = holt_filter_vendors(&n);
 	CHECK(vs != NULL, "vendors null");
-	CHECK_EQ(n, 28);
+	CHECK_EQ(n, 39);
 	CHECK(holt_filter_find_vendor("blocksi") != NULL, "blocksi missing");
 	CHECK(holt_filter_find_vendor("aristotlek12") != NULL, "aristotlek12 missing");
 	CHECK(holt_filter_find_vendor("drewcotech-horizon") != NULL, "drewcotech-horizon missing");
 	CHECK(holt_filter_find_vendor("zscaler") != NULL, "zscaler missing");
 	CHECK(holt_filter_find_vendor("symantec") != NULL, "symantec missing");
+	CHECK(holt_filter_find_vendor("hapara") != NULL, "hapara missing");
+	CHECK(holt_filter_find_vendor("prisma") != NULL, "prisma missing");
+	CHECK(holt_filter_find_vendor("dyknow") != NULL, "dyknow missing");
+	CHECK(holt_filter_find_vendor("classlink") != NULL, "classlink missing");
+	CHECK(holt_filter_find_vendor("gopherbuddy") != NULL, "gopherbuddy missing");
+	CHECK(holt_filter_find_vendor("impero") != NULL, "impero missing");
+	CHECK(holt_filter_find_vendor("imtlazarus") != NULL, "imtlazarus missing");
+	CHECK(holt_filter_find_vendor("interclass") != NULL, "interclass missing");
+	CHECK(holt_filter_find_vendor("loilo") != NULL, "loilo missing");
+	CHECK(holt_filter_find_vendor("mobileguardian") != NULL, "mobileguardian missing");
+	CHECK(holt_filter_find_vendor("netsupport") != NULL, "netsupport missing");
 	CHECK(holt_filter_find_vendor("nonexistent") == NULL, "unexpected vendor");
 
 	char url[512], host[256];
@@ -260,29 +273,29 @@ static void test_check_cache_ext_and_bulk(void) {
 	holt_filter_req req = { .url = "example.org", .vendor_slug = "all", .nocache = 0, .showms = 1, .expanded = 1 };
 	holt_filter_report rep;
 	CHECK_EQ(holt_filter_check(eng, &req, &rep), 0);
-	CHECK_EQ(rep.total_count, 28);
+	CHECK_EQ(rep.total_count, 39);
 	CHECK_EQ(rep.blocked_count, 1);
 	CHECK_EQ(rep.cached, 0);
 	CHECK_EQ(rep.max_role_score, 189 + 159 + 97 + 70 + 26 + 18 + 30 + 40 + 25 + 20 + 20 + 20);
 	CHECK_EQ(rep.role_score, 159 + 97 + 70 + 26 + 18 + 30 + 40 + 25 + 20 + 20 + 20);
 	CHECK_EQ(rep.classification, HOLT_FCLASS_GREEN);
-	CHECK_EQ(atomic_load(&pst.calls), 28);
+	CHECK_EQ(atomic_load(&pst.calls), 39);
 	int gets_after_miss = fr.get_calls;
-	// Batched L2 Redis lookup collapses 22 GETs into 1 bundle GET (and 22 SETs into 1 bundle SET).
+	// Batched L2 Redis lookup collapses GETs into 1 bundle GET (and SETs into 1 bundle SET).
 	CHECK_EQ(gets_after_miss, 1);
 	CHECK_EQ(fr.set_calls, 1);
 
 	// 2. Second check hits L1 cache directly (zero probe calls AND zero Redis GETs)
 	CHECK_EQ(holt_filter_check(eng, &req, &rep), 0);
 	CHECK_EQ(rep.cached, 1);
-	CHECK_EQ(atomic_load(&pst.calls), 28);
+	CHECK_EQ(atomic_load(&pst.calls), 39);
 	CHECK_EQ(fr.get_calls, gets_after_miss);
 
 	// 3. Clearing L1 falls back to L2 Redis bundle (1 GET) and re-warms L1
 	holt_filter_l1_clear(eng);
 	CHECK_EQ(holt_filter_check(eng, &req, &rep), 0);
 	CHECK_EQ(rep.cached, 1);
-	CHECK_EQ(atomic_load(&pst.calls), 28);
+	CHECK_EQ(atomic_load(&pst.calls), 39);
 	CHECK_EQ(fr.get_calls, gets_after_miss + 1);
 	CHECK_EQ(holt_filter_check(eng, &req, &rep), 0);
 	CHECK_EQ(fr.get_calls, gets_after_miss + 1); // Back on L1
@@ -297,28 +310,31 @@ static void test_check_cache_ext_and_bulk(void) {
 	req.nocache = 1;
 	CHECK_EQ(holt_filter_check(eng, &req, &rep), 0);
 	CHECK_EQ(rep.cached, 0);
-	CHECK_EQ(atomic_load(&pst.calls), 56);
+	CHECK_EQ(atomic_load(&pst.calls), 78);
 
-	// 6. Parallel mode evaluates all 22 uncached vendors cleanly
+	// 6. Parallel mode evaluates all 39 uncached vendors cleanly
 	holt_filter_set_parallel(eng, 1);
 	pst.sleep_us = 1000;
 	holt_filter_req par_req = { .url = "parallel.test", .vendor_slug = "all", .nocache = 1 };
 	CHECK_EQ(holt_filter_check(eng, &par_req, &rep), 0);
-	CHECK_EQ(rep.total_count, 28);
+	CHECK_EQ(rep.total_count, 39);
 	CHECK_EQ(rep.blocked_count, 0);
-	CHECK_EQ(atomic_load(&pst.calls), 84);
+	CHECK_EQ(atomic_load(&pst.calls), 117);
 	pst.sleep_us = 0;
 	holt_filter_set_parallel(eng, 0);
 
-	// 7. WARN errors are never cached in L1 or L2
-	int sets_before_warn = fr.set_calls;
-	holt_filter_req warn_req = { .url = "warn.test", .vendor_slug = "smoothwall", .nocache = 0 };
-	CHECK_EQ(holt_filter_check(eng, &warn_req, &rep), 0);
-	CHECK_EQ(rep.results[0].verdict, HOLT_VERDICT_WARN);
-	CHECK_EQ(fr.set_calls, sets_before_warn);
-	CHECK_EQ(holt_filter_check(eng, &warn_req, &rep), 0);
+	// 7. Probe errors return HOLT_VERDICT_ERROR, are not counted in total_count, and are never cached.
+	int sets_before_err = fr.set_calls;
+	holt_filter_req err_req = { .url = "warn.test", .vendor_slug = "smoothwall", .nocache = 0 };
+	CHECK_EQ(holt_filter_check(eng, &err_req, &rep), 0);
+	CHECK_EQ(rep.results[0].verdict, HOLT_VERDICT_ERROR);
+	CHECK_EQ(rep.total_count, 0);
+	CHECK_EQ(rep.blocked_count, 0);
+	CHECK(strstr(rep.results[0].category, "Probe error:") != NULL, "missing Probe error prefix");
+	CHECK_EQ(fr.set_calls, sets_before_err);
+	CHECK_EQ(holt_filter_check(eng, &err_req, &rep), 0);
 	CHECK_EQ(rep.cached, 0);
-	CHECK_EQ(atomic_load(&pst.calls), 86);
+	CHECK_EQ(atomic_load(&pst.calls), 119);
 
 	// 8. Hard proxy block and new domain classifications
 	holt_filter_req bad_req = { .url = "bad.test", .vendor_slug = "all", .nocache = 1 };
@@ -356,13 +372,13 @@ static void test_check_cache_ext_and_bulk(void) {
 	CHECK(strstr(embed, "**Filters**") == NULL, "must not include redundant Filters header");
 	CHECK(strstr(embed, "\xE2\x9D\x8C `GoGuardian        ` Uncategorized") != NULL, "missing aligned block row");
 	CHECK(strstr(embed, "\xE2\x9C\x85 `Lightspeed        ` Education") != NULL, "missing aligned allow row");
-	CHECK(strstr(embed, "Cached \xC2\xB7 Filters use default settings \xC2\xB7 1/28 blocked") != NULL,
+	CHECK(strstr(embed, "Cached \xC2\xB7 Filters use default settings \xC2\xB7 1/39 blocked") != NULL,
 	      "missing cached footer");
 
 	CHECK_EQ(holt_filter_bulk_to_discord_embed_json(bulk, "987654321", embed, sizeof(embed)), 0);
 	CHECK(strstr(embed, "\"author\":{\"name\":\"Holt Bulk Check\"}") != NULL, "missing bulk author");
 	CHECK(strstr(embed, "\"title\":\"https://example.org/\"") != NULL, "bad bulk title");
-	CHECK(strstr(embed, "Cached \xC2\xB7 Filters use default settings \xC2\xB7 1/28 blocked \xC2\xB7 Page 1/2") != NULL,
+	CHECK(strstr(embed, "Cached \xC2\xB7 Filters use default settings \xC2\xB7 1/39 blocked \xC2\xB7 Page 1/2") != NULL,
 	      "missing bulk p1 footer");
 	CHECK(strstr(embed, "\"custom_id\":\"bp:987654321\"") != NULL, "missing bp button");
 	CHECK(strstr(embed, "\"custom_id\":\"bn:987654321\"") != NULL, "missing bn button");
@@ -372,7 +388,7 @@ static void test_check_cache_ext_and_bulk(void) {
 	CHECK_EQ(holt_filter_bulk_check(eng, "example.org,iana.org", 2, 1, 0, 0, 0, bulk), 0);
 	CHECK_STR(bulk->items[0].host, "iana.org");
 	CHECK_EQ(holt_filter_bulk_to_discord_embed_json(bulk, "987654321", embed, sizeof(embed)), 0);
-	CHECK(strstr(embed, "Filters use default settings \xC2\xB7 0/28 blocked \xC2\xB7 Page 2/2") != NULL,
+	CHECK(strstr(embed, "Filters use default settings \xC2\xB7 0/39 blocked \xC2\xB7 Page 2/2") != NULL,
 	      "missing bulk p2 footer");
 	CHECK(strstr(embed, "Cached \xC2\xB7") == NULL, "page 2 should not be cached");
 	CHECK(strstr(embed, "\"custom_id\":\"bn:987654321\",\"emoji\":{\"name\":\"\xE2\x9E\xA1\xEF\xB8\x8F\"},\"disabled\":true") != NULL,
@@ -415,8 +431,11 @@ static void test_check_cache_ext_and_bulk(void) {
 	CHECK_EQ(holt_on_http(h, &hreq, &hresp), 1);
 	CHECK_EQ(hresp.status, 200);
 	CHECK(strstr((const char *)hresp.body, "\"drewcotech-horizon\"") != NULL, "missing drewcotech-horizon");
-	CHECK(strstr((const char *)hresp.body, "\"configuredCount\":28") != NULL, "missing configuredCount");
+	CHECK(strstr((const char *)hresp.body, "\"configuredCount\":39") != NULL, "missing configuredCount");
 	CHECK(strstr((const char *)hresp.body, "\"configured\":true") != NULL, "missing configured field");
+	CHECK(strstr((const char *)hresp.body, "\"probe\":\"mock\"") != NULL, "missing probe field");
+	CHECK(strstr((const char *)hresp.body, "\"auth\":\"none\"") != NULL, "missing auth field");
+	CHECK(strstr((const char *)hresp.body, "\"reason\":\"\"") != NULL, "missing reason field");
 	saw_cors = 0;
 	for (size_t i = 0; i < hresp.extra_header_count; i++) {
 		if (strstr(hresp.extra_headers[i], "Access-Control-Allow-Origin: *") != NULL) {
@@ -465,6 +484,7 @@ static void test_check_cache_ext_and_bulk(void) {
 	CHECK_EQ(holt_on_http(h, &hreq, &hresp), 1);
 	CHECK_EQ(hresp.status, 200);
 	CHECK(strstr((const char *)hresp.body, "\"canonicalUrl\":\"https://example.org/\"") != NULL, "bad canonicalUrl");
+	CHECK(strstr((const char *)hresp.body, "\"categories\":[") != NULL, "missing categories array");
 	CHECK(strstr((const char *)hresp.body, "\"elapsedMs\":") != NULL, "missing elapsedMs");
 	holt_http_resp_free(&hresp);
 
@@ -474,7 +494,7 @@ static void test_check_cache_ext_and_bulk(void) {
 	holt_http_resp_init(&hresp);
 	CHECK_EQ(holt_on_http(h, &hreq, &hresp), 1);
 	CHECK_EQ(hresp.status, 200);
-	CHECK(strstr((const char *)hresp.body, "\xE2\x9A\xA0\xEF\xB8\x8F `Smoothwall        `") != NULL, "missing aligned warn row");
+	CHECK(strstr((const char *)hresp.body, "\xF0\x9F\x9F\xA0 `Smoothwall        `") != NULL, "missing aligned error row");
 	holt_http_resp_free(&hresp);
 
 	const char *bad_bbody = "{\"urls\":\"not..valid,.alsobad\",\"page\":1,\"pageSize\":2}";
@@ -689,11 +709,11 @@ static void test_dns_wire_and_probes(void) {
 
 	dctx.mode = "servfail";
 	CHECK_EQ(holt_filter_check(eng, &req, &rep), 0);
-	CHECK_EQ(rep.results[0].verdict, HOLT_VERDICT_WARN);
+	CHECK_EQ(rep.results[0].verdict, HOLT_VERDICT_ERROR);
 
 	dctx.mode = "timeout";
 	CHECK_EQ(holt_filter_check(eng, &req, &rep), 0);
-	CHECK_EQ(rep.results[0].verdict, HOLT_VERDICT_WARN);
+	CHECK_EQ(rep.results[0].verdict, HOLT_VERDICT_ERROR);
 
 	holt_free(h);
 }
@@ -733,10 +753,10 @@ static void test_singleflight_coalescing(void) {
 	for (int i = 0; i < 6; i++) {
 		pthread_join(tids[i], NULL);
 		CHECK_EQ(args[i].rc, 0);
-		CHECK_EQ(args[i].rep.total_count, 28);
+		CHECK_EQ(args[i].rep.total_count, 39);
 	}
-	// All 6 concurrent threads must coalesce into a single 22-vendor probe round (not 132).
-	CHECK_EQ(atomic_load(&pst.calls), 28);
+	// All 6 concurrent threads must coalesce into a single 39-vendor probe round.
+	CHECK_EQ(atomic_load(&pst.calls), 39);
 
 	holt_free(h);
 }
@@ -778,6 +798,9 @@ static void test_ratelimit(void) {
 			CHECK(resp_has_header(&hresp, "X-RateLimit-Limit: 120"), "missing limit hdr");
 			CHECK(resp_has_header(&hresp, "X-RateLimit-Remaining: 120"), "missing rem hdr");
 			CHECK(resp_has_header(&hresp, "X-RateLimit-Reset: 0"), "missing reset hdr");
+			CHECK(resp_has_header(&hresp, "RateLimit-Limit: 120"), "missing IETF limit hdr");
+			CHECK(resp_has_header(&hresp, "RateLimit-Remaining: 120"), "missing IETF rem hdr");
+			CHECK(resp_has_header(&hresp, "RateLimit-Reset: 0"), "missing IETF reset hdr");
 		}
 		holt_http_resp_free(&hresp);
 	}
@@ -799,8 +822,10 @@ static void test_ratelimit(void) {
 	CHECK_EQ(hresp.status, 429);
 	CHECK(resp_has_header(&hresp, "Retry-After: "), "missing Retry-After");
 	CHECK(resp_has_header(&hresp, "X-RateLimit-Remaining: 0"), "bad 429 rem");
+	CHECK(resp_has_header(&hresp, "RateLimit-Remaining: 0"), "bad IETF 429 rem");
 	CHECK(resp_has_header(&hresp, "Access-Control-Allow-Origin: *"), "missing CORS on 429");
 	CHECK(strstr((const char *)hresp.body, "rate limit exceeded") != NULL, "bad 429 body");
+	CHECK(strstr((const char *)hresp.body, "\"retryAfterSeconds\":") != NULL, "missing retryAfterSeconds");
 	holt_http_resp_free(&hresp);
 
 	// 3. nocache=true uses its own separate bucket (burst 40) even while std bucket is exhausted.
@@ -880,7 +905,7 @@ static void test_discord_truncation_and_reasons(void) {
 	single.expanded = 1;
 	single.results[0] = rep.results[1];
 	CHECK_EQ(holt_filter_report_to_discord_embed_json(&single, buf, sizeof(buf)), 0);
-	CHECK(strstr(buf, "Unconfigured (Needs org key)") != NULL, "missing iboss reason on single vendor check");
+	CHECK(strstr(buf, "Unconfigured (No public API)") != NULL, "missing iboss reason on single vendor check");
 
 	// Live probe returning UNKNOWN + non-"Unconfigured" category stays visible under Filters with heavy minus.
 	rep.results[1].verdict = HOLT_VERDICT_UNKNOWN;
@@ -894,6 +919,482 @@ static void test_discord_truncation_and_reasons(void) {
 	CHECK(strstr(buf, "Palo Alto") == NULL, "unconfigured palo row must stay hidden");
 }
 
+static void test_vendor_unconfigured_reasons(void) {
+	char json[16384];
+	CHECK_EQ(holt_filter_vendors_to_json(json, sizeof(json)), 0);
+	CHECK(strstr(json, "\"count\":39") != NULL, "vendors count must be 39");
+	CHECK(strstr(json, "\"configuredCount\":0") != NULL, "configuredCount must be 0");
+	CHECK(strstr(json, "Needs HOLT_PALO_API_URL and HOLT_PALO_API_KEY (NGFW or Panorama XML API)") != NULL, "palo reason");
+	CHECK(strstr(json, "Needs HOLT_ZSCALER_TENANT, HOLT_ZSCALER_CLIENT_ID, HOLT_ZSCALER_CLIENT_SECRET (ZIA API)") != NULL, "zscaler reason");
+	CHECK(strstr(json, "Needs HOLT_WEBSHRINKER_KEY and HOLT_WEBSHRINKER_SECRET (Webshrinker v3)") != NULL, "dnsfilter reason");
+	CHECK(strstr(json, "Needs an Impero tenant and API key; no public categorization endpoint is documented") != NULL, "contentkeeper reason");
+	CHECK(strstr(json, "Needs a managed tenant TenantId and UNCL serial") != NULL, "smoothwall reason");
+	CHECK(strstr(json, "No public URL API; Workspace or M365 district integration only") != NULL, "gaggle reason");
+	CHECK(strstr(json, "No public API or extension") != NULL, "drewcotech reason");
+	CHECK(strstr(json, "Needs HOLT_HAPARA_EMAIL (a school student address)") != NULL, "hapara reason");
+	CHECK(strstr(json, "Needs a Prisma Access Browser tenant and extension policy; no public categorization API") != NULL, "prisma reason");
+	CHECK(strstr(json, "Needs a Dyknow Cloud district tenant; classroom monitoring extension with no public URL API") != NULL, "dyknow reason");
+	CHECK(strstr(json, "Needs a ClassLink district SSO tenant; roster/analytics platform with no public URL API") != NULL, "classlink reason");
+	CHECK(strstr(json, "Needs a managed Gopher Buddy / GoGuardian Admin tenant; no public categorization API") != NULL, "gopherbuddy reason");
+	CHECK(strstr(json, "Needs an Impero tenant and API key; no public categorization endpoint is documented") != NULL, "impero reason");
+	CHECK(strstr(json, "Needs an IMTLazarus managed district tenant; no public URL categorization API") != NULL, "imtlazarus reason");
+	CHECK(strstr(json, "Needs an InterCLASS Filtering Service tenant; no public URL categorization API") != NULL, "interclass reason");
+	CHECK(strstr(json, "Needs a LoiLo Web Filters school tenant; no public URL categorization API") != NULL, "loilo reason");
+	CHECK(strstr(json, "Needs a Mobile Guardian managed school tenant; no public URL categorization API") != NULL, "mobileguardian reason");
+	CHECK(strstr(json, "Needs a NetSupport / classroom.cloud school tenant; classroom monitoring with no public URL API") != NULL, "netsupport reason");
+}
+
+static void test_category_normalization(void) {
+	static const struct { const char *raw; const char *want; } cases[] = {
+		{ "Sex Education", "Sex Education" },
+		{ "Pornography", "Pornography" },
+		{ "Other Adult Materials", "Mature" },
+		{ "Nudity and Risque", "Nudity" },
+		{ "Lingerie and Swimsuit", "Nudity" },
+		{ "Proxy Avoidance", "Proxy & VPN" },
+		{ "Peer-to-peer File Sharing", "File Sharing" },
+		{ "Freeware and Software Downloads", "Technology" },
+		{ "Web-based Email", "Email" },
+		{ "Newsgroups and Message Boards", "Forums & Blogs" },
+		{ "News and Media", "News" },
+		{ "Sports Hunting and War Games", "Weapons" },
+		{ "Explicit Violence", "Violence" },
+		{ "Extremist Groups", "Extremism" },
+		{ "Illegal or Unethical", "Illegal Activity" },
+		{ "Crypto Mining", "Malware & Phishing" },
+		{ "Cryptocurrency", "Finance" },
+		{ "Job Search", "Business" },
+		{ "Search Engines and Portals", "Search Engines" },
+		{ "Child Education", "Education" },
+		{ "Child Abuse", "Child Abuse" },
+		{ "Artificial Intelligence Technology", "Artificial Intelligence" },
+		{ "Internet Radio and TV", "Streaming Media" },
+		{ "Internet Telephony", "Chat & Messaging" },
+		{ "Dynamic DNS", "New & Parked Domains" },
+		{ "Dynamic Content", "Technology" },
+		{ "Web Analytics", "Advertising" },
+		{ "Advocacy Organizations", "Government & Politics" },
+		{ "General Organizations", "Business" },
+		{ "Not Rated", "Uncategorized" },
+		{ "Anonymizers / Proxy / VPN", "Proxy & VPN" },
+		{ "Peer-to-peer / Illegal downloads", "File Sharing" },
+		{ "Gaming / Entertainment", "Games" },
+		{ "Violence / Weapons", "Violence" },
+		{ "Health / drugs classifier group", "Drugs" },
+		{ "Self-harm / Crisis content", "Self-Harm" },
+		{ "Child Safety / IWF content", "Child Abuse" },
+		{ "Safe-for-work Adult", "Mature" },
+		{ "security.proxy", "Proxy & VPN" },
+		{ "security.translators", "Proxy & VPN" },
+		{ "security.shorteners", "Technology" },
+		{ "education.sex", "Sex Education" },
+		{ "education.music", "Education" },
+		{ "education.games", "Education" },
+		{ "mature.language", "Profanity" },
+		{ "forums.personals", "Dating" },
+		{ "forums.im", "Chat & Messaging" },
+		{ "forums.email", "Email" },
+		{ "forums.p2p", "File Sharing" },
+		{ "forums.social_networking", "Social Media" },
+		{ "kids_and_teens.chat", "Chat & Messaging" },
+		{ "sports.esports", "Games" },
+		{ "sports.martial_arts", "Sports" },
+		{ "society.politics", "Government & Politics" },
+		{ "society.crime", "Illegal Activity" },
+		{ "business.real_estate", "Finance" },
+		{ "computers.analytics", "Advertising" },
+		{ "violence.extremism", "Extremism" },
+		{ "porn.illicit", "Pornography" },
+		{ "ai.generative", "Artificial Intelligence" },
+		{ "Web Page Translation", "Proxy & VPN" },
+		{ "Transportation", "Other" },
+		{ "Agriculture", "Other" }
+	};
+	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		const char *out[3] = {0};
+		size_t n = holt_filter_normalize_category(cases[i].raw, out, 3);
+		CHECK_EQ(n, 1);
+		CHECK_STR(out[0], cases[i].want);
+	}
+	const char *multi[3] = {0};
+	size_t mn = holt_filter_normalize_category("porn, , Pornography, games, news", multi, 3);
+	CHECK_EQ(mn, 3);
+	CHECK_STR(multi[0], "Pornography");
+	CHECK_STR(multi[1], "Games");
+	CHECK_STR(multi[2], "News");
+}
+
+static void test_probe_parsers(void) {
+	holt_filter_result r;
+
+	// Blocksi
+	memset(&r, 0, sizeof(r));
+	const char *bs_blk = "{\"Category\":206}";
+	CHECK_EQ(holt_fp_blocksi_parse_rating(bs_blk, strlen(bs_blk), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK);
+	CHECK_STR(r.category, "Proxy Avoidance");
+	const char *bs_unr = "{\"Category\":700}";
+	CHECK_EQ(holt_fp_blocksi_parse_rating(bs_unr, strlen(bs_unr), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_UNKNOWN);
+
+	// FortiGuard
+	const char *fg_ok = "{\"status\":0,\"data\":[59]}";
+	CHECK_EQ(holt_fp_fortiguard_parse_response(fg_ok, strlen(fg_ok), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK);
+	CHECK_STR(r.category, "Proxy Avoidance");
+	const char *fg_bad = "{\"status\":2,\"data\":[]}";
+	CHECK_EQ(holt_fp_fortiguard_parse_response(fg_bad, strlen(fg_bad), &r), -1);
+
+	// Linewize
+	const char *lw_ok = "{\"verdict\":0,\"subCategory\":\"security.proxy\"}";
+	CHECK_EQ(holt_fp_linewize_parse_verdict(lw_ok, strlen(lw_ok), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK);
+
+	// Lightspeed (multiple cats[])
+	const char *ls_ok = "{\"action\":\"host_lookup\",\"cats\":[9,13]}";
+	CHECK_EQ(holt_fp_lightspeed_parse_reply(ls_ok, strlen(ls_ok), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_ALLOW);
+	CHECK(strstr(r.category, "Education") != NULL && strstr(r.category, "Games") != NULL, "ls multi-cat");
+	const char *ls_blk = "{\"action\":\"host_lookup\",\"cats\":[9,28]}";
+	CHECK_EQ(holt_fp_lightspeed_parse_reply(ls_blk, strlen(ls_blk), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK);
+
+	// Securly broker + keyword + manifest version
+	const char *sc_kw = "DENY:12:256:badterm";
+	CHECK_EQ(holt_fp_securly_parse_broker(sc_kw, strlen(sc_kw), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK);
+	CHECK(strstr(r.category, "badterm") != NULL, "securly keyword missing");
+	const char *sc_nokw = "ALLOW:1:2:-1";
+	CHECK_EQ(holt_fp_securly_parse_broker(sc_nokw, strlen(sc_nokw), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_ALLOW);
+	CHECK(strstr(r.category, "-1") == NULL, "securly -1 leaked");
+	char ver[32];
+	const char *xml = "<u version=\"2.98.60\"/><u version=\"2.99.10\"/><u version=\"2.98.99\"/>";
+	CHECK_EQ(holt_fp_securly_parse_manifest_version(xml, strlen(xml), ver, sizeof(ver)), 0);
+	CHECK_STR(ver, "2.99.10");
+
+	// Aristotle
+	const char *ar_ok = "{\"block\":true,\"category\":\"Proxy\"}";
+	CHECK_EQ(holt_fp_aristotle_parse_reply(ar_ok, strlen(ar_ok), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK);
+
+	// Deledao
+	const char *dl_ok = "{\"Cats\":[51]}";
+	CHECK_EQ(holt_fp_deledao_parse_category(dl_ok, strlen(dl_ok), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK);
+
+	// Senso
+	const char *sn_ok = "[10085]";
+	CHECK_EQ(holt_fp_senso_parse_response(sn_ok, strlen(sn_ok), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK);
+
+	// Sophos SXL4 minimal protobuf: lookup(3) -> url_results(2) -> category(2) -> prod_cat(5)=3 (Proxy)
+	const uint8_t pb_sophos[] = { 0x1A, 0x06, 0x12, 0x04, 0x12, 0x02, 0x28, 0x03 };
+	CHECK_EQ(holt_fp_sophos_parse_lookup((const char *)pb_sophos, sizeof(pb_sophos), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK);
+
+	// Symantec
+	const char *sy_ok = "{\"rating\":\"g\",\"categories\":[27]}";
+	CHECK_EQ(holt_fp_symantec_parse_response(sy_ok, strlen(sy_ok), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_ALLOW);
+	CHECK_STR(r.category, "Education");
+
+	// iBoss intrinsic allow + filtering parser
+	CHECK_EQ(holt_fp_iboss_is_intrinsic_allow("gstatic.com"), 1);
+	CHECK_EQ(holt_fp_iboss_is_intrinsic_allow("sub.googleapis.com"), 1);
+	CHECK_EQ(holt_fp_iboss_is_intrinsic_allow("example.org"), 0);
+	const char *ib_ok = "{\"blockUrl\":1,\"blockReason\":\"Proxy\"}";
+	CHECK_EQ(holt_fp_iboss_parse_filtering(ib_ok, strlen(ib_ok), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK);
+
+	// LanSchool
+	const char *ls_ns = "BLOCK &cat=32";
+	CHECK_EQ(holt_fp_lanschool_parse_response(ls_ns, strlen(ls_ns), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK);
+	CHECK_STR(r.category, "Web Proxy");
+
+	// GoGuardian models
+	const char *gg_m = "{\"proxy_keywords\":[\"ultraviolet\",\"rammerhead\"]}";
+	CHECK_EQ(holt_fp_goguardian_parse_models(gg_m, strlen(gg_m), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_ALLOW);
+
+	// GoGuardian Panther categories. A non-empty list blocks and carries the category name.
+	const char *gg_cat = "{\"categories\":[\"Pornography\",\"Gambling\"]}";
+	CHECK_EQ(holt_fp_goguardian_parse_categories(gg_cat, strlen(gg_cat), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK);
+	CHECK_STR(r.category, "Pornography");
+
+	// An empty category list is never evidence of a clean host, so the parser fails and the
+	// caller keeps looking instead of answering ALLOW.
+	const char *gg_cat_empty = "{\"categories\":[]}";
+	CHECK_EQ(holt_fp_goguardian_parse_categories(gg_cat_empty, strlen(gg_cat_empty), &r), -1);
+	const char *gg_cat_absent = "{\"error\":\"Not Found\"}";
+	CHECK_EQ(holt_fp_goguardian_parse_categories(gg_cat_absent, strlen(gg_cat_absent), &r), -1);
+	CHECK_EQ(holt_fp_goguardian_parse_categories("", 0, &r), -1);
+
+	// Palo Alto XML
+	const char *pa_ok = "<response status=\"success\"><result><category>proxy-avoidance</category></result></response>";
+	CHECK_EQ(holt_fp_palo_parse_response(pa_ok, strlen(pa_ok), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK);
+	const char *pa_err = "<response status=\"error\"><msg>bad key</msg></response>";
+	CHECK_EQ(holt_fp_palo_parse_response(pa_err, strlen(pa_err), &r), -1);
+
+	// Zscaler ZIA
+	const char *zs_ok = "[{\"urlClassifications\":[\"EDUCATION\"]}]";
+	CHECK_EQ(holt_fp_zscaler_parse_lookup(zs_ok, strlen(zs_ok), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_ALLOW);
+	const char *zs_blk = "[{\"urlClassifications\":[\"ANONYMIZER\"]}]";
+	CHECK_EQ(holt_fp_zscaler_parse_lookup(zs_blk, strlen(zs_blk), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK);
+
+	// Webshrinker v3
+	const char *ws_ok = "{\"data\":[{\"categories\":[{\"id\":\"IAB1\",\"label\":\"Education\"}]}]}";
+	CHECK_EQ(holt_fp_webshrinker_parse_response(ws_ok, strlen(ws_ok), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_ALLOW);
+	const char *ws_blk = "{\"data\":[{\"categories\":[{\"id\":\"proxy\",\"label\":\"Proxy\"}]}]}";
+	CHECK_EQ(holt_fp_webshrinker_parse_response(ws_blk, strlen(ws_blk), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK);
+
+	// Hapara state
+	const char *hp_lock = "{\"CurrentSessions\":[{\"ID\":\"1\",\"Type\":\"lock\"}]}";
+	CHECK_EQ(holt_fp_hapara_parse_state(hp_lock, strlen(hp_lock), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK);
+	const char *hp_pause = "{\"CurrentSessions\":[{\"ID\":\"2\",\"Type\":\"pausescreen\"}]}";
+	CHECK_EQ(holt_fp_hapara_parse_state(hp_pause, strlen(hp_pause), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_WARN);
+	const char *hp_empty = "{\"CurrentSessions\":[]}";
+	CHECK_EQ(holt_fp_hapara_parse_state(hp_empty, strlen(hp_empty), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_ALLOW);
+}
+
+static void test_block_detect(void) {
+	char label[128] = { 0 };
+
+	// A vendor's own block page is direct evidence of a block.
+	CHECK_EQ(holt_block_detect_classify_url("goguardian",
+	                                         "https://blocked.goguardian.com/blocked.html",
+	                                         label, sizeof(label)),
+	         HOLT_BLOCK_DETECT_BLOCK);
+	CHECK_STR(label, "Blocked by GoGuardian");
+
+	// A subdomain of the block page host also counts.
+	CHECK_EQ(holt_block_detect_classify_url("goguardian",
+	                                         "https://sub.blocked.goguardian.com/x",
+	                                         label, sizeof(label)),
+	         HOLT_BLOCK_DETECT_BLOCK);
+
+	// An unrelated host is not a block page.
+	CHECK_EQ(holt_block_detect_classify_url("goguardian", "https://example.com/",
+	                                         label, sizeof(label)),
+	         HOLT_BLOCK_DETECT_CLEAN);
+
+	// A host that merely contains the block host as a substring is not a match.
+	CHECK_EQ(holt_block_detect_classify_url("goguardian", "https://notblocked.goguardian.com/",
+	                                         label, sizeof(label)),
+	         HOLT_BLOCK_DETECT_CLEAN);
+
+	// Block markers from the Civil corpus.
+	const char *gg_block = "<html><body><h1>Page Blocked by School Admin</h1>"
+	                       "<p>All attempts are logged.</p></body></html>";
+	CHECK_EQ(holt_block_detect_classify("goguardian", gg_block, strlen(gg_block),
+	                                    label, sizeof(label)),
+	         HOLT_BLOCK_DETECT_BLOCK);
+	CHECK_STR(label, "Blocked by GoGuardian");
+
+	// A marker from a different vendor does not block this one.
+	CHECK_EQ(holt_block_detect_classify("securly", gg_block, strlen(gg_block),
+	                                    label, sizeof(label)),
+	         HOLT_BLOCK_DETECT_CLEAN);
+
+	// A clean page is clean.
+	const char *clean = "<html><body><h1>Welcome</h1></body></html>";
+	CHECK_EQ(holt_block_detect_classify("goguardian", clean, strlen(clean),
+	                                    label, sizeof(label)),
+	         HOLT_BLOCK_DETECT_CLEAN);
+
+	// A bot wall with no block text is a challenge, never a block and never clean.
+	const char *captcha = "<html><body><div class=\"g-recaptcha\"></div></body></html>";
+	CHECK_EQ(holt_block_detect_classify("goguardian", captcha, strlen(captcha),
+	                                    label, sizeof(label)),
+	         HOLT_BLOCK_DETECT_CHALLENGE);
+	CHECK_STR(label, "Challenge page");
+
+	// A vendor's own block text outranks a bot wall on the same page: text the
+	// vendor wrote about its policy is stronger evidence than a third-party
+	// widget that happens to sit beside it.
+	const char *captcha_with_marker =
+		"<html><body><h1>Page Blocked by School Admin</h1>"
+		"<div class=\"g-recaptcha\"></div></body></html>";
+	CHECK_EQ(holt_block_detect_classify("goguardian", captcha_with_marker,
+	                                    strlen(captcha_with_marker), label, sizeof(label)),
+	         HOLT_BLOCK_DETECT_BLOCK);
+	CHECK_STR(label, "Blocked by GoGuardian");
+
+	// Prose that merely mentions captcha is not a bot wall. A district help page
+	// saying so must not be reported as a challenge.
+	const char *captcha_prose =
+		"<html><body><p>If you see a captcha, contact IT.</p></body></html>";
+	CHECK_EQ(holt_block_detect_classify("goguardian", captcha_prose,
+	                                    strlen(captcha_prose), label, sizeof(label)),
+	         HOLT_BLOCK_DETECT_CLEAN);
+
+	// A fetch error is never clean.
+	CHECK_EQ(holt_block_detect_inspect("goguardian", "https://example.com/", NULL, 0,
+	                                    "timeout", label, sizeof(label)),
+	         HOLT_BLOCK_DETECT_CHALLENGE);
+	CHECK(strstr(label, "Probe error") != NULL, "fetch error label");
+
+	// The combined inspection reads a block page before the body.
+	CHECK_EQ(holt_block_detect_inspect("goguardian",
+	                                    "https://blocked.goguardian.com/blocked.html",
+	                                    clean, strlen(clean), NULL, label, sizeof(label)),
+	         HOLT_BLOCK_DETECT_BLOCK);
+
+	// Every vendor in the corpus is present.
+	CHECK(holt_block_detect_vendor_count() >= 22, "vendor corpus size");
+	CHECK(strcmp(holt_block_detect_vendor_slug(0), "goguardian") == 0, "first vendor");
+	CHECK(holt_block_detect_vendor_slug(9999) == NULL, "out of range vendor");
+}
+
+static void test_block_detect_civil_corpus(void) {
+	// Every block marker in Civil's misc/filterProbe/probeData.json, one case each.
+	// A body that also carried a bot wall must still read as a block, so each
+	// case is wrapped with a recaptcha widget, which proves the ordering holds
+	// for real corpus text instead of one hand-picked marker.
+	struct {
+		const char *slug;
+		const char *marker;
+	} cases[] = {
+		{ "aristotle", "The website you are attempting to reach has been blocked" },
+		{ "aristotle", "cannot be reached while a block-by-default policy is in place" },
+		{ "aristotle", "Internet browsing is currently restricted." },
+		{ "blocksi", "Blocksi | Access Denied" },
+		{ "blocksi", "Blocked by Youtube Keyword Filter" },
+		{ "blocksi", "Blocked by Blocksi web chat policy" },
+		{ "blocksi", "blocked by the school\xe2\x80\x99s keyword filter list" },
+		{ "blocksi", "Access blocked due to general access time restrictions" },
+		{ "blocksi", "Access blocked due to bedtime restrictions" },
+		{ "cisco", "This site is blocked due to content filtering." },
+		{ "cisco", "This site was blocked due to the following categories:" },
+		{ "cisco", "Block Page ID" },
+		{ "cisco", "This site is blocked due to a security threat." },
+		{ "cisco", "SECURITY THREAT DETECTED AND BLOCKED" },
+		{ "cisco", "has been blocked to prevent an attack on" },
+		{ "contentkeeper", "ContentKeeper Content Filtering" },
+		{ "fortiguard", "Web Page Blocked!" },
+		{ "fortiguard", "administrator has blocked this category" },
+		{ "fortiguard", "has been configured to block unknown urls" },
+		{ "fortiguard", "the FortiGuard url rating service is inaccessible" },
+		{ "goguardian", "Page Blocked by School Admin" },
+		{ "goguardian", "This page has been blocked by your school" },
+		{ "goguardian", "Page blocked by your school" },
+		{ "goguardian", "All attempts are logged." },
+		{ "hapara", "Hapara Highlights Extension - Blocked" },
+		{ "hapara", "Are you in the right place for learning?" },
+		{ "hapara", "There may be a better site to visit for now." },
+		{ "hapara", "Your browsing is guided by" },
+		{ "hapara", "This page contains blocked content" },
+		{ "iboss", "Page Restricted" },
+		{ "iboss", "Access to the requested site has been restricted." },
+		{ "iboss", "Group Number:" },
+		{ "impero", "ask your teacher to whitelist the site" },
+		{ "imtlazarus", "Tiempo de internet excedido" },
+		{ "imtlazarus", "L\xc3\xadmite horario excedido" },
+		{ "interclass", "\xe3\x83\x9a\xe3\x83\xbc\xe3\x82\xb8\xe3\x81\x8c\xe3\x83\x96\xe3\x83\xad\xe3\x83\x83\xe3\x82\xaf\xe3\x81\x95\xe3\x82\x8c\xe3\x81\xa6\xe3\x81\x84\xe3\x81\xbe\xe3\x81\x99" },
+		{ "interclass", "\xe3\x81\x93\xe3\x81\xaeWeb\xe3\x82\xb5\xe3\x82\xa4\xe3\x83\x88\xe3\x81\xb8\xe3\x81\xae\xe3\x82\xa2\xe3\x82\xaf\xe3\x82\xbb\xe3\x82\xb9\xe3\x81\xaf\xe5\x88\xb6\xe9\x99\x90\xe3\x81\x95\xe3\x82\x8c\xe3\x81\xa6\xe3\x81\x84\xe3\x81\xbe\xe3\x81\x99\xe3\x80\x82" },
+		{ "interclass", "\xe5\x88\xa9\xe7\x94\xa8\xe6\x99\x82\xe9\x96\x93\xe3\x81\x8c\xe5\x88\xb6\xe9\x99\x90\xe3\x81\xab\xe9\x81\x94\xe3\x81\x97\xe3\x81\xbe\xe3\x81\x97\xe3\x81\x9f\xe3\x80\x82" },
+		{ "lanschool", "The requested website is blocked." },
+		{ "lanschool", "All websites are currently blocked." },
+		{ "lanschool", "Browse by IP Address is blocked" },
+		{ "lightspeed", "Lightspeed Systems - DNS Cloud Filter" },
+		{ "lightspeed", "your teacher has blocked this website for now" },
+		{ "lightspeed", "Your access to the internet has been suspended for" },
+		{ "lightspeed", "minutes for repeatedly attempting to visit blocked websites" },
+		{ "lightspeed", "it is on a custom block list" },
+		{ "lightspeed", "Internet access has been disabled on this device" },
+		{ "linewize", "has been blocked by your school" },
+		{ "linewize", "The Linewize Team" },
+		{ "linewize", "terrorist content identified through CTIRU safeguards" },
+		{ "linewize", "indecent images of children as identified by the Internet Watch Foundation" },
+		{ "loilo", "Web\xe3\x83\x95\xe3\x82\xa3\xe3\x83\xab\xe3\x82\xbf\xe3\x81\xab\xe3\x82\x88\xe3\x82\x8a\xe3\x83\x96\xe3\x83\xad\xe3\x83\x83\xe3\x82\xaf\xe3\x81\x95\xe3\x82\x8c\xe3\x81\xbe\xe3\x81\x97\xe3\x81\x9f" },
+		{ "mobileguardian", "Request access to this site" },
+		{ "mobileguardian", "due to the device not having an internet connection" },
+		{ "netsupport", "Click Internet button for a list of approved web sites" },
+		{ "securly", "Looks like this page isn't allowed" },
+		{ "securly", "for explanation of blocking details" },
+		{ "securly", "Blocked by Category" },
+		{ "securly", "Site is in policy Block List" },
+		{ "securly", "Show more information about the blocked site" },
+		{ "securly", "This site has been blocked by a teacher" },
+		{ "securly", "This site has been blocked by the administrator" },
+		{ "securly", "This site is not available during site lock" },
+		{ "securly", "This content has been blocked by your administrator" },
+	};
+	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		char label[128] = { 0 };
+		/* The widget goes in every body so a block marker can never be demoted
+		 * to a challenge by a bot wall sitting beside it. */
+		char body[1024];
+		int n = snprintf(body, sizeof(body),
+		                 "<html><body>%s<div class=\"g-recaptcha\"></div></body></html>",
+		                 cases[i].marker);
+		CHECK(n > 0 && (size_t)n < sizeof(body), "corpus body %zu fits", i);
+		CHECK_EQ(holt_block_detect_classify(cases[i].slug, body, (size_t)n,
+		                                    label, sizeof(label)),
+		         HOLT_BLOCK_DETECT_BLOCK);
+	}
+
+	// A vendor's marker does not make a different vendor's page a block.
+	char label[128] = { 0 };
+	const char *ck = "ContentKeeper Content Filtering";
+	CHECK_EQ(holt_block_detect_classify("goguardian", ck, strlen(ck), label, sizeof(label)),
+	         HOLT_BLOCK_DETECT_CLEAN);
+
+	// With no vendor named, any vendor's marker counts.
+	CHECK_EQ(holt_block_detect_classify(NULL, ck, strlen(ck), label, sizeof(label)),
+	         HOLT_BLOCK_DETECT_BLOCK);
+
+	// Extension block pages. A real URL is chrome-extension://<id>/<path>, so
+	// the table's file has to match the tail of the path rather than the bytes
+	// right after the scheme. Both a subpath entry and a bare filename entry
+	// are covered, and any extension id is accepted.
+	CHECK_EQ(holt_block_detect_classify_url(
+	             "goguardian", "chrome-extension://abcdefghijklmnop/x3/x3-block.html",
+	             label, sizeof(label)),
+	         HOLT_BLOCK_DETECT_BLOCK);
+	CHECK_EQ(holt_block_detect_classify_url(
+	             "aristotle", "chrome-extension://abcdefghijklmnop/blocked.html",
+	             label, sizeof(label)),
+	         HOLT_BLOCK_DETECT_BLOCK);
+
+	// A locale folder before the filename still matches.
+	CHECK_EQ(holt_block_detect_classify_url(
+	             "aristotle", "chrome-extension://abcdefghijklmnop/en_US/blocked.html",
+	             label, sizeof(label)),
+	         HOLT_BLOCK_DETECT_BLOCK);
+
+	// A different extension page under the same id is not this vendor's block.
+	CHECK_EQ(holt_block_detect_classify_url(
+	             "goguardian", "chrome-extension://abcdefghijklmnop/other.html",
+	             label, sizeof(label)),
+	         HOLT_BLOCK_DETECT_CLEAN);
+
+	// An ordinary web URL must not match an extension entry.
+	CHECK_EQ(holt_block_detect_classify_url(
+	             "goguardian", "https://example.org/x3/x3-block.html",
+	             label, sizeof(label)),
+	         HOLT_BLOCK_DETECT_CLEAN);
+
+	// A vendor with no markers and no pages reports clean, not a crash.
+	CHECK_EQ(holt_block_detect_classify("gopherbuddy", "<html><body>hi</body></html>",
+	                                    strlen("<html><body>hi</body></html>"),
+	                                    label, sizeof(label)),
+	         HOLT_BLOCK_DETECT_CLEAN);
+	CHECK_EQ(holt_block_detect_classify_url("gopherbuddy", "https://example.org/",
+	                                        label, sizeof(label)),
+	         HOLT_BLOCK_DETECT_CLEAN);
+}
+
 int main(void) {
 	RUN_CASE(test_vendors_and_canonicalize);
 	RUN_CASE(test_check_cache_ext_and_bulk);
@@ -901,6 +1402,11 @@ int main(void) {
 	RUN_CASE(test_singleflight_coalescing);
 	RUN_CASE(test_ratelimit);
 	RUN_CASE(test_discord_truncation_and_reasons);
+	RUN_CASE(test_vendor_unconfigured_reasons);
+	RUN_CASE(test_category_normalization);
+	RUN_CASE(test_probe_parsers);
+	RUN_CASE(test_block_detect);
+	RUN_CASE(test_block_detect_civil_corpus);
 	printf("ALL %d CHECKS PASSED\n", g_checks);
 	return 0;
 }

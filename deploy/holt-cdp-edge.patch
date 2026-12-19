@@ -1,0 +1,24 @@
+# Proposed edge unit diff for HOLT_CDP_URL, HOLT_EXT_AUTO_DIR, and HOLT_GUARD_IP_ALLOW.
+# Prepared 2026-12-19. NOT APPLIED. Do not apply to production without authorization.
+#
+# Target repository: Fracital/infra
+# Target template:   ansible/roles/edge_wisp/templates/abulxt-edge-wisp.service.j2
+#
+# On edge, libhw_holt.so loads inside abulxt-edge-wisp.service (User=abulxt-wisp).
+# Populate /etc/holywisp/holt.env (mode 0640, root:abulxt-wisp) from
+# deploy/holt-cdp.env.example before enabling HOLT_CDP_URL or HOLT_GUARD_IP_ALLOW.
+#
+# Chromium requirement on edge before enabling HOLT_CDP_URL:
+# Chromium is not currently installed on edge. Install it and run it bound to
+# loopback with --remote-debugging-port=9222 and --load-extension=<dir1>,<dir2>
+# before uncommenting HOLT_CDP_URL.
+--- a/ansible/roles/edge_wisp/templates/abulxt-edge-wisp.service.j2
++++ b/ansible/roles/edge_wisp/templates/abulxt-edge-wisp.service.j2
+@@ -31,6 +31,7 @@
+ EnvironmentFile=-{{ holywisp_conf_dir }}/krunknative.env
+ EnvironmentFile=-{{ holywisp_conf_dir }}/kewl.env
+ EnvironmentFile=-{{ holywisp_conf_dir }}/vault.env
++EnvironmentFile=-{{ holywisp_conf_dir }}/holt.env
+ RuntimeDirectory=holywisp
+ RuntimeDirectoryMode=0755
+ RuntimeDirectoryPreserve=yes

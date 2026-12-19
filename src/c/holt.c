@@ -2,6 +2,7 @@
  * src/c/holt.c - Holt C11 module lifecycle, HTTP/WebSocket worker dispatch, and ACME/BYOD/platform
  * endpoints (/healthz, /.well-known/acme-challenge/, /ask, /internal/ask, /room/, /<platform>/).
  */
+#include "holt/guard_ip_allow.h"
 #include "internal.h"
 
 #include <ctype.h>
@@ -181,6 +182,8 @@ holt_ctx *holt_new(const holt_config *cfg, hw_app_ctx *app) {
 		holt_free(h);
 		return NULL;
 	}
+	/* The allowlist is read once, so a malformed entry cannot widen it later. */
+	(void)holt_guard_ip_allow_load();
 	return h;
 }
 
