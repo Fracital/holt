@@ -1741,13 +1741,18 @@ static int deledao_probe_check(void *ud, const holt_filter_vendor_info *vendor,
 	                  host);
 	if (bn <= 0 || (size_t)bn >= sizeof(req_body)) return -1;
 
-	char body[4096];
-	if (http_post_json("https://cc.deledao.com/GetCategory", req_body, body, sizeof(body)) != 0) {
+	const size_t body_cap = 65536u;
+	char *body = malloc(body_cap);
+	if (!body) return -1;
+	if (http_post_json("https://cc.deledao.com/GetCategory", req_body, body, body_cap) != 0) {
+		free(body);
 		return -1;
 	}
 
 	int cat_id = 0;
-	if (json_find_int_key(body, "Cats", 1, &cat_id) != 0 || cat_id <= 0) {
+	int found = (json_find_int_key(body, "Cats", 1, &cat_id) == 0 && cat_id > 0);
+	free(body);
+	if (!found) {
 		out->verdict = HOLT_VERDICT_UNKNOWN;
 		snprintf(out->category, sizeof(out->category), "Uncategorized");
 		return 0;
@@ -3324,6 +3329,50 @@ int holt_filter_install_live_probes(holt_filter_engine *eng) {
 	};
 	if (holt_filter_register_dns_probe(eng, "cisco", &cisco_cfg) == 0) {
 		registered++;
+	}
+
+	static const char *const adguard_block_ips[] = {
+		"94.140.14.35",
+		"94.140.14.33",
+		"94.140.15.15",
+		"94.140.15.16",
+	};
+	static const char *const ultradns_block_ips[] = {
+		"156.154.112.17",
+		"156.154.113.17",
+		"156.154.112.16",
+		"156.154.113.16",
+	};
+	static const struct {
+		const char *slug;
+		const char *ip;
+		int block_nx;
+		const char *const *block_ips;
+		size_t block_ip_count;
+		const char *label;
+	} extra_dns[] = {
+		{ "cloudflare",    "1.1.1.3",         0, NULL,               0, "cloudflare-dns" },
+		{ "cleanbrowsing", "185.228.168.168", 1, NULL,               0, "cleanbrowsing-dns" },
+		{ "adguard",       "94.140.14.15",    0, adguard_block_ips,  4, "adguard-dns" },
+		{ "quad9",         "9.9.9.9",         1, NULL,               0, "quad9-dns" },
+		{ "controld",      "76.76.2.4",       0, NULL,               0, "controld-dns" },
+		{ "ultradns",      "156.154.70.3",    0, ultradns_block_ips, 4, "ultradns-dns" },
+	};
+	for (size_t i = 0; i < sizeof(extra_dns) / sizeof(extra_dns[0]); i++) {
+		holt_dns_probe_cfg cfg = {
+			.resolver_port = 53,
+			.timeout_ms = 1500,
+			.block_on_nxdomain = extra_dns[i].block_nx,
+			.block_ips = extra_dns[i].block_ips,
+			.block_ip_count = extra_dns[i].block_ip_count,
+			.label = extra_dns[i].label,
+			.transport = NULL,
+			.transport_ud = NULL,
+		};
+		snprintf(cfg.resolver_ip, sizeof(cfg.resolver_ip), "%s", extra_dns[i].ip);
+		if (holt_filter_register_dns_probe(eng, extra_dns[i].slug, &cfg) == 0) {
+			registered++;
+		}
 	}
 
 #ifdef HOLT_HAVE_CURL

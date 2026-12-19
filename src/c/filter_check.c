@@ -79,7 +79,13 @@ static const holt_filter_vendor_info g_vendors[HOLT_FILTER_VENDOR_COUNT] = {
 	{ HOLT_FV_SOPHOS,             "sophos",             "Sophos",             "Check against Sophos",               0, 1 },
 	{ HOLT_FV_DELEDAO,            "deledao",            "Deledao",            "Check against Deledao",              0, 1 },
 	{ HOLT_FV_DREWCOTECH_HORIZON, "drewcotech-horizon", "DrewcoTech Horizon", "Check against DrewcoTech Horizon",   0, 1 },
-	{ HOLT_FV_ZSCALER,            "zscaler",            "Zscaler",            "Check against Zscaler",              0, 1 }
+	{ HOLT_FV_ZSCALER,            "zscaler",            "Zscaler",            "Check against Zscaler",              0, 1 },
+	{ HOLT_FV_CLOUDFLARE,         "cloudflare",         "Cloudflare Families","Check against Cloudflare Families", 30, 1 },
+	{ HOLT_FV_CLEANBROWSING,      "cleanbrowsing",      "CleanBrowsing",      "Check against CleanBrowsing",       40, 1 },
+	{ HOLT_FV_ADGUARD,            "adguard",            "AdGuard Family",     "Check against AdGuard Family",      25, 1 },
+	{ HOLT_FV_QUAD9,              "quad9",              "Quad9 Security",     "Check against Quad9 Security",      20, 1 },
+	{ HOLT_FV_CONTROLD,           "controld",           "Control D Family",   "Check against Control D Family",    20, 1 },
+	{ HOLT_FV_ULTRADNS,           "ultradns",           "UltraDNS Family",    "Check against UltraDNS Family",     20, 1 }
 };
 
 typedef struct vendor_meta {
@@ -109,7 +115,13 @@ static const vendor_meta g_vendor_meta[HOLT_FILTER_VENDOR_COUNT] = {
 	{  6,  6 }, // sophos / Sophos
 	{  7,  7 }, // deledao / Deledao
 	{ 18, 18 }, // drewcotech-horizon / DrewcoTech Horizon
-	{  7,  7 }  // zscaler / Zscaler
+	{  7,  7 }, // zscaler / Zscaler
+	{ 10, 19 }, // cloudflare / Cloudflare Families
+	{ 13, 13 }, // cleanbrowsing / CleanBrowsing
+	{  7, 14 }, // adguard / AdGuard Family
+	{  5, 14 }, // quad9 / Quad9 Security
+	{  8, 16 }, // controld / Control D Family
+	{  8, 15 }  // ultradns / UltraDNS Family
 };
 
 typedef struct provider_slot {
@@ -1840,7 +1852,7 @@ static const char *const g_filter_openapi_parts[] = {
 	"\"paths\":{"
 	"\"/_holt/health\":{\"get\":{\"summary\":\"Health check\",\"responses\":{\"200\":{\"description\":\"OK\"}}}},"
 	"\"/_holt/api/filter/openapi.json\":{\"get\":{\"summary\":\"OpenAPI 3.1 spec\",\"responses\":{\"200\":{\"description\":\"OpenAPI JSON\"}}}},"
-	"\"/_holt/api/filter/vendors\":{\"get\":{\"summary\":\"List 22 filter vendors\",\"responses\":{\"200\":{\"description\":\"Vendor list\"}}}},"
+	"\"/_holt/api/filter/vendors\":{\"get\":{\"summary\":\"List 28 filter vendors\",\"responses\":{\"200\":{\"description\":\"Vendor list\"}}}},"
 	"\"/_holt/api/filter/extensions\":{\"get\":{\"summary\":\"List loaded extensions\",\"responses\":{\"200\":{\"description\":\"Extension list\"}}}},"
 	"\"/_holt/api/filter/check\":{"
 	"\"get\":{\"summary\":\"Check URL (query)\","

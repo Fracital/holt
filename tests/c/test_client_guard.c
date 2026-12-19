@@ -58,7 +58,7 @@ static int mock_vendor_allow_block(void *ud, const holt_filter_vendor_info *info
 static void test_ext_catalog_and_mapping(void) {
 	size_t count = 0;
 	const holt_guard_ext_entry *cat = holt_guard_ext_catalog(&count);
-	ASSERT(cat != NULL && count >= 18);
+	ASSERT(cat != NULL && count >= 27);
 
 	const char *exts[] = {
 		"haldlgldplgnggkjaafhelgiaglafanh", // GoGuardian Student
@@ -80,6 +80,10 @@ static void test_ext_catalog_and_mapping(void) {
 static void test_classifiers_and_ua_family(void) {
 	CHECK_EQ(holt_guard_is_filter_vendor_referer("https://review.securly.com/ticket"), 1);
 	CHECK_EQ(holt_guard_is_filter_vendor_referer("https://portal.site.com/case"), 1);
+	CHECK_EQ(holt_guard_is_filter_vendor_referer("https://app.studentontask.com/check"), 1);
+	CHECK_EQ(holt_guard_is_filter_vendor_referer("https://classifier.talon-sec.com/v1"), 1);
+	CHECK_EQ(holt_guard_is_filter_vendor_referer("https://admin.imperosoftware.com/"), 1);
+	CHECK_EQ(holt_guard_is_filter_vendor_referer("https://portal.classroom.cloud/"), 1);
 	CHECK_EQ(holt_guard_is_permanent_decoy_referer("https://portal.site.com/case"), 1);
 	CHECK_EQ(holt_guard_is_filter_vendor_referer("https://example.org/"), 0);
 	CHECK_EQ(holt_guard_is_permanent_decoy_referer("https://review.securly.com/"), 0);

@@ -314,6 +314,11 @@ static const holt_guard_ext_entry GUARD_EXT_CATALOG[] = {
 	{ "agimnkijcaahngcdmfeangaknmldooml", "manifest.json", "contentkeeper", "ContentKeeper Agent",         0, 0 },
 	{ "meflmbllfghllgbgjkhfpgbjkofkpgda", "manifest.json", "aristotlek12",  "AristotleK12 Borderless",     0, 1 },
 	{ "lmhndclggkgnhlnhjhfpgbjkofkpgda", "manifest.json", "senso",         "Senso Cloud Monitor",         0, 1 },
+	{ "dbpnkcjkchadgbgihmmolkjcgjkodoaf", "startup.html",  "palo",          "Prisma Browser Extension",    0, 0 },
+	{ "ehldjdeaoebgafllfobddbfbfpmammmc", "manifest.json", "dyknow",        "Dyknow Cloud",                1, 0 },
+	{ "becdplfalooflanipjoblcmpaekkbbhe", "manifest.json", "gopherbuddy",   "Gopher Buddy Premium",        0, 0 },
+	{ "ihidolefpgnimlmgfljonacidpkmbhcl", "manifest.json", "classlink",     "ClassLink Analytics+",        0, 0 },
+	{ "jgfbgkjjlonelmpenhpfeeljjlcgnkpe", "manifest.json", "classlink",     "ClassLink OneClick",          0, 0 },
 };
 
 static const size_t GUARD_EXT_COUNT = sizeof(GUARD_EXT_CATALOG) / sizeof(GUARD_EXT_CATALOG[0]);
@@ -413,12 +418,20 @@ static int host_matches_domain(const char *host, const char *domain) {
 }
 
 static const char *FILTER_VENDOR_DOMAINS[] = {
-	"securly.com", "goguardian.com", "lightspeedsystems.com", "lsfilter.com",
-	"relay.school", "bark.us", "gaggle.net", "linewize.net", "familyzone.com",
-	"contentkeeper.com", "blocksi.net", "iboss.com", "ibosscloud.com",
-	"hapara.com", "lanschool.com", "deledao.com", "aristotleinsight.com",
-	"smoothwall.com", "fortiguard.com", "brightcloud.com", "zscaler.com",
-	"cisco.com", "opendns.com", "umbrella.com", "paloaltonetworks.com", "site.com"
+	"securly.com", "securly.io", "goguardian.com", "lightspeedsystems.com", "lsfilter.com",
+	"relay.school", "catchon.com", "lsclassroom.com", "lsrelayaccess.com", "lsaccess.me", "lsurl.me",
+	"bark.us", "gaggle.net", "linewize.net", "linewize.com", "familyzone.com",
+	"contentkeeper.com", "blocksi.net", "appcontext.app",
+	"iboss.com", "ibosscloud.com", "ibossgov.com", "myiboss.net", "ibosstest.com",
+	"hapara.com", "lanschool.com", "lenovosoftware.com", "stone-ware.com",
+	"deledao.com", "aristotleinsight.com", "smoothwall.com",
+	"fortiguard.com", "fortinet.net", "brightcloud.com", "zscaler.com",
+	"cisco.com", "opendns.com", "opendnstest.com", "checkumbrella.com", "internetbadguys.com", "umbrella.com",
+	"paloaltonetworks.com", "classifier.talon-sec.com", "classifier-auf.talon-sec.com",
+	"studentontask.com", "imperosoftware.com", "imtlazarus.com", "interclasscloud.com",
+	"loilonote.app", "loilo.tv", "mobileguardian.com", "classroom.cloud", "netsupportsoftware.com",
+	"analytics-events.apis.classlink.com", "analytics-log.classlink.io",
+	"site.com"
 };
 
 int holt_guard_is_filter_vendor_referer(const char *referer) {
@@ -1587,12 +1600,17 @@ int holt_guard_build_detect_js(char *out, size_t out_cap) {
 		"function botFlags(gpu){"
 		"var m=0,nav=g.navigator||{},ua=String(nav.userAgent||'');"
 		"if(nav.webdriver===true)m|=1;"
+		"try{if(Object.prototype.hasOwnProperty.call(nav,'webdriver'))m|=1;"
+		"var np=Object.getPrototypeOf(nav),nd=np&&Object.getOwnPropertyDescriptor(np,'webdriver');"
+		"if(nd&&nd.get&&Function.prototype.toString.call(nd.get).indexOf('[native code]')===-1)m|=128;}catch(_){}"
 		"if(/HeadlessChrome|PhantomJS|SlimerJS|Playwright|Puppeteer|Selenium|WebDriver/i.test(ua))m|=2;"
-		"var keys=['__playwright','__pw_manual','_phantom','callPhantom','__nightmare','domAutomation','__webdriver_evaluate','__selenium_evaluate'];"
+		"var keys=['__playwright','__playwright__binding__','__pw_manual','__pwInitScripts','__puppeteer_evaluation_script__','_phantom','callPhantom','__nightmare','_selenium','_Selenium_IDE_Recorder','domAutomation','domAutomationController','__webdriver_evaluate','__selenium_evaluate','__webdriver_script_fn','__fxdriver_evaluate','__driver_unwrapped','__webdriver_unwrapped'];"
 		"for(var i=0;i<keys.length;i++){if(keys[i] in g||(g.document&&keys[i] in g.document)){m|=4;break;}}"
+		"try{var wk=Object.getOwnPropertyNames(g);for(var w=0;w<wk.length;w++){if(wk[w].indexOf('cdc_')===0||wk[w].indexOf('$cdc_')===0){m|=4;break;}}"
+		"if(g.document){var dk=Object.getOwnPropertyNames(g.document);for(var d=0;d<dk.length;d++){if(dk[d].indexOf('cdc_')===0||dk[d].indexOf('$cdc_')===0){m|=4;break;}}}}catch(_){}"
 		"if(/Chrome\\/\\d+/.test(ua)&&!/Edg\\/|OPR\\//.test(ua)&&typeof g.chrome==='undefined')m|=8;"
 		"if(!Array.isArray(nav.languages)||nav.languages.length===0)m|=16;"
-		"if(/SwiftShader|llvmpipe|Mesa OffScreen|Software Rasterizer/i.test(gpu||''))m|=32;"
+		"if(/SwiftShader|llvmpipe|Mesa OffScreen|Software Rasterizer|Software Adapter|Microsoft Basic Render/i.test(gpu||''))m|=32;"
 		"try{if(g.self===g.top&&g.outerWidth===0&&g.outerHeight===0)m|=64;}catch(_){}"
 		"try{if(Function.prototype.toString.call(Function.prototype.toString).indexOf('[native code]')===-1)m|=128;}catch(_){m|=128;}"
 		"try{var tA=performance.now(),tB=performance.now();if(!isFinite(tA)||!isFinite(tB)||tB<tA)m|=512;}catch(_){m|=512;}"

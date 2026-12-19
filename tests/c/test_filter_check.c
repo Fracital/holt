@@ -14,7 +14,7 @@
 
 typedef struct fake_kv {
 	char key[384];
-	char val[512];
+	char val[2048];
 } fake_kv;
 
 typedef struct fake_redis {
@@ -186,7 +186,7 @@ static void test_vendors_and_canonicalize(void) {
 	size_t n = 0;
 	const holt_filter_vendor_info *vs = holt_filter_vendors(&n);
 	CHECK(vs != NULL, "vendors null");
-	CHECK_EQ(n, 22);
+	CHECK_EQ(n, 28);
 	CHECK(holt_filter_find_vendor("blocksi") != NULL, "blocksi missing");
 	CHECK(holt_filter_find_vendor("aristotlek12") != NULL, "aristotlek12 missing");
 	CHECK(holt_filter_find_vendor("drewcotech-horizon") != NULL, "drewcotech-horizon missing");
@@ -260,13 +260,13 @@ static void test_check_cache_ext_and_bulk(void) {
 	holt_filter_req req = { .url = "example.org", .vendor_slug = "all", .nocache = 0, .showms = 1, .expanded = 1 };
 	holt_filter_report rep;
 	CHECK_EQ(holt_filter_check(eng, &req, &rep), 0);
-	CHECK_EQ(rep.total_count, 22);
+	CHECK_EQ(rep.total_count, 28);
 	CHECK_EQ(rep.blocked_count, 1);
 	CHECK_EQ(rep.cached, 0);
-	CHECK_EQ(rep.max_role_score, 189 + 159 + 97 + 70 + 26 + 18);
-	CHECK_EQ(rep.role_score, 159 + 97 + 70 + 26 + 18);
+	CHECK_EQ(rep.max_role_score, 189 + 159 + 97 + 70 + 26 + 18 + 30 + 40 + 25 + 20 + 20 + 20);
+	CHECK_EQ(rep.role_score, 159 + 97 + 70 + 26 + 18 + 30 + 40 + 25 + 20 + 20 + 20);
 	CHECK_EQ(rep.classification, HOLT_FCLASS_GREEN);
-	CHECK_EQ(atomic_load(&pst.calls), 22);
+	CHECK_EQ(atomic_load(&pst.calls), 28);
 	int gets_after_miss = fr.get_calls;
 	// Batched L2 Redis lookup collapses 22 GETs into 1 bundle GET (and 22 SETs into 1 bundle SET).
 	CHECK_EQ(gets_after_miss, 1);
@@ -275,14 +275,14 @@ static void test_check_cache_ext_and_bulk(void) {
 	// 2. Second check hits L1 cache directly (zero probe calls AND zero Redis GETs)
 	CHECK_EQ(holt_filter_check(eng, &req, &rep), 0);
 	CHECK_EQ(rep.cached, 1);
-	CHECK_EQ(atomic_load(&pst.calls), 22);
+	CHECK_EQ(atomic_load(&pst.calls), 28);
 	CHECK_EQ(fr.get_calls, gets_after_miss);
 
 	// 3. Clearing L1 falls back to L2 Redis bundle (1 GET) and re-warms L1
 	holt_filter_l1_clear(eng);
 	CHECK_EQ(holt_filter_check(eng, &req, &rep), 0);
 	CHECK_EQ(rep.cached, 1);
-	CHECK_EQ(atomic_load(&pst.calls), 22);
+	CHECK_EQ(atomic_load(&pst.calls), 28);
 	CHECK_EQ(fr.get_calls, gets_after_miss + 1);
 	CHECK_EQ(holt_filter_check(eng, &req, &rep), 0);
 	CHECK_EQ(fr.get_calls, gets_after_miss + 1); // Back on L1
@@ -297,16 +297,16 @@ static void test_check_cache_ext_and_bulk(void) {
 	req.nocache = 1;
 	CHECK_EQ(holt_filter_check(eng, &req, &rep), 0);
 	CHECK_EQ(rep.cached, 0);
-	CHECK_EQ(atomic_load(&pst.calls), 44);
+	CHECK_EQ(atomic_load(&pst.calls), 56);
 
 	// 6. Parallel mode evaluates all 22 uncached vendors cleanly
 	holt_filter_set_parallel(eng, 1);
 	pst.sleep_us = 1000;
 	holt_filter_req par_req = { .url = "parallel.test", .vendor_slug = "all", .nocache = 1 };
 	CHECK_EQ(holt_filter_check(eng, &par_req, &rep), 0);
-	CHECK_EQ(rep.total_count, 22);
+	CHECK_EQ(rep.total_count, 28);
 	CHECK_EQ(rep.blocked_count, 0);
-	CHECK_EQ(atomic_load(&pst.calls), 66);
+	CHECK_EQ(atomic_load(&pst.calls), 84);
 	pst.sleep_us = 0;
 	holt_filter_set_parallel(eng, 0);
 
@@ -318,7 +318,7 @@ static void test_check_cache_ext_and_bulk(void) {
 	CHECK_EQ(fr.set_calls, sets_before_warn);
 	CHECK_EQ(holt_filter_check(eng, &warn_req, &rep), 0);
 	CHECK_EQ(rep.cached, 0);
-	CHECK_EQ(atomic_load(&pst.calls), 68);
+	CHECK_EQ(atomic_load(&pst.calls), 86);
 
 	// 8. Hard proxy block and new domain classifications
 	holt_filter_req bad_req = { .url = "bad.test", .vendor_slug = "all", .nocache = 1 };
@@ -356,13 +356,13 @@ static void test_check_cache_ext_and_bulk(void) {
 	CHECK(strstr(embed, "**Filters**") == NULL, "must not include redundant Filters header");
 	CHECK(strstr(embed, "\xE2\x9D\x8C `GoGuardian        ` Uncategorized") != NULL, "missing aligned block row");
 	CHECK(strstr(embed, "\xE2\x9C\x85 `Lightspeed        ` Education") != NULL, "missing aligned allow row");
-	CHECK(strstr(embed, "Cached \xC2\xB7 Filters use default settings \xC2\xB7 1/22 blocked") != NULL,
+	CHECK(strstr(embed, "Cached \xC2\xB7 Filters use default settings \xC2\xB7 1/28 blocked") != NULL,
 	      "missing cached footer");
 
 	CHECK_EQ(holt_filter_bulk_to_discord_embed_json(bulk, "987654321", embed, sizeof(embed)), 0);
 	CHECK(strstr(embed, "\"author\":{\"name\":\"Holt Bulk Check\"}") != NULL, "missing bulk author");
 	CHECK(strstr(embed, "\"title\":\"https://example.org/\"") != NULL, "bad bulk title");
-	CHECK(strstr(embed, "Cached \xC2\xB7 Filters use default settings \xC2\xB7 1/22 blocked \xC2\xB7 Page 1/2") != NULL,
+	CHECK(strstr(embed, "Cached \xC2\xB7 Filters use default settings \xC2\xB7 1/28 blocked \xC2\xB7 Page 1/2") != NULL,
 	      "missing bulk p1 footer");
 	CHECK(strstr(embed, "\"custom_id\":\"bp:987654321\"") != NULL, "missing bp button");
 	CHECK(strstr(embed, "\"custom_id\":\"bn:987654321\"") != NULL, "missing bn button");
@@ -372,7 +372,7 @@ static void test_check_cache_ext_and_bulk(void) {
 	CHECK_EQ(holt_filter_bulk_check(eng, "example.org,iana.org", 2, 1, 0, 0, 0, bulk), 0);
 	CHECK_STR(bulk->items[0].host, "iana.org");
 	CHECK_EQ(holt_filter_bulk_to_discord_embed_json(bulk, "987654321", embed, sizeof(embed)), 0);
-	CHECK(strstr(embed, "Filters use default settings \xC2\xB7 0/22 blocked \xC2\xB7 Page 2/2") != NULL,
+	CHECK(strstr(embed, "Filters use default settings \xC2\xB7 0/28 blocked \xC2\xB7 Page 2/2") != NULL,
 	      "missing bulk p2 footer");
 	CHECK(strstr(embed, "Cached \xC2\xB7") == NULL, "page 2 should not be cached");
 	CHECK(strstr(embed, "\"custom_id\":\"bn:987654321\",\"emoji\":{\"name\":\"\xE2\x9E\xA1\xEF\xB8\x8F\"},\"disabled\":true") != NULL,
@@ -415,7 +415,7 @@ static void test_check_cache_ext_and_bulk(void) {
 	CHECK_EQ(holt_on_http(h, &hreq, &hresp), 1);
 	CHECK_EQ(hresp.status, 200);
 	CHECK(strstr((const char *)hresp.body, "\"drewcotech-horizon\"") != NULL, "missing drewcotech-horizon");
-	CHECK(strstr((const char *)hresp.body, "\"configuredCount\":22") != NULL, "missing configuredCount");
+	CHECK(strstr((const char *)hresp.body, "\"configuredCount\":28") != NULL, "missing configuredCount");
 	CHECK(strstr((const char *)hresp.body, "\"configured\":true") != NULL, "missing configured field");
 	saw_cors = 0;
 	for (size_t i = 0; i < hresp.extra_header_count; i++) {
@@ -733,10 +733,10 @@ static void test_singleflight_coalescing(void) {
 	for (int i = 0; i < 6; i++) {
 		pthread_join(tids[i], NULL);
 		CHECK_EQ(args[i].rc, 0);
-		CHECK_EQ(args[i].rep.total_count, 22);
+		CHECK_EQ(args[i].rep.total_count, 28);
 	}
 	// All 6 concurrent threads must coalesce into a single 22-vendor probe round (not 132).
-	CHECK_EQ(atomic_load(&pst.calls), 22);
+	CHECK_EQ(atomic_load(&pst.calls), 28);
 
 	holt_free(h);
 }
