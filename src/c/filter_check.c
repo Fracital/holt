@@ -23,9 +23,10 @@
 
 #define HOLT_FILTER_L1_WAYS       4u
 #define HOLT_FILTER_L1_SETS       (HOLT_FILTER_L1_CAP / HOLT_FILTER_L1_WAYS)
-#define HOLT_FILTER_MAX_WORKERS   16u
-#define HOLT_FILTER_SF_SLOTS      64u
-#define HOLT_FILTER_RL_SLOTS      1024u
+#define HOLT_FILTER_MAX_WORKERS   32u
+#define HOLT_FILTER_SF_SLOTS      256u
+#define HOLT_FILTER_RL_SLOTS      4096u
+#define HOLT_FILTER_MAX_UNCACHED_INFLIGHT 24u
 #define HOLT_FILTER_RL_STD_BURST  120
 #define HOLT_FILTER_RL_STD_RATE   5.0   // 300 req/min
 #define HOLT_FILTER_RL_NC_BURST   40
@@ -231,6 +232,10 @@ struct holt_filter_engine {
 	pthread_mutex_t rl_mu;
 	uint64_t rl_seq;
 	rl_slot rl_slots[HOLT_FILTER_RL_SLOTS];
+
+	// Global cap on concurrent in-flight live probe fan-outs (sheds load with 503
+	// before uncached floods can starve cached L1/L2 traffic).
+	_Atomic uint32_t uncached_inflight;
 };
 
 static int ci_eq(const char *a, const char *b) {
@@ -357,6 +362,47 @@ static const char *normalize_single_category(const char *raw, size_t raw_len) {
 	while (n > 0 && w[n - 1u] == ' ') n--;
 	w[n] = '\0';
 	if (n == 0) return NULL;
+
+	/* Fast path for exact matches on the most frequent live vendor categories so
+	 * JSON serialization skips the ~120 substring scans below on the common case. */
+	switch (w[0]) {
+	case 'a':
+		if (strcmp(w, "adult") == 0 || strcmp(w, "adult content") == 0 ||
+		    strcmp(w, "adult content (global)") == 0) return "Mature";
+		if (strcmp(w, "ai tools") == 0) return "AI Tools";
+		if (strcmp(w, "allow") == 0 || strcmp(w, "allowed") == 0) return NULL;
+		break;
+	case 'c':
+		if (strcmp(w, "clean") == 0 || strcmp(w, "clean (smart filter)") == 0 ||
+		    strcmp(w, "contentkeeper") == 0) return NULL;
+		break;
+	case 'e':
+		if (strcmp(w, "education") == 0) return "Education";
+		break;
+	case 'g':
+		if (strcmp(w, "games") == 0) return "Games";
+		break;
+	case 'i':
+		if (strcmp(w, "information tech") == 0) return "Technology";
+		break;
+	case 'o':
+		if (strcmp(w, "other") == 0) return "Other";
+		break;
+	case 'p':
+		if (strcmp(w, "proxy avoidance") == 0) return "Proxy & VPN";
+		break;
+	case 's':
+		if (strcmp(w, "search engine") == 0) return "Search Engines";
+		if (strcmp(w, "social networking") == 0) return "Social Media";
+		break;
+	case 'u':
+		if (strcmp(w, "uncategorized") == 0 || strcmp(w, "unconfigured") == 0) {
+			return "Uncategorized";
+		}
+		break;
+	default:
+		break;
+	}
 
 	/* First match wins; rules sit above broader rules that also match their names. */
 	if (cat_has_sub(w, n, "sex educ") || cat_has_sub(w, n, "sexeduc") ||
@@ -1487,6 +1533,24 @@ int holt_filter_check(holt_filter_engine *eng, const holt_filter_req *req,
 		memset(resolved, 0, sizeof(resolved));
 
 		if (snap.parallel && nprobe >= 2 && has_provider) {
+			uint32_t prev_inflight = atomic_fetch_add_explicit(&eng->uncached_inflight, 1u,
+			                                                   memory_order_acq_rel);
+			if (prev_inflight >= HOLT_FILTER_MAX_UNCACHED_INFLIGHT) {
+				atomic_fetch_sub_explicit(&eng->uncached_inflight, 1u, memory_order_release);
+				if (sf) {
+					pthread_mutex_lock(&eng->sf_mu);
+					sf->in_flight = 0;
+					sf->leader_rc = -2;
+					sf->leader_rep = NULL;
+					pthread_cond_broadcast(&eng->sf_cv);
+					while (sf->readers > 0) {
+						pthread_cond_wait(&eng->sf_cv, &eng->sf_mu);
+					}
+					sf->active = 0;
+					pthread_mutex_unlock(&eng->sf_mu);
+				}
+				return -2;
+			}
 			parallel_batch batch = {
 				.next = NULL,
 				.snap = &snap,
@@ -1502,6 +1566,7 @@ int holt_filter_check(holt_filter_engine *eng, const holt_filter_req *req,
 			atomic_init(&batch.next_idx, 0);
 			atomic_init(&batch.finished, 0);
 			dispatch_parallel_batch(eng, &batch);
+			atomic_fetch_sub_explicit(&eng->uncached_inflight, 1u, memory_order_release);
 		} else {
 			for (size_t k = 0; k < nprobe; k++) {
 				size_t pos = probe_pos[k];
@@ -1960,18 +2025,20 @@ int holt_filter_report_to_discord_embed_json(const holt_filter_report *report,
 
 	if (report->result_count == 1 && report->results[0].slug[0]) {
 		return json_append(out, cap, &pos,
-		                   "\",\"fields\":[{\"name\":\"Public API\",\"value\":\"```sh\\ncurl \\\"https://fracit.al/_holt/api/filter/check?url=%s&vendor=%s\\\"\\n```\"}],"
+		                   "\",\"fields\":[{\"name\":\"Public API\",\"value\":\"```sh\\ncurl \\\"https://fracit.al/_holt/api/filter/check?url=%s&vendor=%s\\\"\\n```\"},"
+		                   "{\"name\":\"AI Agent Prompt\",\"value\":\"```\\nInstall the holt MCP from github.com/Fracital/holt and pull up results for %s\\n```\"}],"
 		                   "\"footer\":{\"text\":\"%sFilters use default settings \xC2\xB7 %zu/%zu blocked\"}}],"
 		                   "\"components\":[]}",
-		                   host_esc, report->results[0].slug,
+		                   host_esc, report->results[0].slug, host_esc,
 		                   report->cached ? "Cached \xC2\xB7 " : "",
 		                   report->blocked_count, report->total_count);
 	}
 	return json_append(out, cap, &pos,
-	                   "\",\"fields\":[{\"name\":\"Public API\",\"value\":\"```sh\\ncurl \\\"https://fracit.al/_holt/api/filter/check?url=%s\\\"\\n```\"}],"
+	                   "\",\"fields\":[{\"name\":\"Public API\",\"value\":\"```sh\\ncurl \\\"https://fracit.al/_holt/api/filter/check?url=%s\\\"\\n```\"},"
+	                   "{\"name\":\"AI Agent Prompt\",\"value\":\"```\\nInstall the holt MCP from github.com/Fracital/holt and pull up results for %s\\n```\"}],"
 	                   "\"footer\":{\"text\":\"%sFilters use default settings \xC2\xB7 %zu/%zu blocked\"}}],"
 	                   "\"components\":[]}",
-	                   host_esc,
+	                   host_esc, host_esc,
 	                   report->cached ? "Cached \xC2\xB7 " : "",
 	                   report->blocked_count, report->total_count);
 }
@@ -2000,13 +2067,14 @@ int holt_filter_bulk_to_discord_embed_json(const holt_filter_bulk_report *bulk,
 
 	return json_append(
 		out, cap, &pos,
-		"\",\"fields\":[{\"name\":\"Public API\",\"value\":\"```sh\\ncurl -X POST https://fracit.al/_holt/api/filter/bulkcheck -H 'Content-Type: application/json' -d '{\\\"urls\\\":\\\"%s\\\"}'\\n```\"}],"
+		"\",\"fields\":[{\"name\":\"Public API\",\"value\":\"```sh\\ncurl -X POST https://fracit.al/_holt/api/filter/bulkcheck -H 'Content-Type: application/json' -d '{\\\"urls\\\":\\\"%s\\\"}'\\n```\"},"
+		"{\"name\":\"AI Agent Prompt\",\"value\":\"```\\nInstall the holt MCP from github.com/Fracital/holt and pull up results for %s\\n```\"}],"
 		"\"footer\":{\"text\":\"%sFilters use default settings \xC2\xB7 %zu/%zu blocked \xC2\xB7 Page %zu/%zu\"}}],"
 		"\"components\":[{\"type\":1,\"components\":["
 		"{\"type\":2,\"style\":1,\"custom_id\":\"bp:%s\",\"emoji\":{\"name\":\"\xE2\xAC\x85\xEF\xB8\x8F\"},\"disabled\":%s},"
 		"{\"type\":2,\"style\":1,\"custom_id\":\"bn:%s\",\"emoji\":{\"name\":\"\xE2\x9E\xA1\xEF\xB8\x8F\"},\"disabled\":%s}"
 		"]}]}",
-		host_esc,
+		host_esc, host_esc,
 		item->cached ? "Cached \xC2\xB7 " : "",
 		item->blocked_count, item->total_count,
 		bulk->page, bulk->total_pages,
@@ -2810,7 +2878,13 @@ static int filter_handle_http_inner(holt_ctx *h, const holt_http_req *req, holt_
 			.hidden = hidden
 		};
 		holt_filter_report report;
-		if (holt_filter_check(h->filters, &freq, &report) != 0) {
+		int check_rc = holt_filter_check(h->filters, &freq, &report);
+		if (check_rc == -2) {
+			(void)holt_http_resp_set_header(resp, "Retry-After", "1");
+			holt_http_resp_set_json(resp, 503, "{\"error\":\"server busy, retry shortly\"}");
+			return 1;
+		}
+		if (check_rc != 0) {
 			holt_http_resp_set_json(resp, 400, "{\"error\":\"invalid url or vendor\"}");
 			return 1;
 		}

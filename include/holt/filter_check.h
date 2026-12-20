@@ -24,8 +24,8 @@ extern "C" {
 #define HOLT_FILTER_VENDOR_COUNT   43
 #define HOLT_FILTER_MAX_BULK_URLS  32
 #define HOLT_FILTER_CACHE_TTL_MS   (300u * 1000u)
-#define HOLT_FILTER_L1_CAP         4096u
-#define HOLT_FILTER_L1_TTL_MS      (60u * 1000u)
+#define HOLT_FILTER_L1_CAP         65536u
+#define HOLT_FILTER_L1_TTL_MS      (300u * 1000u)
 #define HOLT_FILTER_MAX_EXT_LIST   64
 
 enum holt_filter_vendor {
