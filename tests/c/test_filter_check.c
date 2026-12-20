@@ -926,22 +926,20 @@ static void test_vendor_unconfigured_reasons(void) {
 	CHECK(strstr(json, "\"configuredCount\":0") != NULL, "configuredCount must be 0");
 	CHECK(strstr(json, "Needs HOLT_PALO_API_URL and HOLT_PALO_API_KEY (NGFW or Panorama XML API)") != NULL, "palo reason");
 	CHECK(strstr(json, "Needs HOLT_ZSCALER_TENANT, HOLT_ZSCALER_CLIENT_ID, HOLT_ZSCALER_CLIENT_SECRET (ZIA API)") != NULL, "zscaler reason");
-	CHECK(strstr(json, "Needs HOLT_WEBSHRINKER_KEY and HOLT_WEBSHRINKER_SECRET (Webshrinker v3)") != NULL, "dnsfilter reason");
-	CHECK(strstr(json, "Needs an Impero tenant and API key; no public categorization endpoint is documented") != NULL, "contentkeeper reason");
+	CHECK(strstr(json, "Needs HOLT_WEBSHRINKER_KEY and HOLT_WEBSHRINKER_SECRET (Webshrinker v3), or HOLT_DNSFILTER_TOKEN (guest lookup)") != NULL, "dnsfilter reason");
+	CHECK(strstr(json, "Needs OpenSSL crypto in the build for the ContentKeeper sync responder") != NULL, "contentkeeper reason");
 	CHECK(strstr(json, "Needs a managed tenant TenantId and UNCL serial") != NULL, "smoothwall reason");
-	CHECK(strstr(json, "No public URL API; Workspace or M365 district integration only") != NULL, "gaggle reason");
+	CHECK(strstr(json, "Needs the Gaggle guest category API to be reachable") != NULL, "gaggle reason");
 	CHECK(strstr(json, "No public API or extension") != NULL, "drewcotech reason");
-	CHECK(strstr(json, "Needs HOLT_HAPARA_EMAIL (a school student address)") != NULL, "hapara reason");
-	CHECK(strstr(json, "Needs a Prisma Access Browser tenant and extension policy; no public categorization API") != NULL, "prisma reason");
-	CHECK(strstr(json, "Needs a Dyknow Cloud district tenant; classroom monitoring extension with no public URL API") != NULL, "dyknow reason");
-	CHECK(strstr(json, "Needs a ClassLink district SSO tenant; roster/analytics platform with no public URL API") != NULL, "classlink reason");
-	CHECK(strstr(json, "Needs a managed Gopher Buddy / GoGuardian Admin tenant; no public categorization API") != NULL, "gopherbuddy reason");
-	CHECK(strstr(json, "Needs an Impero tenant and API key; no public categorization endpoint is documented") != NULL, "impero reason");
-	CHECK(strstr(json, "Needs an IMTLazarus managed district tenant; no public URL categorization API") != NULL, "imtlazarus reason");
-	CHECK(strstr(json, "Needs an InterCLASS Filtering Service tenant; no public URL categorization API") != NULL, "interclass reason");
-	CHECK(strstr(json, "Needs a LoiLo Web Filters school tenant; no public URL categorization API") != NULL, "loilo reason");
-	CHECK(strstr(json, "Needs a Mobile Guardian managed school tenant; no public URL categorization API") != NULL, "mobileguardian reason");
-	CHECK(strstr(json, "Needs a NetSupport / classroom.cloud school tenant; classroom monitoring with no public URL API") != NULL, "netsupport reason");
+	CHECK(strstr(json, "No public categorization API; the extension evaluates teacher-pushed Focus Session lists") != NULL, "hapara reason");
+	CHECK(strstr(json, "Needs a Prisma Access Browser tenant; the talon classifier rejects an inactive credential") != NULL, "prisma reason");
+	CHECK(strstr(json, "No public categorization API; the extension evaluates teacher-pushed local lists") != NULL, "dyknow reason");
+	CHECK(strstr(json, "No public categorization API; the extension posts SSO telemetry only") != NULL, "classlink reason");
+	CHECK(strstr(json, "Needs a GoGuardian Admin tenant; the categories API rejects an unauthenticated request") != NULL, "gopherbuddy reason");
+	CHECK(strstr(json, "No public categorization API; the extension evaluates tutor-pushed lists locally") != NULL, "impero reason");
+	CHECK(strstr(json, "Needs an IMTLazarus district tenant; the endpoint needs a tenant subdomain and device code") != NULL, "imtlazarus reason");
+	CHECK(strstr(json, "Needs an InterCLASS Filtering Service tenant; the endpoint rejects an unauthenticated request") != NULL, "interclass reason");
+	CHECK(strstr(json, "No public categorization API; the extension filters tabs against tutor-pushed lists") != NULL, "netsupport reason");
 }
 
 static void test_category_normalization(void) {
@@ -1027,6 +1025,10 @@ static void test_category_normalization(void) {
 static void test_probe_parsers(void) {
 	holt_filter_result r;
 
+	/* The HTTP vendor parsers live inside the curl guard, so their checks exist only
+	 * in a build with libcurl. The parsers below the guard are plain JSON readers and
+	 * are tested in every build. */
+#if defined(HOLT_HAVE_CURL)
 	// Blocksi
 	memset(&r, 0, sizeof(r));
 	const char *bs_blk = "{\"Category\":206}";
@@ -1165,6 +1167,157 @@ static void test_probe_parsers(void) {
 	const char *hp_empty = "{\"CurrentSessions\":[]}";
 	CHECK_EQ(holt_fp_hapara_parse_state(hp_empty, strlen(hp_empty), &r), 0);
 	CHECK_EQ(r.verdict, HOLT_VERDICT_ALLOW);
+#endif /* HOLT_HAVE_CURL */
+
+	// Gaggle guest category API
+	const char *gg_blk = "{\"category\":\"ADULT_CONTENT\",\"rating\":\"TV_G\"}";
+	CHECK_EQ(holt_fp_gaggle_parse_reply(gg_blk, strlen(gg_blk), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK);
+	CHECK_STR(r.category, "Adult Content");
+	const char *gg_ok = "{\"category\":\"OTHER\"}";
+	CHECK_EQ(holt_fp_gaggle_parse_reply(gg_ok, strlen(gg_ok), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_ALLOW);
+	CHECK_STR(r.category, "Other");
+	const char *gg_rating = "{\"rating\":\"TV_G\"}";
+	CHECK_EQ(holt_fp_gaggle_parse_reply(gg_rating, strlen(gg_rating), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_ALLOW);
+	CHECK_STR(r.category, "Tv G");
+	const char *gg_empty = "{}";
+	CHECK_EQ(holt_fp_gaggle_parse_reply(gg_empty, strlen(gg_empty), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_UNKNOWN);
+	CHECK_STR(r.category, "Unknown");
+
+	// ContentKeeper sync responder
+	const char *ck_ok = "{\"vlan\":0,\"cfgUpd\":1761765028,\"filterMode\":100,\"iLogging\":1,\"status\":9,\"dslCfg\":1}";
+	CHECK_EQ(holt_fp_contentkeeper_parse_reply(ck_ok, strlen(ck_ok), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_ALLOW);
+	CHECK_STR(r.category, "ContentKeeper");
+	const char *ck_blk = "{\"pol\":\"default\",\"catDesc\":\"Adult Content (Global)\",\"redirectUrl\":\"\",\"vlan\":0,\"filterMode\":100,\"iLogging\":1,\"status\":2,\"dslCfg\":1}";
+	CHECK_EQ(holt_fp_contentkeeper_parse_reply(ck_blk, strlen(ck_blk), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK);
+	CHECK_STR(r.category, "Adult Content (Global)");
+	// A host the tenant does not manage still gets blocked, by the global policy.
+	const char *ck_nonmanaged = "{\"pol\":\"default\",\"catDesc\":\"Non-Managed\",\"redirectUrl\":\"\",\"vlan\":0,\"filterMode\":100,\"iLogging\":1,\"status\":2,\"dslCfg\":1}";
+	CHECK_EQ(holt_fp_contentkeeper_parse_reply(ck_nonmanaged, strlen(ck_nonmanaged), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK);
+	CHECK_STR(r.category, "Non-Managed (Global)");
+	// A reply with no category at all is the generic case.
+	const char *ck_nocat = "{\"status\":2}";
+	CHECK_EQ(holt_fp_contentkeeper_parse_reply(ck_nocat, strlen(ck_nocat), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK);
+	CHECK_STR(r.category, "Non-Managed (Global)");
+	const char *ck_junk = "not json at all";
+	CHECK_EQ(holt_fp_contentkeeper_parse_reply(ck_junk, strlen(ck_junk), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_UNKNOWN);
+
+	// DNSFilter guest domain lookup
+	const char *df_ok = "{\"data\":{\"id\":\"\",\"type\":\"domains\",\"attributes\":{\"name\":\"example.com\",\"host\":\"example.com\"},\"relationships\":{\"categories\":{\"data\":[{\"id\":\"19\",\"type\":\"categories\"}]},\"applications\":{\"data\":[]}}}}";
+	CHECK_EQ(holt_fp_dnsfilter_parse_lookup(df_ok, strlen(df_ok), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_ALLOW);
+	CHECK_STR(r.category, "Engineering & Science");
+	const char *df_blk = "{\"data\":{\"id\":\"\",\"type\":\"domains\",\"attributes\":{\"name\":\"pornhub.com\",\"host\":\"pornhub.com\"},\"relationships\":{\"categories\":{\"data\":[{\"id\":\"2\",\"type\":\"categories\"}]},\"applications\":{\"data\":[{\"id\":377,\"name\":\"pornhub\",\"category\":\"BETA\"}]}}}}";
+	CHECK_EQ(holt_fp_dnsfilter_parse_lookup(df_blk, strlen(df_blk), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK);
+	CHECK_STR(r.category, "Adult Content");
+	// A host in several categories lists all of them.
+	const char *df_multi = "{\"data\":{\"id\":\"\",\"type\":\"domains\",\"attributes\":{\"name\":\"github.com\",\"host\":\"github.com\"},\"relationships\":{\"categories\":{\"data\":[{\"id\":\"6\",\"type\":\"categories\"},{\"id\":\"19\",\"type\":\"categories\"}]},\"applications\":{\"data\":[]}}}}";
+	CHECK_EQ(holt_fp_dnsfilter_parse_lookup(df_multi, strlen(df_multi), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_ALLOW);
+	CHECK_STR(r.category, "Automotive, Engineering & Science");
+	// A host the filter does not classify gets a negative id, which is not a block.
+	const char *df_unknown = "{\"data\":{\"id\":\"\",\"type\":\"domains\",\"attributes\":{\"name\":\"nope.example\",\"host\":\"nope.example\"},\"relationships\":{\"categories\":{\"data\":[{\"id\":\"-2\",\"type\":\"categories\"}]},\"applications\":{\"data\":[]}}}}";
+	CHECK_EQ(holt_fp_dnsfilter_parse_lookup(df_unknown, strlen(df_unknown), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_ALLOW);
+	CHECK_STR(r.category, "Category -2");
+	// An empty category list means the host is not in any allow list.
+	const char *df_none = "{\"data\":{\"relationships\":{\"categories\":{\"data\":[]}}}}";
+	CHECK_EQ(holt_fp_dnsfilter_parse_lookup(df_none, strlen(df_none), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK);
+	CHECK_STR(r.category, "Uncategorized");
+	// A reply with no categories at all cannot be read.
+	const char *df_nocat = "{\"data\":{}}";
+	CHECK_EQ(holt_fp_dnsfilter_parse_lookup(df_nocat, strlen(df_nocat), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_UNKNOWN);
+	CHECK_STR(r.category, "Uncategorized");
+
+	// LoiLo fallback categorization. "can" is the block signal, so false means blocked.
+	const char *lo_ok = "{\"url\":\"https://github.com/\",\"can\":true,\"source\":\"Categories\",\"source_type\":\"categories\",\"categorizing\":false,\"categories\":[\"Information Tech\"]}";
+	CHECK_EQ(holt_fp_loilo_parse_reply(lo_ok, strlen(lo_ok), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_ALLOW);
+	CHECK_STR(r.category, "Information Tech");
+	const char *lo_blk = "{\"url\":\"https://pornhub.com/\",\"can\":false,\"source\":\"Categories\",\"source_type\":\"categories\",\"categorizing\":false,\"categories\":[\"Adult\"]}";
+	CHECK_EQ(holt_fp_loilo_parse_reply(lo_blk, strlen(lo_blk), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK);
+	CHECK_STR(r.category, "Adult");
+	// A block with no category of its own is still a block.
+	const char *lo_uncat = "{\"url\":\"https://example.com/\",\"can\":false,\"source\":\"Categories\",\"source_type\":\"categories\",\"categorizing\":false,\"categories\":[\"Uncategorized\"]}";
+	CHECK_EQ(holt_fp_loilo_parse_reply(lo_uncat, strlen(lo_uncat), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK);
+	CHECK_STR(r.category, "Uncategorized");
+	// A judgement that had not finished carries no verdict.
+	const char *lo_pending = "{\"url\":\"https://reddit.com/\",\"can\":false,\"categorizing\":true}";
+	CHECK_EQ(holt_fp_loilo_parse_reply(lo_pending, strlen(lo_pending), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_UNKNOWN);
+	CHECK_STR(r.category, "Categorizing");
+	// An allow with no categories array still reads as an allow.
+	const char *lo_nocat = "{\"url\":\"https://example.com/\",\"can\":true}";
+	CHECK_EQ(holt_fp_loilo_parse_reply(lo_nocat, strlen(lo_nocat), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_ALLOW);
+	CHECK_STR(r.category, "Uncategorized");
+	// A reply with no "can" field cannot be read.
+	const char *lo_nocan = "{\"url\":\"https://example.com/\",\"categories\":[\"Adult\"]}";
+	CHECK_EQ(holt_fp_loilo_parse_reply(lo_nocan, strlen(lo_nocan), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_UNKNOWN);
+	CHECK_STR(r.category, "Uncategorized");
+	// Several categories are joined.
+	const char *lo_multi = "{\"url\":\"https://example.com/\",\"can\":true,\"categorizing\":false,\"categories\":[\"Adult\",\"Social Network\"]}";
+	CHECK_EQ(holt_fp_loilo_parse_reply(lo_multi, strlen(lo_multi), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_ALLOW);
+	CHECK_STR(r.category, "Adult, Social Network");
+	const char *lo_junk = "not json at all";
+	CHECK_EQ(holt_fp_loilo_parse_reply(lo_junk, strlen(lo_junk), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_UNKNOWN);
+}
+
+static void test_crypto_containers(void) {
+	// Standard base64 round trip, including the '=' padding cases.
+	const char *b64_in = "example.com";
+	char b64_out[128];
+	int enc_len = holt_b64_encode((const uint8_t *)b64_in, strlen(b64_in), b64_out, sizeof(b64_out));
+	CHECK(enc_len > 0, "b64 encode failed");
+	CHECK_STR(b64_out, "ZXhhbXBsZS5jb20=");
+
+	uint8_t raw[64];
+	int dec_len = holt_b64_decode("ZXhhbXBsZS5jb20=", 16, raw, sizeof(raw));
+	CHECK_EQ(dec_len, 11);
+	CHECK(memcmp(raw, b64_in, 11) == 0, "b64 decode mismatch");
+
+	// Every byte value must survive the round trip.
+	uint8_t all_bytes[256];
+	for (int i = 0; i < 256; i++) all_bytes[i] = (uint8_t)i;
+	char all_b64[512];
+	int all_len = holt_b64_encode(all_bytes, sizeof(all_bytes), all_b64, sizeof(all_b64));
+	CHECK_EQ(all_len, 344);
+	uint8_t all_back[256];
+	int all_dec = holt_b64_decode(all_b64, (size_t)all_len, all_back, sizeof(all_back));
+	CHECK_EQ(all_dec, 256);
+	CHECK(memcmp(all_bytes, all_back, 256) == 0, "b64 round trip lost bytes");
+
+#if defined(HOLT_HAVE_OPENSSL_CRYPTO)
+	// The ContentKeeper container derives its key with OpenSSL's EVP_BytesToKey, which
+	// starts from an empty digest. A round trip catches a wrong first-round digest.
+	const char *plain = "<a>test@test.com</a><i>1</i><os>1</os><c>example.com</c>";
+	char container[1024];
+	CHECK_EQ(holt_fp_ck_encrypt_container(plain, container, sizeof(container)), 0);
+	CHECK(strncmp(container, "U2FsdGVkX1", 10) == 0, "container must use the Salted__ prefix");
+
+	char decrypted[1024];
+	CHECK_EQ(holt_fp_ck_decrypt_container(container, decrypted, sizeof(decrypted)), 0);
+	CHECK_STR(decrypted, plain);
+
+	// Decoding something that is not a container must fail rather than return garbage.
+	CHECK_EQ(holt_fp_ck_decrypt_container("not-a-container", decrypted, sizeof(decrypted)), -1);
+#endif
 }
 
 static void test_block_detect(void) {
@@ -1405,6 +1558,7 @@ int main(void) {
 	RUN_CASE(test_vendor_unconfigured_reasons);
 	RUN_CASE(test_category_normalization);
 	RUN_CASE(test_probe_parsers);
+	RUN_CASE(test_crypto_containers);
 	RUN_CASE(test_block_detect);
 	RUN_CASE(test_block_detect_civil_corpus);
 	printf("ALL %d CHECKS PASSED\n", g_checks);

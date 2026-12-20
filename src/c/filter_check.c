@@ -1652,10 +1652,16 @@ int holt_filter_vendors_to_json_for_engine(const holt_filter_engine *eng, char *
 	if (eng) {
 		pthread_mutex_lock(&((holt_filter_engine *)eng)->mu);
 		int has_fb = (eng->fallback.active && eng->fallback.ops.check != NULL);
+		int fb_is_cdp = has_fb && eng->fallback.ops.name &&
+		                strcmp(eng->fallback.ops.name, "chrome-cdp") == 0;
 		for (size_t i = 0; i < HOLT_FILTER_VENDOR_COUNT; i++) {
 			const provider_slot *slot = NULL;
 			if (eng->per_vendor[i].active && eng->per_vendor[i].ops.check != NULL) {
 				slot = &eng->per_vendor[i];
+			} else if (fb_is_cdp) {
+				if (holt_filter_cdp_has_vendor(g_vendors[i].slug)) {
+					slot = &eng->fallback;
+				}
 			} else if (has_fb) {
 				slot = &eng->fallback;
 			}
@@ -1814,52 +1820,49 @@ static const char *unconfigured_reason_for_slug(const char *slug) {
 		return "Needs HOLT_ZSCALER_TENANT, HOLT_ZSCALER_CLIENT_ID, HOLT_ZSCALER_CLIENT_SECRET (ZIA API)";
 	}
 	if (strcmp(slug, "dnsfilter") == 0) {
-		return "Needs HOLT_WEBSHRINKER_KEY and HOLT_WEBSHRINKER_SECRET (Webshrinker v3)";
+		return "Needs HOLT_WEBSHRINKER_KEY and HOLT_WEBSHRINKER_SECRET (Webshrinker v3), or HOLT_DNSFILTER_TOKEN (guest lookup)";
 	}
 	if (strcmp(slug, "contentkeeper") == 0) {
-		return "Needs an Impero tenant and API key; no public categorization endpoint is documented";
+		return "Needs OpenSSL crypto in the build for the ContentKeeper sync responder";
 	}
 	if (strcmp(slug, "smoothwall") == 0) {
 		return "Needs a managed tenant TenantId and UNCL serial";
 	}
 	if (strcmp(slug, "gaggle") == 0) {
-		return "No public URL API; Workspace or M365 district integration only";
+		return "Needs the Gaggle guest category API to be reachable";
 	}
 	if (strcmp(slug, "drewcotech-horizon") == 0) {
 		return "No public API or extension";
 	}
 	if (strcmp(slug, "hapara") == 0) {
-		return "Needs HOLT_HAPARA_EMAIL (a school student address)";
+		return "No public categorization API; the extension evaluates teacher-pushed Focus Session lists";
 	}
 	if (strcmp(slug, "prisma") == 0) {
-		return "Needs a Prisma Access Browser tenant and extension policy; no public categorization API";
+		return "Needs a Prisma Access Browser tenant; the talon classifier rejects an inactive credential";
 	}
 	if (strcmp(slug, "dyknow") == 0) {
-		return "Needs a Dyknow Cloud district tenant; classroom monitoring extension with no public URL API";
+		return "No public categorization API; the extension evaluates teacher-pushed local lists";
 	}
 	if (strcmp(slug, "classlink") == 0) {
-		return "Needs a ClassLink district SSO tenant; roster/analytics platform with no public URL API";
+		return "No public categorization API; the extension posts SSO telemetry only";
 	}
 	if (strcmp(slug, "gopherbuddy") == 0) {
-		return "Needs a managed Gopher Buddy / GoGuardian Admin tenant; no public categorization API";
+		return "Needs a GoGuardian Admin tenant; the categories API rejects an unauthenticated request";
 	}
 	if (strcmp(slug, "impero") == 0) {
-		return "Needs an Impero tenant and API key; no public categorization endpoint is documented";
+		return "No public categorization API; the extension evaluates tutor-pushed lists locally";
 	}
 	if (strcmp(slug, "imtlazarus") == 0) {
-		return "Needs an IMTLazarus managed district tenant; no public URL categorization API";
+		return "Needs an IMTLazarus district tenant; the endpoint needs a tenant subdomain and device code";
 	}
 	if (strcmp(slug, "interclass") == 0) {
-		return "Needs an InterCLASS Filtering Service tenant; no public URL categorization API";
-	}
-	if (strcmp(slug, "loilo") == 0) {
-		return "Needs a LoiLo Web Filters school tenant; no public URL categorization API";
+		return "Needs an InterCLASS Filtering Service tenant; the endpoint rejects an unauthenticated request";
 	}
 	if (strcmp(slug, "mobileguardian") == 0) {
 		return "Needs a Mobile Guardian managed school tenant; no public URL categorization API";
 	}
 	if (strcmp(slug, "netsupport") == 0) {
-		return "Needs a NetSupport / classroom.cloud school tenant; classroom monitoring with no public URL API";
+		return "No public categorization API; the extension filters tabs against tutor-pushed lists";
 	}
 	return "No public API";
 }
@@ -2372,9 +2375,17 @@ static int filter_handle_unblocked_route(holt_ctx *h, const holt_http_req *req,
 		memcpy(body_str, req->body, req->body_len);
 		body_str[req->body_len] = '\0';
 
-		static char ext_buf[32][512];
-		static char vendor_buf[24][512];
-		static char url_buf[50][512];
+		char (*ext_buf)[512] = calloc(32, sizeof(*ext_buf));
+		char (*vendor_buf)[512] = calloc(24, sizeof(*vendor_buf));
+		char (*url_buf)[512] = calloc(50, sizeof(*url_buf));
+		if (!ext_buf || !vendor_buf || !url_buf) {
+			free(ext_buf);
+			free(vendor_buf);
+			free(url_buf);
+			free(body_str);
+			holt_http_resp_set_json(resp, 500, "{\"error\":\"out of memory\"}");
+			return 1;
+		}
 		int ext_n = holt_json_get_str_array(body_str, "extensions", ext_buf, 32);
 		int v_n = holt_json_get_str_array(body_str, "vendors", vendor_buf, 24);
 		int url_n = holt_json_get_str_array(body_str, "urls", url_buf, 50);
@@ -2385,10 +2396,16 @@ static int filter_handle_unblocked_route(holt_ctx *h, const holt_http_req *req,
 		free(body_str);
 
 		if (url_n == 0) {
+			free(ext_buf);
+			free(vendor_buf);
+			free(url_buf);
 			holt_http_resp_set_json(resp, 400, "{\"error\":\"missing urls\"}");
 			return 1;
 		}
 		if (!filter_ratelimit_check(h->filters, req->client_ip, nocache, resp)) {
+			free(ext_buf);
+			free(vendor_buf);
+			free(url_buf);
 			return 1;
 		}
 		holt_guard_stat_inc(h->guard, HOLT_GSTAT_UNBLOCKED_CALLS);
@@ -2406,10 +2423,13 @@ static int filter_handle_unblocked_route(holt_ctx *h, const holt_http_req *req,
 			}
 			if (!dup) snprintf(target_vendors[tv_n++], 32, "%.31s", vendor_buf[i]);
 		}
+		free(ext_buf);
+		free(vendor_buf);
 
 		unblocked_candidate *cands = calloc((size_t)url_n, sizeof(*cands));
 		holt_filter_report *rep = calloc(1, sizeof(*rep));
 		if (!cands || !rep) {
+			free(url_buf);
 			free(cands);
 			free(rep);
 			holt_http_resp_set_json(resp, 500, "{\"error\":\"out of memory\"}");
@@ -2446,6 +2466,7 @@ static int filter_handle_unblocked_route(holt_ctx *h, const holt_http_req *req,
 				}
 			}
 		}
+		free(url_buf);
 		free(rep);
 
 		if (valid_n > 1) qsort(cands, valid_n, sizeof(*cands), cmp_unblocked);

@@ -45,6 +45,20 @@ int holt_format_key_pattern(const char *pat, const char *val, char *out, size_t 
 int holt_b64url_encode(const uint8_t *in, size_t in_len, char *out, size_t out_cap);
 int holt_b64url_decode(const char *in, size_t in_len, uint8_t *out, size_t out_cap);
 
+// Standard base64 (RFC 4648 section 4, with '=' padding).
+// Returns output length on success, -1 on buffer overflow or invalid input.
+int holt_b64_encode(const uint8_t *in, size_t in_len, char *out, size_t out_cap);
+int holt_b64_decode(const char *in, size_t in_len, uint8_t *out, size_t out_cap);
+
+// MD5 and AES-256-CBC, available only when the build defines HOLT_HAVE_OPENSSL_CRYPTO.
+// holt_md5 writes 16 bytes. holt_aes_256_cbc runs one block operation with PKCS#7
+// padding handled by the caller, and returns the byte count or -1.
+#if defined(HOLT_HAVE_OPENSSL_CRYPTO)
+int holt_md5(const uint8_t *data, size_t len, uint8_t out[16]);
+int holt_aes_256_cbc(const uint8_t key[32], const uint8_t iv[16], const uint8_t *in,
+                     size_t in_len, uint8_t *out, size_t out_cap, int encrypt);
+#endif
+
 // HS256 JWT helpers.
 int holt_jwt_sign_hs256(const char *payload_json, const char *secret, char *out, size_t out_cap);
 int holt_jwt_verify_hs256(const char *token, const char *secret, char *payload_out,
@@ -109,6 +123,13 @@ const holt_platform_config *holt_find_platform(const holt_ctx *h, const char *id
 // WARP kernel WireGuard tunnel fwmark selector (filter_vendor_probes.c).
 // Returns 0 when disabled or unavailable.
 uint32_t holt_warp_pick_mark(int is_v6);
+
+// Returns 1 when Chrome CDP is configured and reports a loaded extension for vendor_slug.
+int holt_filter_cdp_has_vendor(const char *vendor_slug);
+
+// Offline Smoothwall mini-blocklist lookup (filter_vendor_probes.c).
+// Returns 1 if blocked (cat_out filled), 0 if allowed, -1 if blocklist unavailable.
+int holt_smoothwall_lookup(const char *host, char *cat_out, size_t cat_cap);
 
 // Guard HTTP routes (guard_routes.c): returns 1 when the route was handled.
 int holt_guard_handle_http(holt_ctx *h, const holt_http_req *req, holt_http_resp *resp);

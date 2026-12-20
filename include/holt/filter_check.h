@@ -211,6 +211,7 @@ typedef struct holt_dns_probe_cfg {
 	uint16_t resolver_port;        // 0 defaults to 53
 	int timeout_ms;                // 0 defaults to 800 ms (clamped to 50..5000 ms)
 	int block_on_nxdomain;         // 1 = treat NXDOMAIN (rcode=3) as HOLT_VERDICT_BLOCK
+	int block_on_refused;          // 1 = treat REFUSED (rcode=5) as HOLT_VERDICT_BLOCK, else WARN
 	const char *const *block_ips;  // Optional sinkhole/block-page IPv4 strings
 	size_t block_ip_count;
 	const char *label;             // Optional provider source label (defaults to "dns-probe")

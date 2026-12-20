@@ -65,6 +65,22 @@ else()
   message(STATUS "holt: libcurl not found; HTTP vendor probes disabled")
 endif()
 
+# OpenSSL crypto powers the ContentKeeper sync probe (MD5 key derivation, AES-256-CBC).
+# The existing HOLT_HAVE_OPENSSL macro stays undefined on purpose: it guards the
+# Lightspeed Ed25519 signature check, which has never been live and would turn a
+# signature mismatch into a hard probe failure if it were enabled here.
+find_package(OpenSSL QUIET)
+set(HOLT_SSL_LIBS "")
+set(HOLT_SSL_INCS "")
+if(OPENSSL_FOUND)
+  set(HOLT_SSL_LIBS OpenSSL::Crypto)
+  set(HOLT_SSL_INCS ${OPENSSL_INCLUDE_DIR})
+  target_compile_definitions(holt_flags INTERFACE HOLT_HAVE_OPENSSL_CRYPTO=1)
+  message(STATUS "holt: OpenSSL crypto enabled (${OPENSSL_VERSION})")
+else()
+  message(STATUS "holt: OpenSSL not found; ContentKeeper sync probe disabled")
+endif()
+
 set(HOLT_CORE_SOURCES
   src/c/auth.c
   src/c/bridge_db.c
@@ -100,12 +116,12 @@ add_library(holt STATIC ${HOLT_CORE_SOURCES})
 set_target_properties(holt PROPERTIES OUTPUT_NAME holt)
 target_include_directories(holt
   PUBLIC  ${CMAKE_CURRENT_SOURCE_DIR}/include
-  PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/c ${HOLT_PG_INCS} ${HOLT_CURL_INCS}
+  PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/c ${HOLT_PG_INCS} ${HOLT_CURL_INCS} ${HOLT_SSL_INCS}
 )
 if(HOLT_HAS_HW_APP)
   target_include_directories(holt PUBLIC "${HOLYWISP_DIR}/include")
 endif()
-target_link_libraries(holt PUBLIC holt_flags Threads::Threads ${HOLT_PG_LIBS} ${HOLT_CURL_LIBS} ${CMAKE_DL_LIBS})
+target_link_libraries(holt PUBLIC holt_flags Threads::Threads ${HOLT_PG_LIBS} ${HOLT_CURL_LIBS} ${HOLT_SSL_LIBS} ${CMAKE_DL_LIBS})
 
 # Dynamic module target (`libhw_holt.so`) loaded by holyWisp's `use holt;` via dlopen().
 if(HOLT_HAS_HW_APP)
@@ -113,9 +129,9 @@ if(HOLT_HAS_HW_APP)
   set_target_properties(hw_holt PROPERTIES OUTPUT_NAME hw_holt)
   target_include_directories(hw_holt
     PUBLIC  ${CMAKE_CURRENT_SOURCE_DIR}/include "${HOLYWISP_DIR}/include"
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/c ${HOLT_PG_INCS} ${HOLT_CURL_INCS}
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/c ${HOLT_PG_INCS} ${HOLT_CURL_INCS} ${HOLT_SSL_INCS}
   )
-  target_link_libraries(hw_holt PRIVATE holt_flags Threads::Threads ${HOLT_PG_LIBS} ${HOLT_CURL_LIBS} ${CMAKE_DL_LIBS})
+  target_link_libraries(hw_holt PRIVATE holt_flags Threads::Threads ${HOLT_PG_LIBS} ${HOLT_CURL_LIBS} ${HOLT_SSL_LIBS} ${CMAKE_DL_LIBS})
 endif()
 
 add_executable(holt-standalone src/c/main.c)

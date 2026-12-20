@@ -33,11 +33,21 @@ int holt_fp_palo_parse_response(const char *body, size_t len, holt_filter_result
 int holt_fp_zscaler_parse_lookup(const char *body, size_t len, holt_filter_result *out);
 int holt_fp_webshrinker_parse_response(const char *body, size_t len, holt_filter_result *out);
 int holt_fp_hapara_parse_state(const char *body, size_t len, holt_filter_result *out);
+int holt_fp_gaggle_parse_reply(const char *body, size_t len, holt_filter_result *out);
+int holt_fp_contentkeeper_parse_reply(const char *body, size_t len, holt_filter_result *out);
+int holt_fp_dnsfilter_parse_lookup(const char *body, size_t len, holt_filter_result *out);
+int holt_fp_loilo_parse_reply(const char *body, size_t len, holt_filter_result *out);
 
 /* Helper checks exposed for unit tests. */
 int holt_fp_iboss_is_intrinsic_allow(const char *host);
 int holt_fp_securly_parse_manifest_version(const char *xml, size_t len, char *out, size_t out_cap);
 int holt_fp_lightspeed_verify_reply(const char *body, size_t len);
+
+/* ContentKeeper salted-container helpers, exposed so the fixture tests can check the
+ * encrypt and decrypt round trip without a network call. Both need OpenSSL crypto in
+ * the build and return -1 when it is missing. */
+int holt_fp_ck_encrypt_container(const char *plaintext, char *out, size_t out_cap);
+int holt_fp_ck_decrypt_container(const char *b64, char *out, size_t out_cap);
 
 #ifdef __cplusplus
 }

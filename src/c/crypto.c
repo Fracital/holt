@@ -221,6 +221,132 @@ int holt_ct_equal(const void *a, const void *b, size_t len) {
 	return diff == 0;
 }
 
+// ---- Standard base64 (RFC 4648 section 4, with '=' padding) -------------------------------------
+//
+// The base64url pair above rejects '=' padding and the '+' and '/' characters, so it
+// cannot read a ContentKeeper response, whose payload is standard base64.
+
+static const char B64_ENC[65] =
+	"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+static int b64_std_val(char c) {
+	if (c >= 'A' && c <= 'Z') return c - 'A';
+	if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+	if (c >= '0' && c <= '9') return c - '0' + 52;
+	if (c == '+') return 62;
+	if (c == '/') return 63;
+	return -1;
+}
+
+int holt_b64_encode(const uint8_t *in, size_t in_len, char *out, size_t out_cap) {
+	if (!out || out_cap == 0) return -1;
+	if (in_len > (SIZE_MAX - 2u) / 4u) return -1;
+	size_t full = in_len / 3u;
+	size_t rem_in = in_len % 3u;
+	size_t needed = full * 4u + (rem_in == 0 ? 0u : rem_in + 4u);
+	if (needed >= out_cap || needed > (size_t)INT_MAX) return -1;
+
+	size_t o = 0;
+	size_t i = 0;
+	while (i + 3u <= in_len) {
+		uint32_t v = ((uint32_t)in[i] << 16) | ((uint32_t)in[i + 1] << 8) | (uint32_t)in[i + 2];
+		out[o++] = B64_ENC[(v >> 18) & 0x3fu];
+		out[o++] = B64_ENC[(v >> 12) & 0x3fu];
+		out[o++] = B64_ENC[(v >> 6) & 0x3fu];
+		out[o++] = B64_ENC[v & 0x3fu];
+		i += 3u;
+	}
+	if (rem_in == 1u) {
+		uint32_t v = (uint32_t)in[i] << 16;
+		out[o++] = B64_ENC[(v >> 18) & 0x3fu];
+		out[o++] = B64_ENC[(v >> 12) & 0x3fu];
+		out[o++] = '=';
+		out[o++] = '=';
+	} else if (rem_in == 2u) {
+		uint32_t v = ((uint32_t)in[i] << 16) | ((uint32_t)in[i + 1] << 8);
+		out[o++] = B64_ENC[(v >> 18) & 0x3fu];
+		out[o++] = B64_ENC[(v >> 12) & 0x3fu];
+		out[o++] = B64_ENC[(v >> 6) & 0x3fu];
+		out[o++] = '=';
+	}
+	out[o] = '\0';
+	return (int)o;
+}
+
+int holt_b64_decode(const char *in, size_t in_len, uint8_t *out, size_t out_cap) {
+	if (!in || !out || out_cap == 0) return -1;
+	size_t n = 0;
+	size_t i = 0;
+	while (i < in_len) {
+		int v[4];
+		int got = 0;
+		int pad = 0;
+		while (got < 4 && i < in_len) {
+			char c = in[i++];
+			if (c == '=') {
+				pad++;
+				v[got++] = 0;
+				continue;
+			}
+			if (pad > 0) return -1;
+			int d = b64_std_val(c);
+			if (d < 0) return -1;
+			v[got++] = d;
+		}
+		if (got < 4) {
+			/* Padding may only appear in the final quantum, and only as "=" or "==". */
+			if (pad == 0) return -1;
+		}
+		uint32_t bits = ((uint32_t)v[0] << 18) | ((uint32_t)v[1] << 12) |
+		                ((uint32_t)v[2] << 6) | (uint32_t)v[3];
+		int emit = 3 - pad;
+		if (emit > 0 && n + (size_t)emit > out_cap) return -1;
+		if (emit >= 1) out[n++] = (uint8_t)((bits >> 16) & 0xFFu);
+		if (emit >= 2) out[n++] = (uint8_t)((bits >> 8) & 0xFFu);
+		if (emit >= 3) out[n++] = (uint8_t)(bits & 0xFFu);
+	}
+	return (int)n;
+}
+
+// ---- MD5 and AES-256-CBC (OpenSSL) --------------------------------------------------------------
+//
+// The ContentKeeper sync endpoint uses an OpenSSL-style salted container with an
+// MD5-based key derivation and AES-256-CBC. These helpers live behind
+// HOLT_HAVE_OPENSSL_CRYPTO so a build without OpenSSL keeps the rest of holt intact.
+
+#if defined(HOLT_HAVE_OPENSSL_CRYPTO)
+#include <openssl/evp.h>
+
+int holt_md5(const uint8_t *data, size_t len, uint8_t out[16]) {
+	if (!data || !out) return -1;
+	unsigned int out_len = 0;
+	if (EVP_Digest(data, len, out, &out_len, EVP_md5(), NULL) != 1) return -1;
+	return out_len == 16u ? 0 : -1;
+}
+
+int holt_aes_256_cbc(const uint8_t key[32], const uint8_t iv[16], const uint8_t *in,
+                     size_t in_len, uint8_t *out, size_t out_cap, int encrypt) {
+	if (!key || !iv || !out || out_cap == 0) return -1;
+	if (!in && in_len > 0) return -1;
+	EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
+	if (!ctx) return -1;
+	const EVP_CIPHER *ciph = EVP_aes_256_cbc();
+	int rc = -1;
+	if (EVP_CipherInit_ex(ctx, ciph, NULL, key, iv, encrypt ? 1 : 0) != 1) goto done;
+	EVP_CIPHER_CTX_set_padding(ctx, 0);
+	int len = 0;
+	if (EVP_CipherUpdate(ctx, out, &len, in, (int)in_len) != 1) goto done;
+	int total = len;
+	if (EVP_CipherFinal_ex(ctx, out + total, &len) != 1) goto done;
+	total += len;
+	if ((size_t)total > out_cap) goto done;
+	rc = total;
+done:
+	EVP_CIPHER_CTX_free(ctx);
+	return rc;
+}
+#endif /* HOLT_HAVE_OPENSSL_CRYPTO */
+
 // ---- Base64url (no padding) ------------------------------------------------------------------
 
 static const char B64URL_ENC[65] =

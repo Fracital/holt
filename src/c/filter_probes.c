@@ -40,6 +40,7 @@ typedef struct dns_probe_state {
 	uint16_t resolver_port;
 	int timeout_ms;
 	int block_on_nxdomain;
+	int block_on_refused;
 	uint32_t *block_ips; // Host byte order
 	size_t block_ip_count;
 	char label[32];
@@ -339,8 +340,13 @@ static int dns_probe_check(void *ud, const holt_filter_vendor_info *info,
 		return 0;
 	}
 	if (rcode == 5u) { // REFUSED
-		out->verdict = HOLT_VERDICT_BLOCK;
-		snprintf(out->category, sizeof(out->category), "DNS REFUSED block");
+		if (st->block_on_refused) {
+			out->verdict = HOLT_VERDICT_BLOCK;
+			snprintf(out->category, sizeof(out->category), "DNS REFUSED block");
+		} else {
+			out->verdict = HOLT_VERDICT_WARN;
+			snprintf(out->category, sizeof(out->category), "DNS REFUSED");
+		}
 		return 0;
 	}
 	if (rcode != 0u) {
@@ -403,6 +409,7 @@ int holt_filter_register_dns_probe(holt_filter_engine *eng, const char *vendor_s
 	if (to > DNS_MAX_TO) to = DNS_MAX_TO;
 	st->timeout_ms = to;
 	st->block_on_nxdomain = cfg->block_on_nxdomain ? 1 : 0;
+	st->block_on_refused = cfg->block_on_refused ? 1 : 0;
 	snprintf(st->label, sizeof(st->label), "%s",
 	         (cfg->label && cfg->label[0]) ? cfg->label : "dns-probe");
 	st->transport = cfg->transport;

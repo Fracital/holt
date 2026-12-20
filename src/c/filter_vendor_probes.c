@@ -161,6 +161,571 @@ uint32_t holt_warp_pick_mark(int is_v6) {
 	return mark;
 }
 
+static const char *json_find_key_value(const char *json, const char *key) {
+	char pat[64];
+	int pn = snprintf(pat, sizeof(pat), "\"%s\"", key);
+	if (pn <= 0 || (size_t)pn >= sizeof(pat)) return NULL;
+	const char *search = json;
+	while ((search = strstr(search, pat)) != NULL) {
+		const char *p = search + (size_t)pn;
+		while (*p && isspace((unsigned char)*p)) p++;
+		if (*p == ':') {
+			p++;
+			while (*p && isspace((unsigned char)*p)) p++;
+			return p;
+		}
+		search += (size_t)pn;
+	}
+	return NULL;
+}
+
+static int json_find_int_key(const char *json, const char *key, int allow_array, int *out) {
+	const char *p = json_find_key_value(json, key);
+	if (!p) return -1;
+	if (allow_array && *p == '[') {
+		p++;
+		while (*p && isspace((unsigned char)*p)) p++;
+	}
+	if (*p == '-' || isdigit((unsigned char)*p)) {
+		char *end = NULL;
+		long v = strtol(p, &end, 10);
+		if (end != p) {
+			*out = (int)v;
+			return 0;
+		}
+	}
+	return -1;
+}
+
+static int json_find_bool_key(const char *json, const char *key, int *out) {
+	const char *p = json_find_key_value(json, key);
+	if (!p) return -1;
+	if (strncmp(p, "true", 4) == 0) {
+		*out = 1;
+		return 0;
+	}
+	if (strncmp(p, "false", 5) == 0) {
+		*out = 0;
+		return 0;
+	}
+	return -1;
+}
+
+/* Copies the string elements of a JSON array into out, joined with ", ". Returns 0 when the
+ * key holds an array with at least one string, -1 when the key is missing or holds something
+ * else. An empty array is not an error, it leaves out empty and returns 0. */
+static int json_find_str_array(const char *json, const char *key, char *out, size_t out_cap) {
+	if (!out || out_cap == 0) return -1;
+	out[0] = '\0';
+	const char *p = json_find_key_value(json, key);
+	if (!p || *p != '[') return -1;
+	p++;
+	size_t n = 0;
+	int found = 0;
+	while (*p) {
+		while (*p && isspace((unsigned char)*p)) p++;
+		if (*p == ']') break;
+		if (*p != '"') {
+			/* A non-string element means this is not the array shape we expect. */
+			out[0] = '\0';
+			return -1;
+		}
+		p++;
+		char item[128];
+		size_t m = 0;
+		while (*p && *p != '"' && m + 1u < sizeof(item)) {
+			if (*p == '\\' && p[1]) {
+				p++;
+				if (*p == 'n' || *p == 'r' || *p == 't') item[m++] = ' ';
+				else item[m++] = *p;
+				p++;
+			} else {
+				item[m++] = *p++;
+			}
+		}
+		item[m] = '\0';
+		if (*p != '"') {
+			out[0] = '\0';
+			return -1;
+		}
+		p++;
+		found = 1;
+		if (n + 1u < out_cap) {
+			int written = snprintf(out + n, out_cap - n, "%s%s", n > 0 ? ", " : "", item);
+			if (written < 0) break;
+			n += (size_t)written;
+		}
+		while (*p && isspace((unsigned char)*p)) p++;
+		if (*p == ',') p++;
+	}
+	return found ? 0 : -1;
+}
+
+static int json_find_str_after(const char *json, const char *key, char *out, size_t out_cap) {
+	if (!out || out_cap == 0) return -1;
+	const char *p = json_find_key_value(json, key);
+	if (!p || *p != '"') return -1;
+	p++;
+	size_t n = 0;
+	while (*p && *p != '"' && n + 1u < out_cap) {
+		if (*p == '\\' && p[1]) {
+			p++;
+			if (*p == 'n' || *p == 'r' || *p == 't') out[n++] = ' ';
+			else out[n++] = *p;
+			p++;
+		} else {
+			out[n++] = *p++;
+		}
+	}
+	out[n] = '\0';
+	return n > 0 ? 0 : -1;
+}
+
+/* ---- Gaggle, ContentKeeper and DNSFilter parsers ---------------------------------------- */
+
+/* ---- Gaggle (public guest category API) ------------------------------------------------------- */
+
+/* The guest header value ships inside the Gaggle client itself and grants nothing beyond a
+ * category lookup. It is not a tenant credential. */
+#define GAGGLE_GUEST_AUTH "MzAwNTU5OTg6NjNjNjBmOTQtNGQyZC00MWRhLWE0ZWQtOWY2NTA2NTVjNWUy"
+
+static const char *const GAGGLE_BLOCKED_CATS[] = {
+	"ADULT_CONTENT", "PORNOGRAPHY", "VIOLENCE", "DRUGS", "WEAPONS", "GAMBLING",
+	"HATE_SPEECH", "PHISHING", "MALWARE", "PROXY_VPN", "SELF_HARM",
+	"EATING_DISORDER", "BULLYING", "DEPRESSION", "ALCOHOL", "TOBACCO",
+};
+
+static int gaggle_is_blocked_cat(const char *raw) {
+	if (!raw) return 0;
+	for (size_t i = 0; i < sizeof(GAGGLE_BLOCKED_CATS) / sizeof(GAGGLE_BLOCKED_CATS[0]); i++) {
+		if (strcmp(raw, GAGGLE_BLOCKED_CATS[i]) == 0) return 1;
+	}
+	return 0;
+}
+
+/* "ADULT_CONTENT" reads as "Adult Content": lowercase, underscores to spaces, then each word
+ * starts with an upper-case letter. */
+static void gaggle_display_cat(const char *raw, char *out, size_t out_cap) {
+	if (!out || out_cap == 0) return;
+	out[0] = '\0';
+	if (!raw || !raw[0]) return;
+	size_t n = 0;
+	int at_word_start = 1;
+	for (const char *p = raw; *p && n + 1u < out_cap; p++) {
+		char c = *p;
+		if (c == '_') {
+			c = ' ';
+			at_word_start = 1;
+		} else if (c >= 'A' && c <= 'Z') {
+			c = (char)(c - 'A' + 'a');
+			if (at_word_start) {
+				c = (char)(c - 'a' + 'A');
+				at_word_start = 0;
+			}
+		} else {
+			at_word_start = 0;
+		}
+		out[n++] = c;
+	}
+	out[n] = '\0';
+}
+
+
+int holt_fp_gaggle_parse_reply(const char *body, size_t len, holt_filter_result *out) {
+	if (!body || len == 0 || !out) return -1;
+	char buf[2048];
+	size_t n = len < sizeof(buf) - 1u ? len : sizeof(buf) - 1u;
+	memcpy(buf, body, n);
+	buf[n] = '\0';
+
+	char raw[128];
+	if (json_find_str_after(buf, "category", raw, sizeof(raw)) != 0) {
+		/* A reply without a category still carries a rating, which is the weaker signal. */
+		if (json_find_str_after(buf, "rating", raw, sizeof(raw)) != 0) {
+			snprintf(out->category, sizeof(out->category), "Unknown");
+			out->verdict = HOLT_VERDICT_UNKNOWN;
+			return 0;
+		}
+	}
+
+	char display[128];
+	gaggle_display_cat(raw, display, sizeof(display));
+	snprintf(out->category, sizeof(out->category), "%s",
+	         display[0] ? display : "Unknown");
+	out->verdict = gaggle_is_blocked_cat(raw) ? HOLT_VERDICT_BLOCK : HOLT_VERDICT_ALLOW;
+	return 0;
+}
+
+int holt_fp_contentkeeper_parse_reply(const char *body, size_t len, holt_filter_result *out) {
+	if (!body || len == 0 || !out) return -1;
+	char buf[2048];
+	size_t n = len < sizeof(buf) - 1u ? len : sizeof(buf) - 1u;
+	memcpy(buf, body, n);
+	buf[n] = '\0';
+
+	int status = 0;
+	if (json_find_int_key(buf, "status", 0, &status) != 0) {
+		snprintf(out->category, sizeof(out->category), "Uncategorized");
+		out->verdict = HOLT_VERDICT_UNKNOWN;
+		return 0;
+	}
+
+	char cat[128];
+	if (json_find_str_after(buf, "catDesc", cat, sizeof(cat)) != 0) cat[0] = '\0';
+	/* A reply with no catDesc means the responder has no opinion on the category, which
+	 * the reference checker reads as the generic "ContentKeeper". */
+	if (!cat[0]) snprintf(cat, sizeof(cat), "ContentKeeper");
+
+	/* status 2 is the block signal. The responder sends "Non-Managed" for a host that is
+	 * not covered by the tenant's own policy but is blocked globally. */
+	if (status == 2) {
+		out->verdict = HOLT_VERDICT_BLOCK;
+		snprintf(out->category, sizeof(out->category), "%s",
+		         (strcmp(cat, "Non-Managed") == 0 || strcmp(cat, "ContentKeeper") == 0)
+		             ? "Non-Managed (Global)"
+		             : cat);
+		return 0;
+	}
+
+	out->verdict = HOLT_VERDICT_ALLOW;
+	snprintf(out->category, sizeof(out->category), "%s", cat);
+	return 0;
+}
+
+/* ---- DNSFilter (guest domain lookup, token gated) --------------------------------------------- */
+
+static const char *dnsfilter_cat_name(int id) {
+	switch (id) {
+	case 1: return "Abortion";
+	case 2: return "Adult Content";
+	case 3: return "Alcohol";
+	case 4: return "Arts & Entertainment";
+	case 5: return "Auctions";
+	case 6: return "Automotive";
+	case 7: return "Blogs";
+	case 8: return "Business Services";
+	case 9: return "Chat";
+	case 10: return "Chemical & Biological Weapons";
+	case 11: return "Child Abuse";
+	case 12: return "Computing & Internet";
+	case 13: return "Criminal Activity";
+	case 14: return "Cult & Occult";
+	case 15: return "Dating & Personals";
+	case 16: return "Drugs";
+	case 17: return "Education";
+	case 18: return "Email";
+	case 19: return "Engineering & Science";
+	case 20: return "Entertainment";
+	case 21: return "Fashion & Beauty";
+	case 22: return "Finance";
+	case 23: return "Food & Dining";
+	case 24: return "Gambling";
+	case 25: return "Games";
+	case 26: return "Government";
+	case 27: return "Hacking";
+	case 28: return "Health & Fitness";
+	case 29: return "Hobbies & Recreation";
+	case 30: return "Home & Garden";
+	case 31: return "Humor";
+	case 32: return "Illegal Downloads";
+	case 33: return "Image Search";
+	case 34: return "Information Technology";
+	case 35: return "Job Search";
+	case 36: return "Legal";
+	case 37: return "Marijuana";
+	case 38: return "Media Sharing";
+	case 39: return "Military";
+	case 40: return "Music";
+	case 41: return "News & Media";
+	case 42: return "Non-profits & Advocacy";
+	case 43: return "Nudity";
+	case 44: return "Online Shopping";
+	case 45: return "P2P";
+	case 46: return "Parked Domains";
+	case 47: return "Personal Finance";
+	case 48: return "Personal Websites";
+	case 49: return "Phishing & Fraud";
+	case 50: return "Photo Sharing";
+	case 51: return "Political";
+	case 52: return "Pornography";
+	case 53: return "Proxy & Filter Avoidance";
+	case 54: return "Real Estate";
+	case 55: return "Reference";
+	case 56: return "Religion";
+	case 57: return "Safe for Kids";
+	case 58: return "Search Engines";
+	case 59: return "Social Networking";
+	case 60: return "Software Downloads";
+	case 61: return "Sports";
+	case 62: return "Streaming Media";
+	case 63: return "Tobacco";
+	case 64: return "Travel";
+	case 65: return "Violence";
+	case 66: return "Weapons";
+	case 67: return "Webmail";
+	case 68: return "Unknown";
+	case 69: return "Not Rated";
+	default: return NULL;
+	}
+}
+
+/* The blocked set comes from the DNSFilter category list: adult, drugs, weapons, gambling,
+ * violence and the other policy categories the product blocks by default. */
+static int dnsfilter_is_blocked_cat(int id) {
+	switch (id) {
+	case 2: case 10: case 11: case 13: case 14: case 16: case 24: case 27: case 32:
+	case 37: case 43: case 45: case 49: case 52: case 53: case 65: case 66:
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+int holt_fp_dnsfilter_parse_lookup(const char *body, size_t len, holt_filter_result *out) {
+	if (!body || len == 0 || !out) return -1;
+	char buf[4096];
+	size_t n = len < sizeof(buf) - 1u ? len : sizeof(buf) - 1u;
+	memcpy(buf, body, n);
+	buf[n] = '\0';
+
+	/* The categories live in data.relationships.categories.data as a list of id strings.
+	 * An empty list means the host matched no category, which the reference checker treats
+	 * as a block. */
+	const char *p = json_find_key_value(buf, "categories");
+	if (!p) {
+		snprintf(out->category, sizeof(out->category), "Uncategorized");
+		out->verdict = HOLT_VERDICT_UNKNOWN;
+		return 0;
+	}
+	const char *d = json_find_key_value(p, "data");
+	if (!d) {
+		snprintf(out->category, sizeof(out->category), "Uncategorized");
+		out->verdict = HOLT_VERDICT_UNKNOWN;
+		return 0;
+	}
+	p = d;
+	if (*p != '[') {
+		snprintf(out->category, sizeof(out->category), "Uncategorized");
+		out->verdict = HOLT_VERDICT_UNKNOWN;
+		return 0;
+	}
+
+	int ids[64];
+	int count = 0;
+	int blocked = 0;
+	const char *q = p;
+	while ((q = strstr(q, "\"id\"")) != NULL) {
+		q += 4;
+		while (*q && isspace((unsigned char)*q)) q++;
+		if (*q != ':') break;
+		q++;
+		while (*q && isspace((unsigned char)*q)) q++;
+		if (*q != '"') break;
+		q++;
+		char *end = NULL;
+		long v = strtol(q, &end, 10);
+		if (end == q) break;
+		if (count < (int)(sizeof(ids) / sizeof(ids[0]))) {
+			ids[count++] = (int)v;
+			if (dnsfilter_is_blocked_cat((int)v)) blocked = 1;
+		}
+		q = end;
+	}
+
+	if (count == 0) {
+		out->verdict = HOLT_VERDICT_BLOCK;
+		snprintf(out->category, sizeof(out->category), "Uncategorized");
+		return 0;
+	}
+
+	char cat[128];
+	size_t o = 0;
+	cat[0] = '\0';
+	for (int i = 0; i < count && o + 1u < sizeof(cat); i++) {
+		const char *name = dnsfilter_cat_name(ids[i]);
+		char fallback[32];
+		if (!name) {
+			/* An id with no table entry is a category holt has not seen, and the reference
+			 * checker names it after its number rather than dropping it. */
+			snprintf(fallback, sizeof(fallback), "Category %d", ids[i]);
+			name = fallback;
+		}
+		int written = snprintf(cat + o, sizeof(cat) - o, "%s%s", i > 0 ? ", " : "", name);
+		if (written < 0) break;
+		o += (size_t)written;
+	}
+	snprintf(out->category, sizeof(out->category), "%s", cat[0] ? cat : "Uncategorized");
+	out->verdict = blocked ? HOLT_VERDICT_BLOCK : HOLT_VERDICT_ALLOW;
+	return 0;
+}
+
+/* ---- LoiLo Web Filters (public fallback categorization) -------------------------------------- */
+
+/* The fallback endpoint answers with one of three shapes:
+ *   {"url":"...","can":true,"source":"Categories","source_type":"categories",
+ *    "categorizing":false,"categories":["Information Tech"]}
+ *   {"url":"...","can":false,"categorizing":true}
+ *   {"url":"...","can":false,"source":"Categories",...,"categories":["Uncategorized"]}
+ *
+ * "can" is the block signal and false means blocked, which is the opposite of what the field
+ * name suggests. A "categorizing":true body means the judgement had not finished, so there is
+ * no verdict to report.
+ *
+ * The parser reads plain JSON and needs no crypto, so it lives outside the OpenSSL guard and
+ * stays testable in a build without libcrypto. */
+int holt_fp_loilo_parse_reply(const char *body, size_t len, holt_filter_result *out) {
+	if (!body || !out) return -1;
+	(void)len;
+
+	int can = 0;
+	if (json_find_bool_key(body, "can", &can) != 0) {
+		out->verdict = HOLT_VERDICT_UNKNOWN;
+		snprintf(out->category, sizeof(out->category), "Uncategorized");
+		return 0;
+	}
+
+	int categorizing = 0;
+	if (json_find_bool_key(body, "categorizing", &categorizing) == 0 && categorizing) {
+		out->verdict = HOLT_VERDICT_UNKNOWN;
+		snprintf(out->category, sizeof(out->category), "Categorizing");
+		return 0;
+	}
+
+	char cats[128];
+	if (json_find_str_array(body, "categories", cats, sizeof(cats)) != 0) cats[0] = '\0';
+
+	out->verdict = can ? HOLT_VERDICT_ALLOW : HOLT_VERDICT_BLOCK;
+	snprintf(out->category, sizeof(out->category), "%s", cats[0] ? cats : "Uncategorized");
+	return 0;
+}
+
+/* The public key identifies the ContentKeeper client, and the password is the fixed string
+ * the client ships with. */
+#define CK_PUBLIC_KEY  "ycyxT-S"
+#define CK_PASSWORD    "fZHBT]4Jt]&BF*<hp'&Q"
+#define CK_SERVER      "http://c93600.pa.ep.contentkeeper.net"
+
+#if defined(HOLT_HAVE_OPENSSL_CRYPTO)
+
+/* OpenSSL's EVP_BytesToKey with MD5 and no passphrase: digest = MD5(digest || password || salt),
+ * repeated until 48 bytes are collected, then key = bytes 0-31 and iv = bytes 32-47. */
+static int ck_derive_key_iv(const uint8_t *password, size_t password_len,
+                             const uint8_t salt[8], uint8_t key[32], uint8_t iv[16]) {
+	/* OpenSSL's EVP_BytesToKey starts from an empty digest, so the first round hashes
+	 * the password and the salt only. Starting from 16 zero bytes yields a different
+	 * key and the responder's reply decrypts to garbage. */
+	uint8_t digest[16] = { 0 };
+	size_t digest_len = 0;
+	uint8_t derived[48];
+	size_t have = 0;
+	while (have < sizeof(derived)) {
+		uint8_t *buf = derived + have;
+		size_t room = sizeof(derived) - have;
+		if (room > 16u) room = 16u;
+		uint8_t block[16 + 64 + 8];
+		size_t bl = 0;
+		memcpy(block, digest, digest_len);
+		bl += digest_len;
+		memcpy(block + bl, password, password_len);
+		bl += password_len;
+		memcpy(block + bl, salt, 8u);
+		bl += 8u;
+		if (holt_md5(block, bl, digest) != 0) return -1;
+		digest_len = 16u;
+		memcpy(buf, digest, room);
+		have += room;
+	}
+	memcpy(key, derived, 32u);
+	memcpy(iv, derived + 32u, 16u);
+	holt_secure_zero(derived, sizeof(derived));
+	return 0;
+}
+
+/* Packs a plaintext into the OpenSSL salted container: "Salted__" || salt || AES-256-CBC(plaintext),
+ * then standard base64. Returns 0 on success, -1 on failure. */
+int holt_fp_ck_encrypt_container(const char *plaintext, char *out, size_t out_cap) {
+	if (!plaintext || !out || out_cap == 0) return -1;
+	uint8_t salt[8];
+	if (holt_rand_bytes(salt, sizeof(salt)) != 0) return -1;
+
+	uint8_t password[64];
+	size_t password_len = strlen(CK_PASSWORD) + strlen(CK_PUBLIC_KEY);
+	if (password_len >= sizeof(password)) return -1;
+	memcpy(password, CK_PASSWORD, strlen(CK_PASSWORD));
+	memcpy(password + strlen(CK_PASSWORD), CK_PUBLIC_KEY, strlen(CK_PUBLIC_KEY));
+
+	uint8_t key[32];
+	uint8_t iv[16];
+	if (ck_derive_key_iv(password, password_len, salt, key, iv) != 0) return -1;
+
+	size_t plain_len = strlen(plaintext);
+	uint8_t padded[512];
+	if (plain_len + 16u >= sizeof(padded)) return -1;
+	memcpy(padded, plaintext, plain_len);
+	size_t pad = 16u - (plain_len % 16u);
+	memset(padded + plain_len, (int)pad, pad);
+	size_t padded_len = plain_len + pad;
+
+	uint8_t cipher[512];
+	int clen = holt_aes_256_cbc(key, iv, padded, padded_len, cipher, sizeof(cipher), 1);
+	if (clen <= 0) return -1;
+
+	uint8_t container[8 + 8 + 512];
+	memcpy(container, "Salted__", 8u);
+	memcpy(container + 8, salt, 8u);
+	memcpy(container + 16, cipher, (size_t)clen);
+
+	if (holt_b64_encode(container, 16u + (size_t)clen, out, out_cap) < 0) return -1;
+	holt_secure_zero(password, sizeof(password));
+	holt_secure_zero(key, sizeof(key));
+	holt_secure_zero(iv, sizeof(iv));
+	return 0;
+}
+
+/* Unpacks the same container and returns the plaintext, or -1 when the body is not a valid
+ * salted blob. */
+int holt_fp_ck_decrypt_container(const char *b64, char *out, size_t out_cap) {
+	if (!b64 || !out || out_cap == 0) return -1;
+	uint8_t raw[1024];
+	int rlen = holt_b64_decode(b64, strlen(b64), raw, sizeof(raw));
+	if (rlen < 16 + 16) return -1;
+	if (memcmp(raw, "Salted__", 8u) != 0) return -1;
+
+	uint8_t password[64];
+	size_t password_len = strlen(CK_PASSWORD) + strlen(CK_PUBLIC_KEY);
+	if (password_len >= sizeof(password)) return -1;
+	memcpy(password, CK_PASSWORD, strlen(CK_PASSWORD));
+	memcpy(password + strlen(CK_PASSWORD), CK_PUBLIC_KEY, strlen(CK_PUBLIC_KEY));
+
+	uint8_t key[32];
+	uint8_t iv[16];
+	if (ck_derive_key_iv(password, password_len, raw + 8, key, iv) != 0) return -1;
+
+	uint8_t plain[1024];
+	int plen = holt_aes_256_cbc(key, iv, raw + 16, (size_t)(rlen - 16), plain, sizeof(plain), 0);
+	if (plen <= 0 || plen > (int)sizeof(plain)) return -1;
+
+	uint8_t pad = plain[plen - 1];
+	if (pad == 0 || pad > 16 || (size_t)pad > (size_t)plen) return -1;
+	for (int i = 0; i < (int)pad; i++) {
+		if (plain[plen - 1 - i] != pad) return -1;
+	}
+	size_t text_len = (size_t)plen - pad;
+	if (text_len >= out_cap) return -1;
+	memcpy(out, plain, text_len);
+	out[text_len] = '\0';
+	holt_secure_zero(password, sizeof(password));
+	holt_secure_zero(key, sizeof(key));
+	holt_secure_zero(iv, sizeof(iv));
+	holt_secure_zero(plain, sizeof(plain));
+	return 0;
+}
+
+#endif /* HOLT_HAVE_OPENSSL_CRYPTO */
+
+
+
+
 #ifdef HOLT_HAVE_CURL
 #include <curl/curl.h>
 #include <time.h>
@@ -431,6 +996,20 @@ static size_t write_cb(void *ptr, size_t size, size_t nmemb, void *ud) {
 	return total;
 }
 
+static void apply_mullvad_proxy(CURL *curl, const char *url, int use_warp) {
+	if (!curl || !use_warp || !url) return;
+	const char *proxy = getenv("HOLT_MULLVAD_SOCKS5");
+	if (!proxy || !proxy[0]) return;
+	/* Never route loopback CDP/local traffic through an external SOCKS5 proxy. */
+	if (strncmp(url, "http://127.0.0.1", 16) == 0 ||
+	    strncmp(url, "http://localhost", 16) == 0 ||
+	    strncmp(url, "ws://127.0.0.1", 14) == 0 ||
+	    strncmp(url, "ws://localhost", 14) == 0) {
+		return;
+	}
+	curl_easy_setopt(curl, CURLOPT_PROXY, proxy);
+}
+
 static int http_get_text_status(const char *url, const char *accept_hdr, const char *extra_hdr,
                                 const char *user_agent, int use_warp, long timeout_ms,
                                 long *status_out, char *out, size_t out_cap) {
@@ -465,6 +1044,7 @@ static int http_get_text_status(const char *url, const char *accept_hdr, const c
 	                 (user_agent && user_agent[0]) ? user_agent : PROBE_DEFAULT_UA);
 	if (use_warp) {
 		curl_easy_setopt(curl, CURLOPT_SOCKOPTFUNCTION, warp_sockopt_cb);
+		apply_mullvad_proxy(curl, url, use_warp);
 	}
 	if (g_curl_share) {
 		curl_easy_setopt(curl, CURLOPT_SHARE, g_curl_share);
@@ -541,6 +1121,7 @@ static int http_post_json_hdr(const char *url, const char *json_body, const char
 	curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
 	curl_easy_setopt(curl, CURLOPT_USERAGENT, PROBE_DEFAULT_UA);
 	curl_easy_setopt(curl, CURLOPT_SOCKOPTFUNCTION, warp_sockopt_cb);
+	apply_mullvad_proxy(curl, url, 1);
 	if (g_curl_share) {
 		curl_easy_setopt(curl, CURLOPT_SHARE, g_curl_share);
 	}
@@ -565,75 +1146,6 @@ static int http_post_json(const char *url, const char *json_body, char *out, siz
 	return http_post_json_hdr(url, json_body, NULL, "Content-Type: application/json", out, out_cap);
 }
 
-static const char *json_find_key_value(const char *json, const char *key) {
-	char pat[64];
-	int pn = snprintf(pat, sizeof(pat), "\"%s\"", key);
-	if (pn <= 0 || (size_t)pn >= sizeof(pat)) return NULL;
-	const char *search = json;
-	while ((search = strstr(search, pat)) != NULL) {
-		const char *p = search + (size_t)pn;
-		while (*p && isspace((unsigned char)*p)) p++;
-		if (*p == ':') {
-			p++;
-			while (*p && isspace((unsigned char)*p)) p++;
-			return p;
-		}
-		search += (size_t)pn;
-	}
-	return NULL;
-}
-
-static int json_find_int_key(const char *json, const char *key, int allow_array, int *out) {
-	const char *p = json_find_key_value(json, key);
-	if (!p) return -1;
-	if (allow_array && *p == '[') {
-		p++;
-		while (*p && isspace((unsigned char)*p)) p++;
-	}
-	if (*p == '-' || isdigit((unsigned char)*p)) {
-		char *end = NULL;
-		long v = strtol(p, &end, 10);
-		if (end != p) {
-			*out = (int)v;
-			return 0;
-		}
-	}
-	return -1;
-}
-
-static int json_find_bool_key(const char *json, const char *key, int *out) {
-	const char *p = json_find_key_value(json, key);
-	if (!p) return -1;
-	if (strncmp(p, "true", 4) == 0) {
-		*out = 1;
-		return 0;
-	}
-	if (strncmp(p, "false", 5) == 0) {
-		*out = 0;
-		return 0;
-	}
-	return -1;
-}
-
-static int json_find_str_after(const char *json, const char *key, char *out, size_t out_cap) {
-	if (!out || out_cap == 0) return -1;
-	const char *p = json_find_key_value(json, key);
-	if (!p || *p != '"') return -1;
-	p++;
-	size_t n = 0;
-	while (*p && *p != '"' && n + 1u < out_cap) {
-		if (*p == '\\' && p[1]) {
-			p++;
-			if (*p == 'n' || *p == 'r' || *p == 't') out[n++] = ' ';
-			else out[n++] = *p;
-			p++;
-		} else {
-			out[n++] = *p++;
-		}
-	}
-	out[n] = '\0';
-	return n > 0 ? 0 : -1;
-}
 
 /* ---- Blocksi Web & Blocksi AI ----------------------------------------------------------------- */
 
@@ -4266,16 +4778,45 @@ static int ci_strstr_bounded(const char *hay, size_t hay_len, const char *needle
 	return 0;
 }
 
+typedef struct cdp_ext_id_map {
+	const char *slug;
+	const char *webstore_id;
+	const char *devbox_id;
+} cdp_ext_id_map;
+
+static const cdp_ext_id_map k_cdp_ext_ids[] = {
+	{ "goguardian",    "haldlgldplgnggkjaafhelgiaglafanh", "haldlgldplgnggkjaafhelgiaglafanh" },
+	{ "contentkeeper", "odoanpnonilogofggaohhkdkdgbhdljp", "ecfghnnahdkcnijjcljhkhimmeeenmgo" },
+	{ "smoothwall",    "jbldkhfglmgeihlcaeliadhipokhocnm", "jphbjkefmleedggacifbdejilnpomlni" },
+	{ "lanschool",     "honjcnefekfnompampcpmcdadibmjhlk", "gpghimehmhgbemdmkcfmmhihbhegclai" },
+	{ "sophos",        "lkffbjbdklhachngaoeelmcgijmlicph", "fbjmpelcadlnjklnpacbfcbphhhegkne" },
+	{ "symantec",      "iolbmilfmmnjgokbpioleboailbcggdo", "hjfbbpbjjjdaaajlhkmlcllpifofkdhl" },
+	{ "symantec-bp",   "hielpjjagjimpgppnopiibaefhfpbpfn", "kgfpebfhbknlmnmaebjcedjdoamdgcfd" },
+	{ "iboss",         "mkhjobnjhllkhekbbedlkmgcglgaeidc", "aaiiodnclkalgndhiahjplmbojmnfodj" },
+};
+
 static int cdp_has_vendor_extension(const char *list_json, const char *vendor_slug) {
 	if (!list_json || !vendor_slug || !vendor_slug[0]) return 0;
+	const char *ws_id = NULL;
+	const char *db_id = NULL;
+	for (size_t i = 0; i < sizeof(k_cdp_ext_ids) / sizeof(k_cdp_ext_ids[0]); i++) {
+		if (strcmp(k_cdp_ext_ids[i].slug, vendor_slug) == 0) {
+			ws_id = k_cdp_ext_ids[i].webstore_id;
+			db_id = k_cdp_ext_ids[i].devbox_id;
+			break;
+		}
+	}
 	const char *p = list_json;
 	while ((p = strchr(p, '{')) != NULL) {
 		const char *end = strchr(p, '}');
 		if (!end) break;
 		size_t obj_len = (size_t)(end - p + 1);
-		if (ci_strstr_bounded(p, obj_len, "chrome-extension://") &&
-		    ci_strstr_bounded(p, obj_len, vendor_slug)) {
-			return 1;
+		if (ci_strstr_bounded(p, obj_len, "chrome-extension://")) {
+			if ((ws_id && ci_strstr_bounded(p, obj_len, ws_id)) ||
+			    (db_id && ci_strstr_bounded(p, obj_len, db_id)) ||
+			    ci_strstr_bounded(p, obj_len, vendor_slug)) {
+				return 1;
+			}
 		}
 		p = end + 1;
 	}
@@ -4330,6 +4871,69 @@ static void cdp_cache_free(void) {
 	pthread_mutex_unlock(&g_cdp_mu);
 }
 
+static int cdp_refresh_discovery_locked(const char *norm_base, uint64_t now,
+                                        char *ws_url_out, size_t ws_cap) {
+	int cache_valid = g_cdp_loaded && now < g_cdp_expires_ms &&
+	                  strcmp(g_cdp_cached_base, norm_base) == 0 &&
+	                  g_cdp_cached_ws_url[0] != '\0' && g_cdp_cached_list != NULL;
+	if (cache_valid) {
+		if (ws_url_out && ws_cap > 0) {
+			snprintf(ws_url_out, ws_cap, "%s", g_cdp_cached_ws_url);
+		}
+		return 0;
+	}
+	char ver_url[512];
+	char ws_url[512] = { 0 };
+	int vn = snprintf(ver_url, sizeof(ver_url), "%s/json/version", norm_base);
+	char ver_body[4096];
+	if (vn <= 0 || (size_t)vn >= sizeof(ver_url) ||
+	    http_get_text_opts(ver_url, "Accept: application/json", NULL, PROBE_DEFAULT_UA, 0,
+	                       1500L, ver_body, sizeof(ver_body)) != 0 ||
+	    json_find_str_after(ver_body, "webSocketDebuggerUrl", ws_url, sizeof(ws_url)) != 0 ||
+	    !ws_url[0]) {
+		return -1;
+	}
+	char list_url[512];
+	int ln = snprintf(list_url, sizeof(list_url), "%s/json/list", norm_base);
+	char *list_body = calloc(1, CDP_LIST_MAX_CAP);
+	if (ln <= 0 || (size_t)ln >= sizeof(list_url) || !list_body ||
+	    http_get_text_opts(list_url, "Accept: application/json", NULL, PROBE_DEFAULT_UA, 0,
+	                       1500L, list_body, CDP_LIST_MAX_CAP) != 0) {
+		free(list_body);
+		return -1;
+	}
+	free(g_cdp_cached_list);
+	g_cdp_cached_list = list_body;
+	snprintf(g_cdp_cached_base, sizeof(g_cdp_cached_base), "%s", norm_base);
+	snprintf(g_cdp_cached_ws_url, sizeof(g_cdp_cached_ws_url), "%s", ws_url);
+	g_cdp_expires_ms = now + CDP_DISCOVERY_TTL_MS;
+	g_cdp_loaded = 1;
+	if (ws_url_out && ws_cap > 0) {
+		snprintf(ws_url_out, ws_cap, "%s", ws_url);
+	}
+	return 0;
+}
+
+int holt_filter_cdp_has_vendor(const char *vendor_slug) {
+	if (!vendor_slug || !vendor_slug[0]) return 0;
+	const char *base = getenv("HOLT_CDP_URL");
+	if (!base || !base[0]) return 0;
+	size_t blen = strlen(base);
+	while (blen > 0 && base[blen - 1u] == '/') blen--;
+	if (blen == 0 || blen > 480u) return 0;
+	char norm_base[512];
+	snprintf(norm_base, sizeof(norm_base), "%.*s", (int)blen, base);
+	ensure_curl_ready();
+	uint64_t now = probe_mono_ms();
+	int found = 0;
+	pthread_mutex_lock(&g_cdp_mu);
+	if (cdp_refresh_discovery_locked(norm_base, now, NULL, 0) == 0) {
+		found = cdp_has_vendor_extension(g_cdp_cached_list, vendor_slug);
+	}
+	pthread_mutex_unlock(&g_cdp_mu);
+	return found;
+}
+
 static int chrome_cdp_probe_check(void *ud, const holt_filter_vendor_info *vendor,
                                   const char *canonical_url, const char *host,
                                   holt_filter_result *out) {
@@ -4352,41 +4956,9 @@ static int chrome_cdp_probe_check(void *ud, const holt_filter_vendor_info *vendo
 	int has_ext = 0;
 
 	pthread_mutex_lock(&g_cdp_mu);
-	int cache_valid = g_cdp_loaded && now < g_cdp_expires_ms &&
-	                  strcmp(g_cdp_cached_base, norm_base) == 0 &&
-	                  g_cdp_cached_ws_url[0] != '\0' && g_cdp_cached_list != NULL;
-	if (!cache_valid) {
-		char ver_url[512];
-		int vn = snprintf(ver_url, sizeof(ver_url), "%s/json/version", norm_base);
-		char ver_body[4096];
-		if (vn <= 0 || (size_t)vn >= sizeof(ver_url) ||
-		    http_get_text_opts(ver_url, "Accept: application/json", NULL, PROBE_DEFAULT_UA, 0,
-		                       1500L, ver_body, sizeof(ver_body)) != 0 ||
-		    json_find_str_after(ver_body, "webSocketDebuggerUrl", ws_url, sizeof(ws_url)) != 0 ||
-		    !ws_url[0]) {
-			pthread_mutex_unlock(&g_cdp_mu);
-			return -1;
-		}
-
-		char list_url[512];
-		int ln = snprintf(list_url, sizeof(list_url), "%s/json/list", norm_base);
-		char *list_body = calloc(1, CDP_LIST_MAX_CAP);
-		if (ln <= 0 || (size_t)ln >= sizeof(list_url) || !list_body ||
-		    http_get_text_opts(list_url, "Accept: application/json", NULL, PROBE_DEFAULT_UA, 0,
-		                       1500L, list_body, CDP_LIST_MAX_CAP) != 0) {
-			free(list_body);
-			pthread_mutex_unlock(&g_cdp_mu);
-			return -1;
-		}
-
-		free(g_cdp_cached_list);
-		g_cdp_cached_list = list_body;
-		snprintf(g_cdp_cached_base, sizeof(g_cdp_cached_base), "%s", norm_base);
-		snprintf(g_cdp_cached_ws_url, sizeof(g_cdp_cached_ws_url), "%s", ws_url);
-		g_cdp_expires_ms = now + CDP_DISCOVERY_TTL_MS;
-		g_cdp_loaded = 1;
-	} else {
-		snprintf(ws_url, sizeof(ws_url), "%s", g_cdp_cached_ws_url);
+	if (cdp_refresh_discovery_locked(norm_base, now, ws_url, sizeof(ws_url)) != 0) {
+		pthread_mutex_unlock(&g_cdp_mu);
+		return -1;
 	}
 	has_ext = cdp_has_vendor_extension(g_cdp_cached_list, vendor->slug);
 	pthread_mutex_unlock(&g_cdp_mu);
@@ -4507,7 +5079,9 @@ static int chrome_cdp_probe_check(void *ud, const holt_filter_vendor_info *vendo
 	while (probe_mono_ms() < deadline) {
 		int rlen = cdp_ws_recv_msg(curl, buf, sizeof(buf), deadline);
 		if (rlen <= 0) break;
-		if (strstr(buf, "ERR_BLOCKED_BY_CLIENT") || strstr(buf, "chrome-extension://")) {
+		if (strstr(buf, "Network.loadingFailed") &&
+		    strstr(buf, "ERR_BLOCKED_BY_CLIENT") &&
+		    strstr(buf, "\"type\":\"Document\"")) {
 			out->verdict = HOLT_VERDICT_BLOCK;
 			snprintf(out->category, sizeof(out->category), "Blocked by Chrome extension");
 			rc = 0;
@@ -4535,7 +5109,10 @@ static int chrome_cdp_probe_check(void *ud, const holt_filter_vendor_info *vendo
 				break;
 			}
 
-			char label[160] = { 0 };
+			/* The label buffer matches out->category exactly, so the copy below can
+			 * never truncate. A wider buffer makes the compiler reject the copy as a
+			 * possible truncation instead. */
+			char label[sizeof(out->category)] = { 0 };
 			holt_block_detect_kind kind = holt_block_detect_inspect(
 				vendor->slug, page_url, page_body, strlen(page_body), NULL,
 				label, sizeof(label));
@@ -4940,6 +5517,38 @@ static int webshrinker_probe_check(void *ud, const holt_filter_vendor_info *vend
 	return 0;
 }
 
+static int loilo_probe_check(void *ud, const holt_filter_vendor_info *vendor,
+                              const char *canonical_url, const char *host,
+                              holt_filter_result *out) {
+	(void)ud;
+	(void)vendor;
+	(void)canonical_url;
+	if (!host || !out || !is_safe_host(host)) return -1;
+
+	/* The endpoint keys on a full URL with a scheme. A bare host fails the server's own
+	 * validation and comes back as an error message rather than a verdict. The host has
+	 * already been checked by is_safe_host, so building the URL from it avoids having to
+	 * escape user input into the JSON body. */
+	char target[512];
+	snprintf(target, sizeof(target), "https://%s/", host);
+
+	char req_body[640];
+	snprintf(req_body, sizeof(req_body),
+	         "{\"url\":\"%s\",\"language\":\"en\",\"is_teacher\":false}", target);
+
+	char body[4096];
+	if (http_post_json("https://n.loilo.tv/fallback_api/web_filtering/can_view", req_body, body,
+	                   sizeof(body)) != 0) {
+		snprintf(out->category, sizeof(out->category), "Probe error: LoiLo HTTP failure");
+		return -1;
+	}
+	if (holt_fp_loilo_parse_reply(body, strlen(body), out) != 0) {
+		snprintf(out->category, sizeof(out->category), "Probe error: LoiLo parse failure");
+		return -1;
+	}
+	return 0;
+}
+
 /* ---- Hapara Highlights (HOLT_HAPARA_EMAIL) ---------------------------------------------------- */
 
 static int hapara_host_suffix_match(const char *host, const char *link) {
@@ -5234,8 +5843,8 @@ static int cisco_eval_dns_pkt(const uint8_t *resp, size_t rlen, uint16_t txid,
 		return -1;
 	}
 	if (rcode == 5u) {
-		out->verdict = HOLT_VERDICT_BLOCK;
-		snprintf(out->category, sizeof(out->category), "DNS REFUSED block");
+		out->verdict = HOLT_VERDICT_WARN;
+		snprintf(out->category, sizeof(out->category), "DNS REFUSED");
 		return 0;
 	}
 	if (rcode == 3u) {
@@ -5364,7 +5973,575 @@ static int cisco_doh_probe_check(void *ud, const holt_filter_vendor_info *vendor
 	return 0;
 }
 
+
+static int gaggle_probe_check(void *ud, const holt_filter_vendor_info *vendor,
+                              const char *canonical_url, const char *host,
+                              holt_filter_result *out) {
+	(void)ud;
+	(void)vendor;
+	(void)canonical_url;
+	if (!host || !out || !is_safe_host(host)) return -1;
+
+	char req_body[512];
+	int bn = snprintf(req_body, sizeof(req_body), "{\"url\":\"%s\"}", host);
+	if (bn <= 0 || (size_t)bn >= sizeof(req_body)) return -1;
+
+	char auth_hdr[128];
+	snprintf(auth_hdr, sizeof(auth_hdr), "X-Gaggle-Auth-Guest: %s", GAGGLE_GUEST_AUTH);
+
+	const size_t body_cap = 8192u;
+	char *body = malloc(body_cap);
+	if (!body) return -1;
+	if (http_post_json_hdr("https://content-filter-api.gaggle.services/client/get-category",
+	                       req_body, auth_hdr, "Content-Type: application/json",
+	                       body, body_cap) != 0) {
+		free(body);
+		snprintf(out->category, sizeof(out->category), "Probe error: Gaggle HTTP failure");
+		return -1;
+	}
+	int rc = holt_fp_gaggle_parse_reply(body, strlen(body), out);
+	free(body);
+	if (rc != 0) {
+		snprintf(out->category, sizeof(out->category), "Probe error: Gaggle parse failure");
+	}
+	return rc;
+}
+
+
+
+static int contentkeeper_probe_check(void *ud, const holt_filter_vendor_info *vendor,
+                                    const char *canonical_url, const char *host,
+                                    holt_filter_result *out) {
+	(void)ud;
+	(void)vendor;
+	(void)canonical_url;
+	if (!host || !out || !is_safe_host(host)) return -1;
+
+#if !defined(HOLT_HAVE_OPENSSL_CRYPTO)
+	snprintf(out->category, sizeof(out->category), "Probe error: ContentKeeper needs OpenSSL");
+	return -1;
+#else
+	char plaintext[512];
+	int pn = snprintf(plaintext, sizeof(plaintext),
+	                   "<a>test@test.com</a><i>1</i><os>1</os><c>%s</c>", host);
+	if (pn <= 0 || (size_t)pn >= sizeof(plaintext)) return -1;
+
+	char payload[1024];
+	if (holt_fp_ck_encrypt_container(plaintext, payload, sizeof(payload)) != 0) {
+		snprintf(out->category, sizeof(out->category), "Probe error: ContentKeeper encrypt failure");
+		return -1;
+	}
+
+	/* The angle brackets and the base64 must stay raw. Percent-encoding either one makes the
+	 * responder answer with the plain string "ContentKeeper Sync Responder" instead of the
+	 * encrypted sync body. */
+	char url[2048];
+	int un = snprintf(url, sizeof(url), "%s/?sPol=<e>%s</e><g>%s</g>",
+	                  CK_SERVER, CK_PUBLIC_KEY, payload);
+	if (un <= 0 || (size_t)un >= sizeof(url)) return -1;
+
+	const size_t body_cap = 8192u;
+	char *body = malloc(body_cap);
+	if (!body) return -1;
+	if (http_get_text(url, "Accept: application/json", NULL, PROBE_DEFAULT_UA,
+	                 body, body_cap) != 0) {
+		free(body);
+		snprintf(out->category, sizeof(out->category), "Probe error: ContentKeeper HTTP failure");
+		return -1;
+	}
+
+	char plain[4096];
+	if (holt_fp_ck_decrypt_container(body, plain, sizeof(plain)) != 0) {
+		free(body);
+		snprintf(out->category, sizeof(out->category), "Probe error: ContentKeeper decrypt failure");
+		return -1;
+	}
+	free(body);
+
+	int rc = holt_fp_contentkeeper_parse_reply(plain, strlen(plain), out);
+	if (rc != 0) {
+		snprintf(out->category, sizeof(out->category), "Probe error: ContentKeeper parse failure");
+	}
+	return rc;
+#endif
+}
+
+static int dnsfilter_probe_check(void *ud, const holt_filter_vendor_info *vendor,
+                                 const char *canonical_url, const char *host,
+                                 holt_filter_result *out) {
+	(void)ud;
+	(void)vendor;
+	(void)canonical_url;
+	if (!host || !out || !is_safe_host(host)) return -1;
+
+	const char *token = getenv("HOLT_DNSFILTER_TOKEN");
+	if (!token || !token[0]) {
+		snprintf(out->category, sizeof(out->category), "Probe error: DNSFilter token missing");
+		return -1;
+	}
+
+	char fqdn[512];
+	int fn = snprintf(fqdn, sizeof(fqdn), "%s", host);
+	if (fn <= 0 || (size_t)fn >= sizeof(fqdn)) return -1;
+	char enc_host[1024];
+	if (url_encode_component(fqdn, enc_host, sizeof(enc_host)) != 0) return -1;
+
+	char url[1536];
+	int un = snprintf(url, sizeof(url),
+	                  "https://api.dnsfilter.com/v1/domains/user_lookup?fqdn=%s", enc_host);
+	if (un <= 0 || (size_t)un >= sizeof(url)) return -1;
+
+	char auth_hdr[2048];
+	int an = snprintf(auth_hdr, sizeof(auth_hdr), "Authorization: Token %s", token);
+	if (an <= 0 || (size_t)an >= sizeof(auth_hdr)) return -1;
+
+	const size_t body_cap = 16384u;
+	char *body = malloc(body_cap);
+	if (!body) return -1;
+	if (http_get_json(url, auth_hdr, body, body_cap) != 0) {
+		free(body);
+		snprintf(out->category, sizeof(out->category), "Probe error: DNSFilter HTTP failure");
+		return -1;
+	}
+	int rc = holt_fp_dnsfilter_parse_lookup(body, strlen(body), out);
+	free(body);
+	if (rc != 0) {
+		snprintf(out->category, sizeof(out->category), "Probe error: DNSFilter parse failure");
+	}
+	return rc;
+}
+
+#else
+
+int holt_filter_cdp_has_vendor(const char *vendor_slug) {
+	(void)vendor_slug;
+	return 0;
+}
+
 #endif /* HOLT_HAVE_CURL */
+
+/* ---- Smoothwall offline mini-blocklist provider (zero-key, cached in memory) ------------------ */
+
+typedef struct sw_entry {
+	char *rev_key; /* Reversed domain key ending with '.' (matches Smoothwall asset format) */
+	char *cat_ids; /* Raw comma-separated category IDs (e.g. "11,39") */
+} sw_entry;
+
+typedef struct sw_cat {
+	char id[16];
+	char name[64];
+} sw_cat;
+
+typedef struct sw_bucket {
+	sw_entry *items;
+	size_t count;
+	size_t cap;
+} sw_bucket;
+
+#define SW_BUCKET_COM   0
+#define SW_BUCKET_NET   1
+#define SW_BUCKET_ORG   2
+#define SW_BUCKET_UK    3
+#define SW_BUCKET_OTHER 4
+#define SW_BUCKET_COUNT 5
+
+static pthread_once_t g_sw_once = PTHREAD_ONCE_INIT;
+static sw_bucket g_sw_buckets[SW_BUCKET_COUNT];
+static sw_cat g_sw_cats[64];
+static size_t g_sw_cat_count = 0;
+static size_t g_sw_total_entries = 0;
+static int g_sw_loaded = 0;
+
+static int sw_cmp_entry(const void *a, const void *b) {
+	const sw_entry *ea = (const sw_entry *)a;
+	const sw_entry *eb = (const sw_entry *)b;
+	return strcmp(ea->rev_key, eb->rev_key);
+}
+
+static char *sw_read_file(const char *path, size_t *len_out) {
+	FILE *fp = fopen(path, "rb");
+	if (!fp) return NULL;
+	if (fseek(fp, 0, SEEK_END) != 0) {
+		fclose(fp);
+		return NULL;
+	}
+	long sz = ftell(fp);
+	if (sz <= 0 || sz > 16L * 1024L * 1024L) {
+		fclose(fp);
+		return NULL;
+	}
+	if (fseek(fp, 0, SEEK_SET) != 0) {
+		fclose(fp);
+		return NULL;
+	}
+	char *buf = malloc((size_t)sz + 1u);
+	if (!buf) {
+		fclose(fp);
+		return NULL;
+	}
+	size_t got = fread(buf, 1u, (size_t)sz, fp);
+	fclose(fp);
+	if (got != (size_t)sz) {
+		free(buf);
+		return NULL;
+	}
+	buf[got] = '\0';
+	if (len_out) *len_out = got;
+	return buf;
+}
+
+/* Smoothwall asset files are double-encoded JSON strings (e.g. "[\"foo.|39\"]"). */
+static char *sw_unescape_json_string(const char *raw, size_t raw_len) {
+	size_t start = 0;
+	while (start < raw_len && isspace((unsigned char)raw[start])) start++;
+	if (start >= raw_len) return NULL;
+	if (raw[start] != '"') {
+		char *copy = malloc(raw_len + 1u);
+		if (!copy) return NULL;
+		memcpy(copy, raw, raw_len + 1u);
+		return copy;
+	}
+	char *out = malloc(raw_len + 1u);
+	if (!out) return NULL;
+	size_t i = start + 1u;
+	size_t o = 0;
+	while (i < raw_len) {
+		char c = raw[i++];
+		if (c == '"') break;
+		if (c == '\\' && i < raw_len) {
+			char n = raw[i++];
+			switch (n) {
+				case '"':  out[o++] = '"';  break;
+				case '\\': out[o++] = '\\'; break;
+				case '/':  out[o++] = '/';  break;
+				case 'n':  out[o++] = '\n'; break;
+				case 'r':  out[o++] = '\r'; break;
+				case 't':  out[o++] = '\t'; break;
+				default:   out[o++] = n;    break;
+			}
+		} else {
+			out[o++] = c;
+		}
+	}
+	out[o] = '\0';
+	return out;
+}
+
+static void sw_parse_categories(const char *json) {
+	if (!json) return;
+	const char *p = json;
+	while ((p = strstr(p, "\"id\"")) != NULL && g_sw_cat_count < 64) {
+		p += 4;
+		while (*p && isspace((unsigned char)*p)) p++;
+		if (*p != ':') continue;
+		p++;
+		while (*p && isspace((unsigned char)*p)) p++;
+		if (*p != '"') continue;
+		p++;
+		const char *id_end = strchr(p, '"');
+		if (!id_end) break;
+		size_t id_len = (size_t)(id_end - p);
+		if (id_len == 0 || id_len >= sizeof(g_sw_cats[0].id)) {
+			p = id_end + 1;
+			continue;
+		}
+		char id_buf[16];
+		memcpy(id_buf, p, id_len);
+		id_buf[id_len] = '\0';
+		p = id_end + 1;
+
+		const char *nm = strstr(p, "\"name\"");
+		if (!nm) break;
+		nm += 6;
+		while (*nm && isspace((unsigned char)*nm)) nm++;
+		if (*nm != ':') continue;
+		nm++;
+		while (*nm && isspace((unsigned char)*nm)) nm++;
+		if (*nm != '"') continue;
+		nm++;
+		const char *nm_end = strchr(nm, '"');
+		if (!nm_end) break;
+		const char *ts = nm;
+		const char *te = nm_end;
+		while (ts < te && isspace((unsigned char)*ts)) ts++;
+		while (te > ts && isspace((unsigned char)te[-1])) te--;
+		size_t nm_len = (size_t)(te - ts);
+		if (nm_len >= sizeof(g_sw_cats[0].name)) nm_len = sizeof(g_sw_cats[0].name) - 1u;
+
+		sw_cat *c = &g_sw_cats[g_sw_cat_count++];
+		memcpy(c->id, id_buf, id_len + 1u);
+		memcpy(c->name, ts, nm_len);
+		c->name[nm_len] = '\0';
+		p = nm_end + 1;
+	}
+}
+
+static int sw_bucket_push(sw_bucket *b, const char *rev, size_t rev_len,
+                          const char *cats, size_t cats_len) {
+	if (b->count == b->cap) {
+		size_t new_cap = b->cap ? b->cap * 2u : 512u;
+		sw_entry *ni = realloc(b->items, new_cap * sizeof(*ni));
+		if (!ni) return -1;
+		b->items = ni;
+		b->cap = new_cap;
+	}
+	char *rk = malloc(rev_len + 1u);
+	char *ck = malloc(cats_len + 1u);
+	if (!rk || !ck) {
+		free(rk);
+		free(ck);
+		return -1;
+	}
+	memcpy(rk, rev, rev_len);
+	rk[rev_len] = '\0';
+	memcpy(ck, cats, cats_len);
+	ck[cats_len] = '\0';
+	b->items[b->count].rev_key = rk;
+	b->items[b->count].cat_ids = ck;
+	b->count++;
+	return 0;
+}
+
+static void sw_parse_domain_array(sw_bucket *b, const char *json) {
+	if (!json) return;
+	const char *p = json;
+	while ((p = strchr(p, '"')) != NULL) {
+		p++;
+		const char *end = strchr(p, '"');
+		if (!end) break;
+		size_t len = (size_t)(end - p);
+		const char *bar = memchr(p, '|', len);
+		if (bar && bar > p && bar + 1 < end) {
+			size_t rev_len = (size_t)(bar - p);
+			size_t cats_len = (size_t)(end - (bar + 1));
+			if (sw_bucket_push(b, p, rev_len, bar + 1, cats_len) == 0) {
+				g_sw_total_entries++;
+			}
+		}
+		p = end + 1;
+	}
+	if (b->count > 1) {
+		qsort(b->items, b->count, sizeof(*b->items), sw_cmp_entry);
+	}
+}
+
+static int sw_try_load_dir(const char *dir) {
+	if (!dir || !dir[0]) return -1;
+	char path[512];
+	int n = snprintf(path, sizeof(path), "%s/domainsurlscom.json", dir);
+	if (n <= 0 || (size_t)n >= sizeof(path)) return -1;
+	FILE *probe = fopen(path, "rb");
+	if (!probe) return -1;
+	fclose(probe);
+
+	size_t rlen = 0;
+	char *raw = NULL;
+	char *inner = NULL;
+
+	snprintf(path, sizeof(path), "%s/categorydata.json", dir);
+	raw = sw_read_file(path, &rlen);
+	if (raw) {
+		inner = sw_unescape_json_string(raw, rlen);
+		free(raw);
+		if (inner) {
+			sw_parse_categories(inner);
+			free(inner);
+		}
+	}
+
+	static const struct {
+		int idx;
+		const char *file;
+	} files[SW_BUCKET_COUNT] = {
+		{ SW_BUCKET_COM,   "domainsurlscom.json" },
+		{ SW_BUCKET_NET,   "domainsurlsnet.json" },
+		{ SW_BUCKET_ORG,   "domainsurlsorg.json" },
+		{ SW_BUCKET_UK,    "domainsurlsuk.json" },
+		{ SW_BUCKET_OTHER, "domainsurlsother.json" },
+	};
+	for (size_t i = 0; i < SW_BUCKET_COUNT; i++) {
+		snprintf(path, sizeof(path), "%s/%s", dir, files[i].file);
+		raw = sw_read_file(path, &rlen);
+		if (!raw) continue;
+		inner = sw_unescape_json_string(raw, rlen);
+		free(raw);
+		if (!inner) continue;
+		sw_parse_domain_array(&g_sw_buckets[files[i].idx], inner);
+		free(inner);
+	}
+	return g_sw_total_entries > 0 ? 0 : -1;
+}
+
+static void sw_init_once(void) {
+	const char *env_dir = getenv("HOLT_EXTENSIONS_DIR");
+	char env_sw[512];
+	if (env_dir && env_dir[0]) {
+		int n = snprintf(env_sw, sizeof(env_sw), "%s/smoothwall/mini-blocklist-data/assets", env_dir);
+		if (n > 0 && (size_t)n < sizeof(env_sw) && sw_try_load_dir(env_sw) == 0) {
+			g_sw_loaded = 1;
+			return;
+		}
+	}
+	if (sw_try_load_dir("/opt/holt/extensions/smoothwall/mini-blocklist-data/assets") == 0) {
+		g_sw_loaded = 1;
+		return;
+	}
+	if (sw_try_load_dir("/home/dev/.local/share/holt/extensions/smoothwall/mini-blocklist-data/assets") == 0) {
+		g_sw_loaded = 1;
+		return;
+	}
+}
+
+static const char *sw_cat_name(const char *id) {
+	for (size_t i = 0; i < g_sw_cat_count; i++) {
+		if (strcmp(g_sw_cats[i].id, id) == 0) return g_sw_cats[i].name;
+	}
+	return NULL;
+}
+
+static void sw_format_cats(const char *cat_ids, char *out, size_t cap) {
+	if (!out || cap == 0) return;
+	out[0] = '\0';
+	size_t pos = 0;
+	const char *p = cat_ids;
+	while (*p && pos + 2u < cap) {
+		const char *comma = strchr(p, ',');
+		size_t len = comma ? (size_t)(comma - p) : strlen(p);
+		if (len > 0 && len < 16u) {
+			char id[16];
+			memcpy(id, p, len);
+			id[len] = '\0';
+			const char *nm = sw_cat_name(id);
+			int n = snprintf(out + pos, cap - pos, "%s%s", pos ? ", " : "", nm ? nm : id);
+			if (n > 0 && (size_t)n < cap - pos) {
+				pos += (size_t)n;
+			}
+		}
+		if (!comma) break;
+		p = comma + 1;
+	}
+	if (out[0] == '\0') {
+		snprintf(out, cap, "Blocked");
+	}
+}
+
+static int sw_lookup_bucket(int bucket_idx, const char *domain, char *cat_out, size_t cat_cap) {
+	const sw_bucket *b = &g_sw_buckets[bucket_idx];
+	if (b->count == 0) return 0;
+	size_t dlen = strlen(domain);
+	if (dlen == 0 || dlen > 250u) return 0;
+	char rev[256];
+	for (size_t i = 0; i < dlen; i++) {
+		rev[i] = (char)tolower((unsigned char)domain[dlen - 1u - i]);
+	}
+	rev[dlen] = '.';
+	rev[dlen + 1u] = '\0';
+
+	sw_entry key = { .rev_key = rev, .cat_ids = NULL };
+	sw_entry *hit = bsearch(&key, b->items, b->count, sizeof(*b->items), sw_cmp_entry);
+	if (!hit) return 0;
+	sw_format_cats(hit->cat_ids, cat_out, cat_cap);
+	return 1;
+}
+
+static int sw_ends_with_ci(const char *s, size_t slen, const char *suf) {
+	size_t suflen = strlen(suf);
+	if (slen <= suflen) return 0;
+	const char *p = s + (slen - suflen);
+	for (size_t i = 0; i < suflen; i++) {
+		if (tolower((unsigned char)p[i]) != tolower((unsigned char)suf[i])) return 0;
+	}
+	return 1;
+}
+
+int holt_smoothwall_lookup(const char *host, char *cat_out, size_t cat_cap) {
+	if (!host || !host[0]) return -1;
+	pthread_once(&g_sw_once, sw_init_once);
+	if (!g_sw_loaded) return -1;
+
+	char norm[256];
+	size_t hlen = strlen(host);
+	if (hlen >= sizeof(norm)) hlen = sizeof(norm) - 1u;
+	size_t o = 0;
+	for (size_t i = 0; i < hlen; i++) {
+		char c = (char)tolower((unsigned char)host[i]);
+		if (c == ':' || c == '/' || c == '?' || c == '#') break;
+		norm[o++] = c;
+	}
+	while (o > 0 && norm[o - 1u] == '.') o--;
+	norm[o] = '\0';
+	if (o == 0) return 0;
+
+	const char *cand = norm;
+	if (strncmp(cand, "www.", 4) == 0 && cand[4] != '\0') cand += 4;
+
+	for (;;) {
+		size_t clen = strlen(cand);
+		if (sw_ends_with_ci(cand, clen, ".com")) {
+			char base[256];
+			size_t bl = clen - 4u;
+			memcpy(base, cand, bl);
+			base[bl] = '\0';
+			if (sw_lookup_bucket(SW_BUCKET_COM, base, cat_out, cat_cap)) return 1;
+		} else if (sw_ends_with_ci(cand, clen, ".net")) {
+			char base[256];
+			size_t bl = clen - 4u;
+			memcpy(base, cand, bl);
+			base[bl] = '\0';
+			if (sw_lookup_bucket(SW_BUCKET_NET, base, cat_out, cat_cap)) return 1;
+		} else if (sw_ends_with_ci(cand, clen, ".org")) {
+			char base[256];
+			size_t bl = clen - 4u;
+			memcpy(base, cand, bl);
+			base[bl] = '\0';
+			if (sw_lookup_bucket(SW_BUCKET_ORG, base, cat_out, cat_cap)) return 1;
+		} else if (sw_ends_with_ci(cand, clen, ".co.uk")) {
+			char base[256];
+			size_t bl = clen - 6u;
+			memcpy(base, cand, bl);
+			base[bl] = '\0';
+			if (sw_lookup_bucket(SW_BUCKET_UK, base, cat_out, cat_cap)) return 1;
+		} else if (sw_ends_with_ci(cand, clen, ".uk")) {
+			char base[256];
+			size_t bl = clen - 3u;
+			memcpy(base, cand, bl);
+			base[bl] = '\0';
+			if (sw_lookup_bucket(SW_BUCKET_UK, base, cat_out, cat_cap)) return 1;
+		} else {
+			if (sw_lookup_bucket(SW_BUCKET_OTHER, cand, cat_out, cat_cap)) return 1;
+		}
+
+		const char *dot = strchr(cand, '.');
+		if (!dot || !strchr(dot + 1, '.')) break;
+		cand = dot + 1;
+	}
+	return 0;
+}
+
+static int smoothwall_probe_check(void *ud, const holt_filter_vendor_info *vendor,
+                                  const char *canonical_url, const char *host,
+                                  holt_filter_result *out) {
+	(void)ud;
+	(void)vendor;
+	(void)canonical_url;
+	if (!host || !out) return -1;
+	char cat[128] = { 0 };
+	int hit = holt_smoothwall_lookup(host, cat, sizeof(cat));
+	if (hit < 0) return -1;
+	snprintf(out->source, sizeof(out->source), "smoothwall-mini");
+	if (hit == 1) {
+		out->verdict = HOLT_VERDICT_BLOCK;
+		snprintf(out->category, sizeof(out->category), "%s", cat);
+	} else {
+		out->verdict = HOLT_VERDICT_ALLOW;
+		snprintf(out->category, sizeof(out->category), "Not in Smoothwall blocklist");
+	}
+	return 0;
+}
+
+
+/* ---- ContentKeeper (sync responder) ---------------------------------------------------------- */
+
 
 int holt_filter_install_live_probes(holt_filter_engine *eng) {
 	if (!eng) return -1;
@@ -5631,6 +6808,16 @@ int holt_filter_install_live_probes(holt_filter_engine *eng) {
 		}
 	}
 
+	holt_filter_provider_ops loilo_ops = {
+		.name = "loilo-fallback",
+		.auth = "none",
+		.check = loilo_probe_check,
+		.destroy = NULL,
+	};
+	if (holt_filter_register_provider(eng, "loilo", &loilo_ops, NULL) == 0) {
+		registered++;
+	}
+
 	const char *cdp_url = getenv("HOLT_CDP_URL");
 	if (cdp_url && cdp_url[0]) {
 		holt_filter_provider_ops cdp_ops = {
@@ -5643,6 +6830,54 @@ int holt_filter_install_live_probes(holt_filter_engine *eng) {
 		}
 	}
 #endif
+
+	holt_filter_provider_ops smoothwall_ops = {
+		.name = "smoothwall-mini",
+		.auth = "none",
+		.check = smoothwall_probe_check,
+		.destroy = NULL,
+	};
+	if (holt_filter_register_provider(eng, "smoothwall", &smoothwall_ops, NULL) == 0) {
+		registered++;
+	}
+
+#ifdef HOLT_HAVE_CURL
+	holt_filter_provider_ops gaggle_ops = {
+		.name = "gaggle-api",
+		.auth = "none",
+		.check = gaggle_probe_check,
+		.destroy = NULL,
+	};
+	if (holt_filter_register_provider(eng, "gaggle", &gaggle_ops, NULL) == 0) {
+		registered++;
+	}
+
+	holt_filter_provider_ops contentkeeper_ops = {
+		.name = "contentkeeper-sync",
+		.auth = "none",
+		.check = contentkeeper_probe_check,
+		.destroy = NULL,
+	};
+	if (holt_filter_register_provider(eng, "contentkeeper", &contentkeeper_ops, NULL) == 0) {
+		registered++;
+	}
+
+	/* The Webshrinker v3 path is the documented, credentialed one and keeps the dnsfilter
+	 * slug. The DNSFilter guest lookup is the fallback: it needs HOLT_DNSFILTER_TOKEN and
+	 * only claims the slot when the Webshrinker credentials are absent. */
+	const char *df_token = getenv("HOLT_DNSFILTER_TOKEN");
+	if (df_token && df_token[0] && !(ws_key && ws_key[0] && ws_sec && ws_sec[0])) {
+		holt_filter_provider_ops dnsfilter_ops = {
+			.name = "dnsfilter-api",
+			.auth = "env",
+			.check = dnsfilter_probe_check,
+			.destroy = NULL,
+		};
+		if (holt_filter_register_provider(eng, "dnsfilter", &dnsfilter_ops, NULL) == 0) {
+			registered++;
+		}
+	}
+#endif /* HOLT_HAVE_CURL */
 
 	holt_filter_set_parallel(eng, 1);
 	return registered;
