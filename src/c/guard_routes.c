@@ -296,7 +296,11 @@ int holt_guard_handle_http(holt_ctx *h, const holt_http_req *req, holt_http_resp
 			memcpy(body_str, req->body, copy);
 			body_str[copy] = '\0';
 		}
-		static char ext_buf[32][512];
+		char (*ext_buf)[512] = calloc(32, sizeof(*ext_buf));
+		if (!ext_buf) {
+			holt_http_resp_set_json(resp, 500, "{\"error\":\"out of memory\"}");
+			return 1;
+		}
 		int ext_n = holt_json_get_str_array(body_str, "extensions", ext_buf, 32);
 		const char *ext_ptrs[32];
 		for (int i = 0; i < ext_n; i++) ext_ptrs[i] = ext_buf[i];
@@ -319,6 +323,7 @@ int holt_guard_handle_http(holt_ctx *h, const holt_http_req *req, holt_http_resp
 		holt_guard_detect_result det;
 		holt_guard_evaluate_detection(ext_ptrs, (size_t)ext_n, (uint32_t)bot_flags,
 		                              referer, ua, accept_lang, sec_mode, &det);
+		free(ext_buf);
 		holt_guard_stat_inc(h->guard, HOLT_GSTAT_DETECT_CALLS);
 
 		const char *flag_names[16];
@@ -415,17 +420,20 @@ int holt_guard_handle_http(holt_ctx *h, const holt_http_req *req, holt_http_resp
 		int scraper = holt_guard_is_obvious_scraper_ua(ua);
 
 		int crawler_ok = 0;
+		int crawler_spoof = 0;
 		if (!perm_ref && !pinned && !vendor_ref && !held && ua && *ua && req->client_ip && *req->client_ip) {
 			holt_guard_crawler_result cr;
 			holt_guard_verify_crawler_cached(h->guard, ua, req->client_ip, NULL, now_sec, &cr);
 			if (cr.verified) {
 				crawler_ok = 1;
 				holt_guard_stat_inc(h->guard, HOLT_GSTAT_CRAWLER_VERIFIED);
+			} else if (cr.matched_ua) {
+				crawler_spoof = 1;
 			}
 		}
 
 		const char *decision = "challenge";
-		if (perm_ref || pinned || vendor_ref || held || cv_decoy ||
+		if (perm_ref || pinned || vendor_ref || held || cv_decoy || crawler_spoof ||
 		    (cv_ok && kind != HOLT_GUARD_COOKIE_KIND_PASS) ||
 		    (scraper && !crawler_ok)) {
 			decision = "cover";
@@ -485,11 +493,14 @@ int holt_guard_handle_http(holt_ctx *h, const holt_http_req *req, holt_http_resp
 			holt_http_resp_set_body(resp, html, (size_t)n);
 			return 1;
 		}
-		char out[512];
+		char out[640];
 		snprintf(out, sizeof(out),
-		         "{\"decision\":\"%s\",\"held\":%s,\"pinned\":%d,"
+		         "{\"decision\":\"%s\",\"action\":\"%s\",\"status\":\"%s\",\"decoy\":%s,"
+		         "\"held\":%s,\"pinned\":%d,"
 		         "\"filterVendorReferer\":%s,\"scraperUa\":%s,\"hasPass\":%s,\"crawlerVerified\":%s}",
-		         decision, held ? "true" : "false", pinned,
+		         decision, decision, decision,
+		         strcmp(decision, "cover") == 0 ? "true" : "false",
+		         held ? "true" : "false", pinned,
 		         vendor_ref ? "true" : "false", scraper ? "true" : "false",
 		         (cv_ok && kind == HOLT_GUARD_COOKIE_KIND_PASS) ? "true" : "false",
 		         crawler_ok ? "true" : "false");
@@ -561,7 +572,18 @@ int holt_guard_handle_http(holt_ctx *h, const holt_http_req *req, holt_http_resp
 		char nonce[40], salt[32];
 		holt_b64url_encode(raw_n, sizeof(raw_n), nonce, sizeof(nonce));
 		holt_b64url_encode(raw_s, sizeof(raw_s), salt, sizeof(salt));
-		uint32_t rounds = holt_guard_challenge_rounds(0);
+		int intensity = 0;
+		const char *ienv = getenv("HOLT_GUARD_INTENSITY");
+		if (ienv && ienv[0]) {
+			if (ci_eq(ienv, "medium")) intensity = 1;
+			else if (ci_eq(ienv, "high")) intensity = 2;
+			else if (ci_eq(ienv, "under_attack")) intensity = 3;
+			else if (ci_eq(ienv, "adaptive")) {
+				if (holt_guard_is_ip_held(h->guard, req->client_ip, now_sec)) intensity = 2;
+				else if (holt_guard_is_obvious_scraper_ua(ua)) intensity = 1;
+			}
+		}
+		uint32_t rounds = holt_guard_challenge_rounds(intensity);
 
 		char ua_fam[32], net[64];
 		holt_guard_ua_family(ua, ua_fam, sizeof(ua_fam));
@@ -645,7 +667,11 @@ int holt_guard_handle_http(holt_ctx *h, const holt_http_req *req, holt_http_resp
 			(void)holt_json_get_int64(src, "bot", &bot_flags);
 		}
 
-		static char ext_buf[32][512];
+		char (*ext_buf)[512] = calloc(32, sizeof(*ext_buf));
+		if (!ext_buf) {
+			holt_http_resp_set_json(resp, 500, "{\"error\":\"out of memory\"}");
+			return 1;
+		}
 		int ext_n = holt_json_get_str_array(src, "extensions", ext_buf, 32);
 		if (ext_n == 0 && src != body_str) {
 			ext_n = holt_json_get_str_array(src, "ext", ext_buf, 32);
@@ -656,6 +682,7 @@ int holt_guard_handle_http(holt_ctx *h, const holt_http_req *req, holt_http_resp
 		int teacher = 0;
 		char v_tmp[24][32];
 		(void)holt_guard_map_extensions(ext_ptrs, (size_t)ext_n, 0, v_tmp, 24, &teacher);
+		free(ext_buf);
 
 		char set_cookie[256] = {0};
 		if (teacher || holt_guard_is_permanent_decoy_referer(ref) ||
@@ -800,15 +827,20 @@ int holt_guard_handle_http(holt_ctx *h, const holt_http_req *req, holt_http_resp
 			memcpy(body_str, req->body, copy);
 			body_str[copy] = '\0';
 			(void)holt_json_get_int64(body_str, "ttlSec", &ttl);
-			(void)holt_json_get_string(body_str, "pass", pass_tok, sizeof(pass_tok));
+			if (holt_json_get_string(body_str, "pass", pass_tok, sizeof(pass_tok)) != 0) {
+				(void)holt_json_get_string(body_str, "passToken", pass_tok, sizeof(pass_tok));
+			}
 		}
 		if (!pass_tok[0]) {
 			const char *hdr_pass = holt_http_req_header(req, "X-Holt-Pass");
 			if (hdr_pass) snprintf(pass_tok, sizeof(pass_tok), "%s", hdr_pass);
 		}
 
+		const char *ref = holt_http_req_header(req, "Referer");
 		int denied_ip = (holt_guard_is_ip_held(h->guard, req->client_ip, now_sec) ||
-		                 holt_guard_is_pinned(h->guard, req->client_ip, now_sec));
+		                 holt_guard_is_pinned(h->guard, req->client_ip, now_sec) ||
+		                 holt_guard_is_filter_vendor_referer(ref) ||
+		                 holt_guard_is_obvious_scraper_ua(ua));
 		int authorized = 0;
 		if (!denied_ip) {
 			char cv_val[256] = {0};
@@ -1010,6 +1042,139 @@ int holt_guard_handle_http(holt_ctx *h, const holt_http_req *req, holt_http_resp
 			return 1;
 		}
 		holt_http_resp_set_json(resp, 200, json);
+		return 1;
+	}
+
+	if (strcmp(path, "/_holt/api/t/score") == 0) {
+		if (strcmp(method, "POST") != 0) {
+			holt_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}");
+			return 1;
+		}
+		char body_str[8192] = {0};
+		if (req->body && req->body_len > 0) {
+			size_t copy = req->body_len < sizeof(body_str) - 1 ? req->body_len : sizeof(body_str) - 1;
+			memcpy(body_str, req->body, copy);
+			body_str[copy] = '\0';
+		}
+		char (*ext_buf)[512] = calloc(32, sizeof(*ext_buf));
+		if (!ext_buf) {
+			holt_http_resp_set_json(resp, 500, "{\"error\":\"out of memory\"}");
+			return 1;
+		}
+		int ext_n = holt_json_get_str_array(body_str, "extensions", ext_buf, 32);
+		const char *ext_ptrs[32];
+		for (int i = 0; i < ext_n; i++) ext_ptrs[i] = ext_buf[i];
+
+		int64_t bot_flags = 0;
+		(void)holt_json_get_int64(body_str, "botFlags", &bot_flags);
+		char referer[512] = {0};
+		char ua_buf[512] = {0};
+		const char *ref = holt_http_req_header(req, "Referer");
+		const char *ua = holt_http_req_header(req, "User-Agent");
+		int64_t now_sec = (int64_t)(holt_now_ms(h) / 1000u);
+		if (holt_json_get_string(body_str, "referer", referer, sizeof(referer)) != 0 && ref) {
+			snprintf(referer, sizeof(referer), "%s", ref);
+		}
+		if (holt_json_get_string(body_str, "userAgent", ua_buf, sizeof(ua_buf)) != 0 && ua) {
+			snprintf(ua_buf, sizeof(ua_buf), "%s", ua);
+		}
+		const char *accept_lang = holt_http_req_header(req, "Accept-Language");
+		const char *sec_mode = holt_http_req_header(req, "Sec-Fetch-Mode");
+
+		holt_guard_detect_result det;
+		holt_guard_evaluate_detection(ext_ptrs, (size_t)ext_n, (uint32_t)bot_flags,
+		                              referer, ua_buf, accept_lang, sec_mode, &det);
+		free(ext_buf);
+
+		int held = holt_guard_is_ip_held(h->guard, req->client_ip, now_sec);
+		int pinned = holt_guard_is_pinned(h->guard, req->client_ip, now_sec);
+		int score = det.bot_score;
+		const char *risk = det.risk_level;
+		const char *action = det.recommended_action;
+		if (held || pinned) {
+			if (score < 100) score = 100;
+			risk = "high";
+			action = "cover";
+		}
+		char out[512];
+		snprintf(out, sizeof(out),
+		         "{\"score\":%d,\"riskLevel\":\"%s\",\"recommendedAction\":\"%s\","
+		         "\"teacherDetected\":%s,\"held\":%s,\"pinned\":%d,\"botFlags\":%u}",
+		         score, risk, action,
+		         det.teacher_detected ? "true" : "false",
+		         held ? "true" : "false", pinned, det.bot_flags);
+		holt_http_resp_set_json(resp, 200, out);
+		return 1;
+	}
+
+	if (strcmp(path, "/_holt/api/t/siteverify") == 0) {
+		if (strcmp(method, "POST") != 0) {
+			holt_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}");
+			return 1;
+		}
+		char body_str[2048] = {0};
+		if (req->body && req->body_len > 0) {
+			size_t copy = req->body_len < sizeof(body_str) - 1 ? req->body_len : sizeof(body_str) - 1;
+			memcpy(body_str, req->body, copy);
+			body_str[copy] = '\0';
+		}
+		char pass_tok[1024] = {0};
+		if (holt_json_get_string(body_str, "passToken", pass_tok, sizeof(pass_tok)) != 0) {
+			(void)holt_json_get_string(body_str, "pass", pass_tok, sizeof(pass_tok));
+		}
+		const char *sec = guard_secret(h);
+		const char *ua = holt_http_req_header(req, "User-Agent");
+		int64_t now_sec = (int64_t)(holt_now_ms(h) / 1000u);
+		enum holt_guard_purpose purp = HOLT_GPURP_GATE;
+		if (!pass_tok[0] ||
+		    holt_guard_verify_pass(sec, pass_tok, ua, now_sec, &purp, NULL) != 0) {
+			holt_http_resp_set_json(resp, 200,
+			                        "{\"success\":false,\"error\":\"invalid or expired token\"}");
+			return 1;
+		}
+		char out[256];
+		snprintf(out, sizeof(out), "{\"success\":true,\"purpose\":\"%s\"}",
+		         holt_guard_purpose_name(purp));
+		holt_http_resp_set_json(resp, 200, out);
+		return 1;
+	}
+
+	if (strcmp(path, "/_holt/api/t/related") == 0) {
+		if (strcmp(method, "GET") != 0) {
+			holt_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}");
+			return 1;
+		}
+		char tm[128] = {0};
+		char gpu[128] = {0};
+		if (req->query) {
+			(void)holt_query_get_param(req->query, "tm", tm, sizeof(tm));
+			(void)holt_query_get_param(req->query, "gpu", gpu, sizeof(gpu));
+		}
+		char out[2048];
+		if (tm[0]) {
+			const char *sec = guard_secret(h);
+			const char *ua = holt_http_req_header(req, "User-Agent");
+			char pk[33] = {0};
+			char dk[33] = {0};
+			char ua_fam[32] = {0};
+			char net[64] = {0};
+			holt_guard_ua_family(ua, ua_fam, sizeof(ua_fam));
+			if (holt_guard_normalize_wisp_net(req->client_ip, net, sizeof(net)) != 0) {
+				snprintf(net, sizeof(net), "*");
+			}
+			(void)holt_guard_profile_key(sec, tm, gpu, pk);
+			(void)holt_guard_device_key(sec, net, ua_fam, tm, dk);
+			if (holt_guard_related(h->guard, pk, dk, out, sizeof(out)) == 0) {
+				holt_http_resp_set_json(resp, 200, out);
+				return 1;
+			}
+		}
+		char tm_esc[260];
+		holt_json_escape(tm, tm_esc, sizeof(tm_esc));
+		snprintf(out, sizeof(out),
+		         "{\"tm\":\"%s\",\"crowded\":false,\"distinctPrincipals\":0,\"related\":[]}",
+		         tm_esc);
+		holt_http_resp_set_json(resp, 200, out);
 		return 1;
 	}
 

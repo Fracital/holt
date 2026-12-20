@@ -178,7 +178,7 @@ struct parallel_batch;
 typedef struct sf_slot {
 	int active;
 	int in_flight;
-	int vendor_scope; // -1 for "all", else vendor id 0..21
+	int vendor_scope; // -1 for "all", else vendor id 0..HOLT_FILTER_VENDOR_COUNT-1
 	int readers;
 	int leader_rc;
 	const holt_filter_report *leader_rep;
@@ -876,7 +876,7 @@ static void cache_write(holt_ctx *h, const char *slug, const char *host,
 	}
 }
 
-// Batched L2 Redis read/write for multi-vendor "all" checks: collapses 22 GET + 22 SET roundtrips
+// Batched L2 Redis read/write for multi-vendor "all" checks: collapses per-vendor GET + SET roundtrips
 // into 1 GET + 1 SET on key "holt:fcheck:v1:all:<host>".
 // Wire format: one line per cached non-WARN vendor: "<slug>\t<verdict_id>\t<category>\n".
 static size_t cache_read_all_bundle(holt_ctx *h, const char *host,

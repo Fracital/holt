@@ -53,17 +53,7 @@ Probe failures return `verdict: "error"` with `category: "Probe error: <short re
 
 ## Vendors without a public lookup API
 
-### ContentKeeper / Impero (`contentkeeper`)
-
-Needs an Impero tenant and API key; no public categorization endpoint is documented.
-
-### Smoothwall / Qoria (`smoothwall`)
-
-Needs a managed tenant `TenantId` and client serial (UNCL) from MDM enrollment.
-
-### Gaggle (`gaggle`)
-
-No public URL API; district-level Google Workspace or Microsoft 365 integration only.
+`contentkeeper` and `gaggle` now have live zero-key probes and `smoothwall` reads an offline mini-blocklist (see the summary at the top of this file). The 13 other credentialed or tenant-gated vendors are listed there as well.
 
 ### DrewcoTech Horizon (`drewcotech-horizon`)
 

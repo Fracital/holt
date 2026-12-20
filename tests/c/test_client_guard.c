@@ -773,6 +773,92 @@ static void test_guard_ip_allow(void) {
 	CHECK_EQ(holt_guard_ip_allow_load(), 0);
 }
 
+static void test_score_siteverify_related_and_gate_schema(void) {
+	mock_clock clk = { 1000000ULL, 1000LL };
+	holt_config cfg;
+	holt_config_defaults(&cfg);
+	snprintf(cfg.session_secret, sizeof(cfg.session_secret), "test-guard-secret");
+	hw_app_ctx app;
+	memset(&app, 0, sizeof(app));
+	app.abi_version = HOLT_ABI_VERSION;
+	app.now_ms = clock_now_ms;
+	app.wall_sec = clock_wall_sec;
+	app.clock_ud = &clk;
+	holt_ctx *h = holt_new(&cfg, &app);
+	ASSERT(h != NULL);
+	const holt_http_header h_win[] = {
+		{ "User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0.0.0" },
+		{ "Accept", "application/json" },
+	};
+	holt_http_req req;
+	holt_http_resp resp;
+
+	// /t/gate emits decision, action, status, decoy together.
+	memset(&req, 0, sizeof(req));
+	memset(&resp, 0, sizeof(resp));
+	req.method = "GET";
+	req.path = "/_holt/api/t/gate";
+	req.query = "format=json";
+	req.client_ip = "198.51.100.77";
+	req.headers = h_win;
+	req.header_count = 2;
+	CHECK_EQ(holt_filter_handle_http(h, &req, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	ASSERT(strstr((const char *)resp.body, "\"decision\":\"challenge\"") != NULL);
+	ASSERT(strstr((const char *)resp.body, "\"action\":\"challenge\"") != NULL);
+	ASSERT(strstr((const char *)resp.body, "\"status\":\"challenge\"") != NULL);
+	ASSERT(strstr((const char *)resp.body, "\"decoy\":false") != NULL);
+	holt_http_resp_free(&resp);
+
+	// /t/score returns score, riskLevel, recommendedAction.
+	memset(&req, 0, sizeof(req));
+	memset(&resp, 0, sizeof(resp));
+	req.method = "POST";
+	req.path = "/_holt/api/t/score";
+	req.client_ip = "198.51.100.77";
+	req.headers = h_win;
+	req.header_count = 2;
+	req.body = (const uint8_t *)"{}";
+	req.body_len = 2;
+	CHECK_EQ(holt_filter_handle_http(h, &req, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	ASSERT(strstr((const char *)resp.body, "\"score\":") != NULL);
+	ASSERT(strstr((const char *)resp.body, "\"riskLevel\":") != NULL);
+	ASSERT(strstr((const char *)resp.body, "\"recommendedAction\":") != NULL);
+	holt_http_resp_free(&resp);
+
+	// /t/siteverify rejects invalid token.
+	memset(&req, 0, sizeof(req));
+	memset(&resp, 0, sizeof(resp));
+	req.method = "POST";
+	req.path = "/_holt/api/t/siteverify";
+	req.client_ip = "198.51.100.77";
+	req.headers = h_win;
+	req.header_count = 2;
+	req.body = (const uint8_t *)"{\"passToken\":\"bad\"}";
+	req.body_len = strlen((const char *)req.body);
+	CHECK_EQ(holt_filter_handle_http(h, &req, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	ASSERT(strstr((const char *)resp.body, "\"success\":false") != NULL);
+	holt_http_resp_free(&resp);
+
+	// /t/related degrades cleanly without DB.
+	memset(&req, 0, sizeof(req));
+	memset(&resp, 0, sizeof(resp));
+	req.method = "GET";
+	req.path = "/_holt/api/t/related";
+	req.query = "tm=abc123";
+	req.client_ip = "198.51.100.77";
+	req.headers = h_win;
+	req.header_count = 2;
+	CHECK_EQ(holt_filter_handle_http(h, &req, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	ASSERT(strstr((const char *)resp.body, "\"crowded\":false") != NULL);
+	holt_http_resp_free(&resp);
+
+	holt_free(h);
+}
+
 int main(void) {
 	RUN_CASE(test_ext_catalog_and_mapping);
 	RUN_CASE(test_classifiers_and_ua_family);
@@ -782,6 +868,7 @@ int main(void) {
 	RUN_CASE(test_wisp_multi_secret);
 	RUN_CASE(test_http_routes_full);
 	RUN_CASE(test_guard_ip_allow);
+	RUN_CASE(test_score_siteverify_related_and_gate_schema);
 	printf("test_client_guard: %d checks passed\n", g_checks);
 	return 0;
 }
