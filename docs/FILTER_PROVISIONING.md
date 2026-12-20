@@ -2,7 +2,9 @@
 
 Official provisioning, API access, and environment variables for web filter vendors in Holt (as of 2026-12-19).
 
-Holt defines 29 vendors. 21 have live zero-key C11 probes (`goguardian`, `lightspeed`, `securly`, `linewize`, `cisco`, `iboss`, `fortiguard`, `lanschool`, `blocksi`, `blocksiai`, `aristotlek12`, `senso`, `symantec`, `sophos`, `deledao`, `cloudflare`, `cleanbrowsing`, `adguard`, `quad9`, `controld`, `ultradns`). Four more (`palo`, `zscaler`, `dnsfilter`, `hapara`) register automatically when their environment variables are set. The remaining four (`contentkeeper`, `smoothwall`, `gaggle`, `drewcotech-horizon`) have no public categorization API.
+Holt defines 43 vendors. 29 have live zero-key C11 probes (`goguardian`, `lightspeed`, `securly`, `contentkeeper`, `linewize`, `cisco`, `iboss`, `fortiguard`, `lanschool`, `blocksi`, `blocksiai`, `aristotlek12`, `senso`, `gaggle`, `symantec`, `smoothwall`, `sophos`, `deledao`, `cloudflare`, `cleanbrowsing`, `adguard`, `quad9`, `controld`, `ultradns`, `loilo`, `cira`, `yandex`, `safesurfer`, `dnsforfamily`). The remaining 14 need credentials or a tenant (`palo`, `dnsfilter`, `drewcotech-horizon`, `zscaler`, `hapara`, `prisma`, `dyknow`, `classlink`, `gopherbuddy`, `impero`, `imtlazarus`, `interclass`, `mobileguardian`, `netsupport`) and stay dark until their environment variables or tenant accounts exist.
+
+`contentkeeper` and `gaggle` answer without credentials: the ContentKeeper probe derives its key from the fixed client password the product ships with, and the Gaggle guest category API is public. `smoothwall` reads an offline mini-blocklist. `loilo` uses the public fallback categorization endpoint, where the `can` field is the block signal and `can: false` means blocked. `dnsfilter` claims a slot only when Webshrinker credentials are absent and the guest lookup path is used.
 
 Unconfigured vendors are hidden from `/check all` and `/bulkcheck` responses and excluded from `total` counts. `GET /_holt/api/filter/vendors` reports `configured`, `reason`, `probe`, and `auth` for every vendor, and an explicit single-vendor lookup (`vendor=<slug>`) returns that vendor's status.
 

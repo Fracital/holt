@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * holt CLI: check URLs against Holt's public 22-vendor filter REST API,
+ * holt CLI: check URLs against Holt's public 43-vendor filter REST API,
  * inspect health/extensions, generate shell completions, self-update,
  * or launch the holt-mcp stdio server.
  */
@@ -47,6 +47,27 @@ const VENDORS = [
   "deledao",
   "drewcotech-horizon",
   "zscaler",
+  "cloudflare",
+  "cleanbrowsing",
+  "adguard",
+  "quad9",
+  "controld",
+  "ultradns",
+  "hapara",
+  "prisma",
+  "dyknow",
+  "classlink",
+  "gopherbuddy",
+  "impero",
+  "imtlazarus",
+  "interclass",
+  "loilo",
+  "mobileguardian",
+  "netsupport",
+  "cira",
+  "yandex",
+  "safesurfer",
+  "dnsforfamily",
 ];
 
 function useColor(flags) {
@@ -183,7 +204,7 @@ _holt() {
   cmds=(
     'check:Check a URL against web filters'
     'bulkcheck:Check multiple URLs with pagination'
-    'vendors:List all 22 supported vendors'
+    'vendors:List all 43 supported vendors'
     'extensions:List loaded backend Chrome extensions'
     'health:Check Holt API health'
     'mcp:Run holt-mcp stdio server'

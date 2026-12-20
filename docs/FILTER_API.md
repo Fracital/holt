@@ -1,6 +1,6 @@
 # Holt Filter Check REST API
 
-The Holt filter check REST API checks URLs against 29 web filter vendors through a pure C11 engine (`libhw_holt.so`) backed by a 4,096-entry L1 in-memory cache, an L2 Redis cache, pure C11 DNS/HTTP/WebSocket probes, and the optional `holyWisp` Chrome extension runtime.
+The Holt filter check REST API checks URLs against 43 web filter vendors through a pure C11 engine (`libhw_holt.so`) backed by a 4,096-entry L1 in-memory cache, an L2 Redis cache, pure C11 DNS/HTTP/WebSocket probes, and the optional `holyWisp` Chrome extension runtime.
 
 Production base URL: `https://fracit.al`
 
@@ -81,7 +81,7 @@ Returns the OpenAPI 3.1.0 JSON specification for all filter endpoints.
 
 ### `GET /_holt/api/filter/vendors`
 
-Lists all 29 filter vendors with display name, description, role weight, default status, and live provisioning metadata (`configured`, `reason`, `probe`, `auth`).
+Lists all 43 filter vendors with display name, description, role weight, default status, and live provisioning metadata (`configured`, `reason`, `probe`, `auth`).
 
 ```sh
 curl -s https://fracit.al/_holt/api/filter/vendors
@@ -91,8 +91,8 @@ Response (`200 OK`):
 
 ```json
 {
-  "count": 29,
-  "configuredCount": 21,
+  "count": 43,
+  "configuredCount": 29,
   "vendors": [
     {
       "slug": "fortiguard",
@@ -151,7 +151,7 @@ Response (`200 OK`, `format: "json"`):
   "host": "example.org",
   "cached": false,
   "blocked": 0,
-  "total": 21,
+  "total": 29,
   "roleScore": 626,
   "maxRoleScore": 626,
   "classification": "green",
@@ -214,15 +214,16 @@ Require both `X-Holt-License` and `X-BYOD-Token`. Missing or invalid credentials
 
 Each successful mutation clears the L1 filter cache immediately.
 
-## Supported vendors (29)
+## Supported vendors (43)
 
-Live zero-key probes (21):
+Live zero-key probes (29):
 
 | Slug | Display name | Role weight | Probe |
 | :--- | :--- | ---: | :--- |
 | `goguardian` | GoGuardian | 189 | `goguardian-sf` (optional `HOLT_GOGUARDIAN_TOKEN`) |
 | `lightspeed` | Lightspeed | 159 | `lightspeed-ws` (`lightspeed-ws-unverified` without OpenSSL) |
 | `securly` | Securly | 97 | `securly-broker` |
+| `contentkeeper` | ContentKeeper | 0 | `contentkeeper-sync` |
 | `linewize` | Linewize | 70 | `linewize-api` (optional `HOLT_LINEWIZE_EMAIL` region discovery) |
 | `cisco` | Cisco Umbrella | 26 | `cisco-doh` (UDP `208.67.222.123:53` fallback) |
 | `iboss` | iBoss | 0 | `iboss-api` |
@@ -232,7 +233,9 @@ Live zero-key probes (21):
 | `blocksiai` | Blocksi AI | 0 | `blocksi-api` |
 | `aristotlek12` | AristotleK12 | 0 | `aristotle-ws` |
 | `senso` | Senso Cloud | 0 | `senso-api` |
+| `gaggle` | Gaggle | 0 | `gaggle-api` |
 | `symantec` | Symantec | 0 | `norton-safeweb` |
+| `smoothwall` | Smoothwall | 0 | `smoothwall-mini` |
 | `sophos` | Sophos | 0 | `sophos-sxl4` |
 | `deledao` | Deledao | 0 | `deledao-api` |
 | `cloudflare` | Cloudflare Families | 30 | `cloudflare-dns` |
@@ -241,19 +244,30 @@ Live zero-key probes (21):
 | `quad9` | Quad9 Security | 20 | `quad9-dns` |
 | `controld` | Control D Family | 20 | `controld-dns` |
 | `ultradns` | UltraDNS Family | 20 | `ultradns-dns` |
+| `loilo` | LoiLo | 0 | `loilo-fallback` |
+| `cira` | CIRA Canadian Shield | 20 | `cira-dns` |
+| `yandex` | Yandex Family DNS | 15 | `yandex-dns` |
+| `safesurfer` | Safe Surfer DNS | 15 | `safesurfer-dns` |
+| `dnsforfamily` | DNS for Family | 15 | `dnsforfamily-dns` |
 
-Credentialed or tenant-gated vendors (8; registered only when env vars are set, see [FILTER_PROVISIONING.md](FILTER_PROVISIONING.md)):
+Credentialed or tenant-gated vendors (14; not live without credentials, see [FILTER_PROVISIONING.md](FILTER_PROVISIONING.md)):
 
-| Slug | Display name | Role weight |
-| :--- | :--- | ---: |
-| `palo` | Palo Alto | 0 |
-| `zscaler` | Zscaler | 0 |
-| `dnsfilter` | DNSFilter | 0 |
-| `hapara` | Hapara | 0 |
-| `contentkeeper` | ContentKeeper | 0 |
-| `smoothwall` | Smoothwall | 0 |
-| `gaggle` | Gaggle | 0 |
-| `drewcotech-horizon` | DrewcoTech Horizon | 0 |
+| Slug | Display name | Role weight | Reason |
+| :--- | :--- | ---: | :--- |
+| `palo` | Palo Alto | 0 | Needs `HOLT_PALO_API_URL` and `HOLT_PALO_API_KEY` (NGFW or Panorama XML API) |
+| `dnsfilter` | DNSFilter | 0 | Needs `HOLT_WEBSHRINKER_KEY` and `HOLT_WEBSHRINKER_SECRET` (Webshrinker v3), or `HOLT_DNSFILTER_TOKEN` (guest lookup) |
+| `drewcotech-horizon` | DrewcoTech Horizon | 0 | No public API or extension |
+| `zscaler` | Zscaler | 0 | Needs `HOLT_ZSCALER_TENANT`, `HOLT_ZSCALER_CLIENT_ID`, `HOLT_ZSCALER_CLIENT_SECRET` (ZIA API) |
+| `hapara` | Hapara | 0 | No public categorization API; the extension evaluates teacher-pushed Focus Session lists |
+| `prisma` | Prisma Browser | 0 | Needs a Prisma Access Browser tenant; the talon classifier rejects an inactive credential |
+| `dyknow` | Dyknow Cloud | 0 | No public categorization API; the extension evaluates teacher-pushed local lists |
+| `classlink` | ClassLink | 0 | No public categorization API; the extension posts SSO telemetry only |
+| `gopherbuddy` | Gopher Buddy | 0 | Needs a GoGuardian Admin tenant; the categories API rejects an unauthenticated request |
+| `impero` | Impero | 0 | No public categorization API; the extension evaluates tutor-pushed lists locally |
+| `imtlazarus` | IMTLazarus | 0 | Needs an IMTLazarus district tenant; the endpoint needs a tenant subdomain and device code |
+| `interclass` | InterCLASS | 0 | Needs an InterCLASS Filtering Service tenant; the endpoint rejects an unauthenticated request |
+| `mobileguardian` | Mobile Guardian | 0 | Needs a Mobile Guardian managed school tenant; no public URL categorization API |
+| `netsupport` | NetSupport | 0 | No public categorization API; the extension filters tabs against tutor-pushed lists |
 
 ## Caching and classification
 

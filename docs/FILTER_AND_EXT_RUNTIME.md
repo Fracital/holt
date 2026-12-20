@@ -21,7 +21,7 @@ Capabilities:
 - Implements virtual-clock `chrome.alarms` (`create`, `get`, `clear`, `clear_all`, `advance_ms`).
 - Exposes `hw_ext_webrequest_hook` and `hw_ext_js_backend` vtables so `plugins/hw-v8` (`libhw_v8.so`) can run MV3 service workers or MV2 background scripts directly against C11 state.
 
-### 2. `holt` Solar-aligned 22-vendor filter check engine
+### 2. `holt` Solar-aligned 43-vendor filter check engine
 
 - Header: `/home/dev/src/holt/include/holt/filter_check.h`
 - Implementation: `/home/dev/src/holt/src/c/filter_check.c`

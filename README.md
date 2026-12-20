@@ -24,7 +24,7 @@ Windows (PowerShell 5.1+ or 7+):
 irm https://raw.githubusercontent.com/Fracital/holt/main/install.ps1 | iex
 ```
 
-This installs the `holt` CLI and `holt-mcp` server under `~/.holt` (`%USERPROFILE%\.holt` on Windows), places launchers in `~/.local/bin` (`%USERPROFILE%\.holt\bin` added to User `PATH` on Windows), and installs Bash completion for all commands and 22 vendor slugs.
+This installs the `holt` CLI and `holt-mcp` server under `~/.holt` (`%USERPROFILE%\.holt` on Windows), places launchers in `~/.local/bin` (`%USERPROFILE%\.holt\bin` added to User `PATH` on Windows), and installs Bash completion for all commands and 43 vendor slugs.
 
 Common commands:
 

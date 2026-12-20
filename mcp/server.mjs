@@ -48,12 +48,12 @@ const TOOLS = [
   },
   {
     name: "holt_filter_vendors",
-    description: "List all 22 supported web filter vendors and role weights.",
+    description: "List all 43 supported web filter vendors and role weights.",
     inputSchema: { type: "object", properties: {} },
   },
   {
     name: "holt_filter_check",
-    description: "Check a URL against one or all 22 web filter vendors via Holt's public REST API.",
+    description: "Check a URL against one or all 43 web filter vendors via Holt's public REST API.",
     inputSchema: {
       type: "object",
       required: ["url"],
