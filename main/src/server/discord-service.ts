@@ -78,7 +78,12 @@ async function main() {
     const guildBody = [...own.filter((c) => !c.global).map((c) => c.data.toJSON()), ...platformGuild]
     const globalBody = [...own.filter((c) => c.global).map((c) => c.data.toJSON()), ...platformGlobal]
     await rest.put(Routes.applicationGuildCommands(d.clientId!, d.guildId!), { body: guildBody })
-    await rest.put(Routes.applicationCommands(d.clientId!), { body: globalBody })
+    // Never overwrite global commands with an empty list: bot-c on edge owns the
+    // global slash command manifest for Meal#0242, and an empty PUT wipes it out
+    // whenever holt-discord restarts on amph.
+    if (globalBody.length > 0) {
+      await rest.put(Routes.applicationCommands(d.clientId!), { body: globalBody })
+    }
     console.log(`[holt-discord] registered ${guildBody.length} guild and ${globalBody.length} global slash commands (${platformGuild.length + platformGlobal.length} relayed to platforms)`)
   }
 
