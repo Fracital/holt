@@ -737,6 +737,8 @@ int holt_fp_ck_decrypt_container(const char *b64, char *out, size_t out_cap) {
 
 #define PROBE_CONNECT_TIMEOUT_MS 900L
 #define PROBE_HTTP_TIMEOUT_MS    1200L
+// service1.blocksi.net answers in 30ms when it is warm and in 3.3s to 4.9s when it is not.
+#define BLOCKSI_HTTP_TIMEOUT_MS  8000L
 #define PROBE_WS_CONNECT_MS      1000L
 // The whole handle's budget. It has to be above the reply deadline below, because with
 // CURLOPT_CONNECT_ONLY the same timeout bounds the tunnel the reply is read from.
@@ -1100,6 +1102,14 @@ static int http_get_json(const char *url, const char *extra_hdr, char *out, size
 	                     out_cap);
 }
 
+// The same request with a budget of its own, for the endpoints that are known to be
+// slower than the shared one.
+static int http_get_json_slow(const char *url, const char *extra_hdr, long timeout_ms,
+                              char *out, size_t out_cap) {
+	return http_get_text_opts(url, "Accept: application/json", extra_hdr, PROBE_DEFAULT_UA, 1,
+	                          timeout_ms, out, out_cap);
+}
+
 static int http_post_json_hdr(const char *url, const char *json_body, const char *extra_hdr,
                               const char *content_type, char *out, size_t out_cap) {
 	if (!url || !json_body || !out || out_cap == 0) return -1;
@@ -1261,10 +1271,12 @@ static int blocksi_probe_check(void *ud, const holt_filter_vendor_info *vendor,
 	}
 
 	char body[4096];
-	int got = http_get_json(req_url, hdr_arg, body, sizeof(body));
+	// service1.blocksi.net answers in 30ms when it is warm and in 3.3s to 4.9s when it is
+	// not, so the shared 1200ms budget turned the slow case into a probe error.
+	int got = http_get_json_slow(req_url, hdr_arg, BLOCKSI_HTTP_TIMEOUT_MS, body, sizeof(body));
 	if (got != 0) {
 		/* One retry on transport failure before reporting probe error. */
-		got = http_get_json(req_url, hdr_arg, body, sizeof(body));
+		got = http_get_json_slow(req_url, hdr_arg, BLOCKSI_HTTP_TIMEOUT_MS, body, sizeof(body));
 	}
 	if (got != 0) {
 		out->verdict = HOLT_VERDICT_ERROR;
