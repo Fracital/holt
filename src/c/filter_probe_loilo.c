@@ -90,6 +90,26 @@ static int loilo_cat_is_uncategorized(const char *cat) {
 }
 
 /*
+ * LoiLo abbreviates some of its category names. "SNS" is the one that shows up
+ * on every social network, and shipping it as the category made a blocked
+ * social host read as "SNS" with no meaning. The full names are here so the
+ * label a person reads is the category.
+ */
+static void loilo_map_category(const char *cat, char *out, size_t out_cap) {
+	if (!cat || !out || out_cap == 0) return;
+
+	if (loilo_ci_eq(cat, "SNS")) {
+		snprintf(out, out_cap, "Social Networking");
+		return;
+	}
+	if (loilo_ci_eq(cat, "Streaming Media")) {
+		snprintf(out, out_cap, "Streaming Media");
+		return;
+	}
+	snprintf(out, out_cap, "%s", cat);
+}
+
+/*
  * Parse the "categories" JSON string array into a comma-separated string.
  * Sets *has_meaningful to 1 if at least one non-empty category is not
  * Uncategorized/Unknown/None.
@@ -137,9 +157,11 @@ static void loilo_parse_categories(const char *buf, char *out, size_t out_cap,
 			if (!loilo_cat_is_uncategorized(trimmed)) {
 				*has_meaningful = 1;
 			}
+			char mapped[128];
+			loilo_map_category(trimmed, mapped, sizeof(mapped));
 			if (out_len + 1u < out_cap) {
 				int w = snprintf(out + out_len, out_cap - out_len, "%s%s",
-				                 count > 0 ? ", " : "", trimmed);
+				                 count > 0 ? ", " : "", mapped);
 				if (w > 0) {
 					size_t uw = (size_t)w;
 					out_len += (uw < out_cap - out_len) ? uw : (out_cap - out_len - 1u);
