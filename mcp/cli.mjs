@@ -194,7 +194,9 @@ function printReport(data, flags) {
           ? paint(c, "31", "BLOCK")
           : r.verdict === "warn"
             ? paint(c, "33", "WARN ")
-            : paint(c, "90", "UNKN ");
+            : r.verdict === "error"
+              ? paint(c, "33", "ERR  ")
+              : paint(c, "90", "UNKN ");
     const name = String(r.displayName || r.vendor).padEnd(20);
     const ms = r.elapsedMs !== undefined ? paint(c, "90", ` (${r.elapsedMs}ms)`) : "";
     console.log(`  ${name} ${icon}  ${r.category || ""}${ms}`);

@@ -41,6 +41,26 @@ static void test_netcraft_url_and_parse(void) {
 	memset(&r, 0, sizeof(r));
 	CHECK_EQ(holt_fp_netcraft_parse_response(bad, strlen(bad), &r), -1);
 	CHECK_EQ(r.verdict, HOLT_VERDICT_ERROR);
+
+	/* Risk 2 maps to WARN (Moderate Risk), not BLOCK. */
+	const char *r2 = "{\"hoster\":\"Google LLC\",\"risk\":\"2\",\"rank\":76}";
+	memset(&r, 0, sizeof(r));
+	CHECK_EQ(holt_fp_netcraft_parse_response(r2, strlen(r2), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_WARN);
+	CHECK_STR(r.category, "Risk 2 (Moderate Risk)");
+
+	/* Tail-truncated JSON slice without leading '{' still extracts trailing "risk". */
+	const char *tail_r2 = "},\"country\":\"US\",\"rank\":76,\"risk\":\"2\",\"topsites\":\"B929\"}";
+	memset(&r, 0, sizeof(r));
+	CHECK_EQ(holt_fp_netcraft_parse_response(tail_r2, strlen(tail_r2), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_WARN);
+	CHECK_STR(r.category, "Risk 2 (Moderate Risk)");
+
+	const char *tail_r3 = "],\"risk\":3,\"topsites\":\"7929\"}";
+	memset(&r, 0, sizeof(r));
+	CHECK_EQ(holt_fp_netcraft_parse_response(tail_r3, strlen(tail_r3), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK);
+	CHECK_STR(r.category, "Risk 3 (Dangerous)");
 }
 
 static void test_netcraft_register(void) {

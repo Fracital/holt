@@ -1322,7 +1322,10 @@ static int eval_one_vendor(const engine_snapshot *snap, const holt_filter_vendor
 	 * generic probe cannot see. A probe that answers ALLOW must not short-circuit it, or a
 	 * vendor whose probe is weaker than its bundle reports every host as clean. A probe that
 	 * answers BLOCK still wins, because that is direct evidence. */
+	/* InterCLASS's bundled DNR rule 1 is a fail-closed catch-all redirect stub (urlFilter:"*"),
+	 * while filter_probe_interclass.c already queries the live url_check/v3 API. */
 	if (resolved && out->verdict == HOLT_VERDICT_ALLOW &&
+	    strcmp(info->slug, "interclass") != 0 &&
 	    snap->has_ext && snap->ext_ops.match_vendor) {
 		holt_ext_verdict ev;
 		memset(&ev, 0, sizeof(ev));
@@ -2032,7 +2035,7 @@ static const char *discord_verdict_emoji(enum holt_filter_verdict v) {
 	switch (v) {
 	case HOLT_VERDICT_ALLOW:   return "\xE2\x9C\x85";         // U+2705 white heavy check mark
 	case HOLT_VERDICT_WARN:    return "\xE2\x9A\xA0\xEF\xB8\x8F"; // U+26A0 U+FE0F warning sign
-	case HOLT_VERDICT_ERROR:   return "\xF0\x9F\x9F\xA0";     // U+1F7E0 large orange circle
+	case HOLT_VERDICT_ERROR:   return "\xE2\x9A\xA0\xEF\xB8\x8F"; // U+26A0 U+FE0F warning sign (matches Solar)
 	case HOLT_VERDICT_UNKNOWN: return "\xE2\x9A\xAA";         // U+26AA white circle (unconfigured)
 	case HOLT_VERDICT_BLOCK:
 	default:                   return "\xE2\x9D\x8C";         // U+274C cross mark
@@ -2115,7 +2118,7 @@ static int result_is_unconfigured(const holt_filter_result *it) {
 static int append_discord_row(const holt_filter_report *r, const holt_filter_result *it,
                               int need_nl, char *out, size_t cap, size_t *pos) {
 	char padded_name[64];
-	snprintf(padded_name, sizeof(padded_name), "%-18s", it->display_name);
+	snprintf(padded_name, sizeof(padded_name), "%-20s", it->display_name);
 
 	int is_unconf = result_is_unconfigured(it);
 	char cat_buf[128];
@@ -2127,6 +2130,15 @@ static int append_discord_row(const holt_filter_report *r, const holt_filter_res
 		              strnlen(it->category, sizeof(it->category) - 1u));
 	}
 
+	if (!r->expanded) {
+		const char *tag = strstr(cat_buf, " [AGREE:");
+		if (!tag) tag = strstr(cat_buf, " [DISAGREE:");
+		if (!tag) tag = strstr(cat_buf, " [ERROR:");
+		if (tag) {
+			cat_buf[(size_t)(tag - cat_buf)] = '\0';
+		}
+	}
+
 	// Truncate category at 34 chars ("..." suffix) so rows stay single-line at 520px embed width.
 	size_t clen = strlen(cat_buf);
 	if (clen > 34u) {
@@ -2134,13 +2146,13 @@ static int append_discord_row(const holt_filter_report *r, const holt_filter_res
 	}
 
 	const char *em = (it->verdict == HOLT_VERDICT_UNKNOWN && !is_unconf)
-	                     ? "\xE2\x9E\x96" // U+2796 heavy minus sign (live, unrated)
+	                     ? "\xE2\x9D\x8C" // U+274C cross mark (matches Solar unrated/unknown)
 	                     : discord_verdict_emoji(it->verdict);
 
 	char name_esc[128], cat_esc[260];
 	holt_json_escape(padded_name, name_esc, sizeof(name_esc));
 	holt_json_escape(cat_buf, cat_esc, sizeof(cat_esc));
-	if (json_append(out, cap, pos, "%s%s `%s`", need_nl ? "\\n" : "", em, name_esc) != 0) {
+	if (json_append(out, cap, pos, "%s`%s` %s", need_nl ? "\\n" : "", name_esc, em) != 0) {
 		return -1;
 	}
 	if (cat_esc[0]) {
@@ -2172,10 +2184,12 @@ static int append_discord_description(const holt_filter_report *r, char *out, si
 		if (append_discord_row(r, &r->results[i], emitted > 0, out, cap, pos) != 0) return -1;
 		emitted++;
 	}
-	for (size_t i = 0; i < r->result_count; i++) {
-		if (!result_is_unconfigured(&r->results[i])) continue;
-		if (append_discord_row(r, &r->results[i], emitted > 0, out, cap, pos) != 0) return -1;
-		emitted++;
+	if (r->expanded) {
+		for (size_t i = 0; i < r->result_count; i++) {
+			if (!result_is_unconfigured(&r->results[i])) continue;
+			if (append_discord_row(r, &r->results[i], emitted > 0, out, cap, pos) != 0) return -1;
+			emitted++;
+		}
 	}
 	return 0;
 }
@@ -2190,7 +2204,7 @@ int holt_filter_report_to_discord_embed_json(const holt_filter_report *report,
 
 	if (json_append(out, cap, &pos,
 	                "{\"embeds\":[{\"author\":{\"name\":\"Holt Filter Check\"},"
-	                "\"title\":\"%s\",\"url\":\"%s\",\"color\":%u,\"description\":\"",
+	                "\"title\":\"Results for: %s\",\"url\":\"%s\",\"color\":%u,\"description\":\"",
 	                host_esc, url_esc, discord_embed_color(report->classification)) != 0) {
 		return -1;
 	}
@@ -2244,7 +2258,7 @@ int holt_filter_bulk_to_discord_embed_json(const holt_filter_bulk_report *bulk,
 		out, cap, &pos,
 		"\",\"fields\":[{\"name\":\"Public API\",\"value\":\"```sh\\ncurl -X POST https://fracit.al/_holt/api/filter/bulkcheck -H 'Content-Type: application/json' -d '{\\\"urls\\\":\\\"%s\\\"}'\\n```\"},"
 		"{\"name\":\"AI Agent Prompt\",\"value\":\"```\\nInstall the holt MCP from github.com/Fracital/holt and pull up results for %s\\n```\"}],"
-		"\"footer\":{\"text\":\"%sFilters use default settings \xC2\xB7 %zu/%zu blocked \xC2\xB7 Page %zu/%zu\"}}],"
+		"\"footer\":{\"text\":\"%sFilters use default settings \xC2\xB7 %zu/%zu blocked \xC2\xB7 %zu/%zu\"}}],"
 		"\"components\":[{\"type\":1,\"components\":["
 		"{\"type\":2,\"style\":1,\"custom_id\":\"bp:%s\",\"emoji\":{\"name\":\"\xE2\xAC\x85\xEF\xB8\x8F\"},\"disabled\":%s},"
 		"{\"type\":2,\"style\":1,\"custom_id\":\"bn:%s\",\"emoji\":{\"name\":\"\xE2\x9E\xA1\xEF\xB8\x8F\"},\"disabled\":%s}"

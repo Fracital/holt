@@ -60,8 +60,22 @@ int holt_fp_netcraft_parse_response(const char *body, size_t len, holt_filter_re
 		char *endp = NULL;
 		long v = strtol(risk_str, &endp, 10);
 		if (endp != risk_str) risk_val = (int64_t)v;
-	} else {
-		(void)holt_json_get_int64(buf, "risk", &risk_val);
+	} else if (holt_json_get_int64(buf, "risk", &risk_val) != 0) {
+		/* Truncated tail windows from multi-megabyte responses (e.g. google.com) are not
+		 * rooted at '{', so scan directly for the trailing "risk" field. */
+		const char *rp = strstr(buf, "\"risk\"");
+		if (rp) {
+			rp += 6;
+			while (*rp == ' ' || *rp == '\t' || *rp == '\r' || *rp == '\n') rp++;
+			if (*rp == ':') {
+				rp++;
+				while (*rp == ' ' || *rp == '\t' || *rp == '\r' || *rp == '\n') rp++;
+				if (*rp == '"') rp++;
+				char *endp = NULL;
+				long v = strtol(rp, &endp, 10);
+				if (endp != rp) risk_val = (int64_t)v;
+			}
+		}
 	}
 
 	if (risk_val < 0) {
@@ -74,8 +88,8 @@ int holt_fp_netcraft_parse_response(const char *body, size_t len, holt_filter_re
 		out->verdict = HOLT_VERDICT_BLOCK;
 		snprintf(out->category, sizeof(out->category), "Risk %lld (Dangerous)", (long long)risk_val);
 	} else if (risk_val == 2) {
-		out->verdict = HOLT_VERDICT_BLOCK;
-		snprintf(out->category, sizeof(out->category), "Risk 2 (High Risk)");
+		out->verdict = HOLT_VERDICT_WARN;
+		snprintf(out->category, sizeof(out->category), "Risk 2 (Moderate Risk)");
 	} else if (risk_val == 1) {
 		out->verdict = HOLT_VERDICT_WARN;
 		snprintf(out->category, sizeof(out->category), "Risk 1 (Suspicious)");
@@ -91,6 +105,9 @@ int holt_fp_netcraft_parse_response(const char *body, size_t len, holt_filter_re
 typedef struct nc_resp_buf {
 	char data[8192];
 	size_t len;
+	char tail[4096];
+	size_t tail_len;
+	int truncated;
 } nc_resp_buf;
 
 static size_t nc_write_cb(char *ptr, size_t size, size_t nmemb, void *userdata) {
@@ -103,6 +120,24 @@ static size_t nc_write_cb(char *ptr, size_t size, size_t nmemb, void *userdata) 
 		rb->len += copy;
 		rb->data[rb->len] = '\0';
 	}
+	if (total > copy) rb->truncated = 1;
+
+	/* Maintain a rolling tail window because Netcraft places "risk" after large "patterns"
+	 * arrays on major domains (e.g. google.com is ~15.6 MB with "risk" in the last 100 bytes). */
+	const size_t tcap = sizeof(rb->tail) - 1u;
+	if (total >= tcap) {
+		memcpy(rb->tail, ptr + (total - tcap), tcap);
+		rb->tail_len = tcap;
+	} else {
+		if (rb->tail_len + total > tcap) {
+			size_t drop = (rb->tail_len + total) - tcap;
+			memmove(rb->tail, rb->tail + drop, rb->tail_len - drop);
+			rb->tail_len -= drop;
+		}
+		memcpy(rb->tail + rb->tail_len, ptr, total);
+		rb->tail_len += total;
+	}
+	rb->tail[rb->tail_len] = '\0';
 	return total;
 }
 
@@ -123,6 +158,9 @@ int holt_fp_netcraft_probe_check(void *ud, const holt_filter_vendor_info *vendor
 	nc_resp_buf rb;
 	rb.len = 0;
 	rb.data[0] = '\0';
+	rb.tail_len = 0;
+	rb.tail[0] = '\0';
+	rb.truncated = 0;
 
 	curl_easy_setopt(curl, CURLOPT_URL, url);
 	curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, nc_write_cb);
@@ -151,7 +189,11 @@ int holt_fp_netcraft_probe_check(void *ud, const holt_filter_vendor_info *vendor
 		return -1;
 	}
 
-	return holt_fp_netcraft_parse_response(rb.data, rb.len, out);
+	int prc = holt_fp_netcraft_parse_response(rb.data, rb.len, out);
+	if (prc != 0 && rb.truncated && rb.tail_len > 0) {
+		prc = holt_fp_netcraft_parse_response(rb.tail, rb.tail_len, out);
+	}
+	return prc;
 }
 
 int holt_fp_netcraft_register(holt_filter_engine *eng) {
