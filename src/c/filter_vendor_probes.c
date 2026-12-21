@@ -62,7 +62,6 @@
 #include "filter_probe_scamadviser.h"
 #include "filter_probe_secondtenant.h"
 #include "filter_probe_smartscreen.h"
-#include "filter_probe_stealerlogs.h"
 #include "filter_probe_sucuri.h"
 #include "filter_probe_surbl.h"
 #include "filter_probe_talos.h"
@@ -6291,11 +6290,6 @@ int holt_filter_install_live_probes(holt_filter_engine *eng) {
 	int doh_reg = holt_fp_doh_register_all(eng);
 	if (doh_reg > 0) {
 		registered += doh_reg;
-	}
-
-	/* Stealerlogs credential-hit lookup (credential-gated via HOLT_STEALERLOGS_API_KEY). */
-	if (holt_fp_stealerlogs_register(eng) == 0) {
-		registered++;
 	}
 
 #ifdef HOLT_HAVE_CURL

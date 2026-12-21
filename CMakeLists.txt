@@ -123,7 +123,6 @@ set(HOLT_CORE_SOURCES
   src/c/filter_probe_scamadviser.c
   src/c/filter_probe_secondtenant.c
   src/c/filter_probe_smartscreen.c
-  src/c/filter_probe_stealerlogs.c
   src/c/filter_probe_sucuri.c
   src/c/filter_probe_surbl.c
   src/c/filter_probe_talos.c
@@ -234,7 +233,6 @@ if(HOLT_BUILD_TESTS)
     test_filter_scamadviser
     test_filter_secondtenant
     test_filter_smartscreen
-    test_filter_stealerlogs
     test_filter_sucuri
     test_filter_surbl
     test_filter_talos

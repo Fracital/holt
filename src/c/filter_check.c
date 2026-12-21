@@ -139,8 +139,7 @@ static const holt_filter_vendor_info g_vendors[HOLT_FILTER_VENDOR_COUNT] = {
 	{ HOLT_FV_SWISSCOM,           "swisscom",           "Swisscom ISP DNS",    "Check against Swisscom ISP DNS",       0, 1 },
 	{ HOLT_FV_ULTRADNS_THREAT,    "ultradns-threat",    "UltraDNS Threat",     "Check against UltraDNS Threat",        0, 1 },
 	{ HOLT_FV_CLEANBROWSING_ADULT,"cleanbrowsing-adult","CleanBrowsing Adult", "Check against CleanBrowsing Adult",    0, 1 },
-	{ HOLT_FV_CLOUDFLARE_SECURITY,"cloudflare-security","Cloudflare Security", "Check against Cloudflare Security",    0, 1 },
-	{ HOLT_FV_STEALERLOGS,        "stealerlogs",        "Stealerlogs",         "Check against Stealerlogs",            0, 1 }
+	{ HOLT_FV_CLOUDFLARE_SECURITY,"cloudflare-security","Cloudflare Security", "Check against Cloudflare Security",    0, 1 }
 };
 
 typedef struct vendor_meta {
@@ -223,8 +222,7 @@ static const vendor_meta g_vendor_meta[HOLT_FILTER_VENDOR_COUNT] = {
 	{  8, 16 }, // swisscom / Swisscom ISP DNS
 	{ 15, 15 }, // ultradns-threat / UltraDNS Threat
 	{ 19, 19 }, // cleanbrowsing-adult / CleanBrowsing Adult
-	{ 19, 19 }, // cloudflare-security / Cloudflare Security
-	{ 11, 11 }  // stealerlogs / Stealerlogs
+	{ 19, 19 }  // cloudflare-security / Cloudflare Security
 };
 
 typedef struct provider_slot {
@@ -1606,8 +1604,10 @@ int holt_filter_check(holt_filter_engine *eng, const holt_filter_req *req,
 	int vendor_scope = -1;
 	const char *vslug = (req->vendor_slug && *req->vendor_slug) ? req->vendor_slug : "all";
 	if (ci_eq(vslug, "all")) {
-		ntarget = HOLT_FILTER_VENDOR_COUNT;
-		for (size_t i = 0; i < ntarget; i++) infos[i] = &g_vendors[i];
+		for (size_t i = 0; i < HOLT_FILTER_VENDOR_COUNT; i++) {
+			if (!g_vendors[i].default_enabled) continue;
+			infos[ntarget++] = &g_vendors[i];
+		}
 		vendor_scope = -1;
 	} else {
 		const holt_filter_vendor_info *info = holt_filter_find_vendor(vslug);
