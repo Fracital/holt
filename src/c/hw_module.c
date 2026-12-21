@@ -1054,9 +1054,47 @@ static void *ext_loader_thread_fn(void *arg) {
 	run_ext_auto_load(ctx);
 	int prev = atomic_fetch_or(&ctx->state, EXT_LOADER_DONE);
 	if (prev & EXT_LOADER_DETACHED) {
+		// The shutdown gave up on joining and will not free the context, so the
+		// thread does it once it is done.
 		free(ctx);
 	}
 	return NULL;
+}
+
+// The loader thread runs inside this shared object, and holyWisp unloads the module
+// right after mod_destroy() returns. A loader thread that is still running then executes
+// unmapped code and takes the whole process down with SIGSEGV, which is what the edge
+// deploy pre-flight hit (exit 139 right after the detach warning).
+//
+// Two things keep that from happening:
+//   1. the shutdown joins the loader thread, with a bounded wait so one wedged extension
+//      install cannot hold the shutdown forever;
+//   2. the module pins its own mapping for the life of the process, so any thread of this
+//      library that does outlive the join still runs on live code.
+#define HOLT_EXT_JOIN_DEFAULT_MS 10000L
+
+static long ext_join_timeout_ms(void) {
+	const char *env = getenv("HOLT_EXT_JOIN_TIMEOUT_MS");
+	if (env && env[0]) {
+		long parsed = strtol(env, NULL, 10);
+		if (parsed >= 0) return parsed;
+	}
+	return HOLT_EXT_JOIN_DEFAULT_MS;
+}
+
+// Keeps this shared object mapped for the rest of the process. RTLD_NOLOAD only succeeds
+// when the object is already loaded, which is the case here: the host holds it open.
+// The handle is never closed on purpose.
+static void pin_module_mapping(void) {
+	static const int anchor = 0;
+	Dl_info info;
+	if (!dladdr(&anchor, &info) || !info.dli_fname) return;
+	size_t len = strlen(info.dli_fname);
+	if (len < 3 || strcmp(info.dli_fname + len - 3, ".so") != 0) return; // static build
+	void *self = dlopen(info.dli_fname, RTLD_NOW | RTLD_NOLOAD);
+	if (self) {
+		fprintf(stderr, "[holt] extension module mapping pinned\n");
+	}
 }
 
 static void start_auto_load_ext_dir(holt_mod_state *st) {
@@ -1100,6 +1138,8 @@ static void start_auto_load_ext_dir(holt_mod_state *st) {
 		free(ctx);
 		return;
 	}
+	// The loader thread runs inside this library, so the library must outlive it.
+	pin_module_mapping();
 	st->ext_loader = ctx;
 }
 
@@ -1109,10 +1149,12 @@ static void stop_auto_load_ext_dir(holt_mod_state *st) {
 	st->ext_loader = NULL;
 	atomic_store(&ctx->stop, 1);
 
-	// Wait briefly so normal fast shutdowns join cleanly without leaks, but detach
-	// if a single extension is wedged inside install_dir() so `holywisp -t` and
-	// restarts never hang.
-	long deadline = mono_ms_now() + 200L;
+	// The loader stops at the next extension boundary once ctx->stop is set, so the wait
+	// is one extension install at most. It is bounded so a wedged install cannot hold the
+	// shutdown forever, and the thread is joined rather than detached: the library must
+	// not be unmapped while the thread is still inside it.
+	long timeout_ms = ext_join_timeout_ms();
+	long deadline = mono_ms_now() + timeout_ms;
 	while (!(atomic_load(&ctx->state) & EXT_LOADER_DONE) && mono_ms_now() < deadline) {
 		struct timespec req = { .tv_sec = 0, .tv_nsec = 5 * 1000 * 1000L };
 		nanosleep(&req, NULL);
@@ -1122,8 +1164,12 @@ static void stop_auto_load_ext_dir(holt_mod_state *st) {
 		pthread_join(ctx->thread, NULL);
 		free(ctx);
 	} else {
+		// The loader is wedged inside one install. The mapping stays pinned (see
+		// pin_module_mapping), so the thread keeps running on live code; it is left
+		// detached because joining it would block the shutdown forever.
 		fprintf(stderr,
-		        "[holt] WARNING: detaching slow extension auto-loader on shutdown\n");
+		        "[holt] WARNING: extension auto-loader still busy after %ldms; module stays mapped\n",
+		        timeout_ms);
 		pthread_detach(ctx->thread);
 	}
 }

@@ -20,11 +20,23 @@ static void test_wot_encode_and_parse(void) {
 	CHECK_STR(r.category, "adult content");
 
 	/* Live example.com shape: low-confidence crowd rating (id=101 confidence=14) with
-	 * safety=SUSPICIOUS must NOT false-block; it returns WARN. */
+	 * safety=SUSPICIOUS must NOT false-block; it returns WARN. The category name of
+	 * that low-confidence rating must not reach the label either: "malware or viruses"
+	 * reads as a risk keyword to the fleet's keyword scan, which made example.com
+	 * classify yellow while nothing blocked it. */
 	const char *ex = "{\"example.com\":{\"categories\":[{\"id\":101,\"confidence\":14,\"name\":\"malware or viruses\"}],\"safety\":\"SUSPICIOUS\",\"childSafety\":\"SAFE\",\"confidence\":18}}";
 	memset(&r, 0, sizeof(r));
 	CHECK_EQ(holt_fp_wot_parse_response("example.com", ex, strlen(ex), &r), 0);
 	CHECK_EQ(r.verdict, HOLT_VERDICT_WARN);
+	CHECK_STR(r.category, "SUSPICIOUS");
+
+	/* A low-confidence rating next to a confident one: only the confident category is
+	 * named, so the label carries the category that actually decided the verdict. */
+	const char *mixed = "{\"mix.test\":{\"categories\":[{\"id\":101,\"confidence\":14,\"name\":\"spam\"},{\"id\":401,\"confidence\":30,\"name\":\"adult content\"}],\"safety\":\"SAFE\",\"childSafety\":\"SAFE\",\"confidence\":30}}";
+	memset(&r, 0, sizeof(r));
+	CHECK_EQ(holt_fp_wot_parse_response("mix.test", mixed, strlen(mixed), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK);
+	CHECK_STR(r.category, "adult content");
 
 	/* Unrated domain (rating=0, confidence=0, categories=[]) -> UNKNOWN */
 	const char *unrated = "{\"malware.wicar.org\":{\"rating\":0,\"confidence\":0,\"categories\":[],\"safety\":\"UNKNOWN\",\"childSafety\":\"UNKNOWN\",\"blackList\":[]}}";

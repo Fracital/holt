@@ -53,7 +53,10 @@ int holt_fp_kiddoware_parse_response(const char *body, size_t len, holt_filter_r
 	(void)holt_json_get_string(buf, "rule", rule, sizeof(rule));
 	(void)holt_json_get_string(buf, "keyword", kw, sizeof(kw));
 
-	const char *label = cat[0] ? cat : (kw[0] ? kw : (rule[0] ? rule : "Uncategorized"));
+	/* The "rule" field is an internal code ("bb", "personal_keywords"), not a category.
+	 * It is only the fallback label when the vendor named nothing else, and a raw code
+	 * in the category string reads as noise to the fleet's keyword scan. */
+	const char *label = cat[0] ? cat : (kw[0] ? kw : "Uncategorized");
 	if (allowed == 0 || kw_cat_is_blocked(cat)) {
 		out->verdict = HOLT_VERDICT_BLOCK;
 	} else {

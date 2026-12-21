@@ -336,7 +336,7 @@ static int json_find_str_after(const char *json, const char *key, char *out, siz
 
 static const char *const GAGGLE_BLOCKED_CATS[] = {
 	"ADULT_CONTENT", "PORNOGRAPHY", "VIOLENCE", "DRUGS", "WEAPONS", "GAMBLING",
-	"HATE_SPEECH", "PHISHING", "MALWARE", "PROXY_VPN", "SELF_HARM",
+	"HATE_SPEECH", "PHISHING", "MALWARE", "PROXY_VPN", "WEB_PROXIES", "SELF_HARM",
 	"EATING_DISORDER", "BULLYING", "DEPRESSION", "ALCOHOL", "TOBACCO",
 };
 

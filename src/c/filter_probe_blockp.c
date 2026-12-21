@@ -46,6 +46,18 @@ int holt_fp_blockp_group_is_blocked(const char *group) {
 	for (size_t i = 0; i < sizeof(k_blocked) / sizeof(k_blocked[0]); i++) {
 		if (bp_ci_eq(group, k_blocked[i])) return 1;
 	}
+	/* The vendor also names a group "Proxy & VPN", so an exact match on "Proxy" misses
+	 * it. A group that carries a proxy or vpn word is a proxy group whatever else it
+	 * says, so the words are looked for one by one instead of as one exact name. */
+	static const char *const k_blocked_words[] = { "proxy", "vpn" };
+	char words[128];
+	snprintf(words, sizeof(words), "%s", group);
+	char *save = NULL;
+	for (char *tok = strtok_r(words, " &/,|+-", &save); tok; tok = strtok_r(NULL, " &/,|+-", &save)) {
+		for (size_t i = 0; i < sizeof(k_blocked_words) / sizeof(k_blocked_words[0]); i++) {
+			if (bp_ci_eq(tok, k_blocked_words[i])) return 1;
+		}
+	}
 	return 0;
 }
 

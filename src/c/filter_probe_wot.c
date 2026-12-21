@@ -206,10 +206,11 @@ int holt_fp_wot_parse_response(const char *host, const char *body, size_t len,
 		int depth = 1;
 		long cur_id = -1;
 		long cur_conf = -1;
+		char cur_name[64] = { 0 };
 		while (*p && depth > 0) {
 			if (*p == '[') { depth++; p++; continue; }
 			if (*p == ']') { depth--; p++; continue; }
-			if (*p == '{') { cur_id = -1; cur_conf = -1; p++; continue; }
+			if (*p == '{') { cur_id = -1; cur_conf = -1; cur_name[0] = '\0'; p++; continue; }
 			if (*p == '}') {
 				int is_blk_id = (cur_id == 101 || cur_id == 103 || cur_id == 104 || cur_id == 105 ||
 				                 cur_id == 401 || cur_id == 402 || cur_id == 403 || cur_id == 405);
@@ -218,8 +219,25 @@ int holt_fp_wot_parse_response(const char *host, const char *body, size_t len,
 				if (is_blk_id && (cur_conf < 0 || cur_conf >= 25)) {
 					has_block_cat = 1;
 				}
+				/* The category label is only meaningful at the same confidence: a
+				 * crowd rating of 14 still names the category it guessed, and that
+				 * name ("malware or viruses", "spam") is what the fleet's keyword
+				 * scan reads, so it would mark a clean host as risky. The name is
+				 * therefore taken at the confidence of its own category. */
+				if (cur_name[0] && (cur_conf < 0 || cur_conf >= 25)) {
+					if (cats_len + 1u < sizeof(cats)) {
+						int w = snprintf(cats + cats_len, sizeof(cats) - cats_len,
+						                 "%s%s", cat_count > 0 ? ", " : "", cur_name);
+						if (w > 0) {
+							size_t rem = sizeof(cats) - cats_len - 1u;
+							cats_len += ((size_t)w < rem) ? (size_t)w : rem;
+						}
+					}
+					cat_count++;
+				}
 				cur_id = -1;
 				cur_conf = -1;
+				cur_name[0] = '\0';
 				p++;
 				continue;
 			}
@@ -234,15 +252,7 @@ int holt_fp_wot_parse_response(const char *host, const char *body, size_t len,
 				if (*a == ':') {
 					char nm[64] = { 0 };
 					if (wot_parse_str(wot_skip_ws(a + 1), nm, sizeof(nm)) == 0 && nm[0]) {
-						if (cats_len + 1u < sizeof(cats)) {
-							int w = snprintf(cats + cats_len, sizeof(cats) - cats_len,
-							                 "%s%s", cat_count > 0 ? ", " : "", nm);
-							if (w > 0) {
-								size_t rem = sizeof(cats) - cats_len - 1u;
-								cats_len += ((size_t)w < rem) ? (size_t)w : rem;
-							}
-						}
-						cat_count++;
+						snprintf(cur_name, sizeof(cur_name), "%s", nm);
 					}
 				}
 			}

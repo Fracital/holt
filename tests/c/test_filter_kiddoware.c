@@ -21,6 +21,14 @@ static void test_kiddoware_parse(void) {
 	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK);
 	CHECK_STR(r.category, "gambling");
 
+	/* A hit with no category and no keyword only has the internal rule code ("bb"),
+	 * which is not a category: it must not become the label. */
+	const char *raw = "{\"url\":\"https://raw.test/\",\"domain\":\"raw.test\",\"sld\":\"raw.test\",\"rule\":\"bb\",\"category\":null,\"allowed\":0}";
+	memset(&r, 0, sizeof(r));
+	CHECK_EQ(holt_fp_kiddoware_parse_response(raw, strlen(raw), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK);
+	CHECK_STR(r.category, "Uncategorized");
+
 	const char *clean = "{\"url\":\"https://example.com/\",\"domain\":\"example.com\",\"sld\":\"example.com\",\"rule\":\"bb\",\"category\":\"general\",\"allowed\":1}";
 	memset(&r, 0, sizeof(r));
 	CHECK_EQ(holt_fp_kiddoware_parse_response(clean, strlen(clean), &r), 0);

@@ -10,3 +10,7 @@ config.js.bak-*
 build/
 build-c*/
 rust/target/
+
+# Scratch files from probe runs.
+tooling/scratch/
+tooling/__pycache__/

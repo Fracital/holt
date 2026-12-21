@@ -1282,6 +1282,11 @@ static void test_probe_parsers(void) {
 	CHECK_EQ(holt_fp_gaggle_parse_reply(gg_empty, strlen(gg_empty), &r), 0);
 	CHECK_EQ(r.verdict, HOLT_VERDICT_UNKNOWN);
 	CHECK_STR(r.category, "Unknown");
+	// A web proxy category blocks too: the guest API names it WEB_PROXIES.
+	const char *gg_proxy = "{\"category\":\"WEB_PROXIES\",\"rating\":\"TV_G\"}";
+	CHECK_EQ(holt_fp_gaggle_parse_reply(gg_proxy, strlen(gg_proxy), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK);
+	CHECK_STR(r.category, "Web Proxies");
 
 	// ContentKeeper sync responder
 	const char *ck_ok = "{\"vlan\":0,\"cfgUpd\":1761765028,\"filterMode\":100,\"iLogging\":1,\"status\":9,\"dslCfg\":1}";

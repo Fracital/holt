@@ -51,6 +51,21 @@ static void test_blockp_parse_verdicts(void) {
 	CHECK_EQ(r.verdict, HOLT_VERDICT_ERROR);
 }
 
+static void test_blockp_group_words(void) {
+	/* The vendor names a proxy group "Proxy & VPN", which an exact match on "Proxy"
+	 * misses, so the proxy group has to block. */
+	CHECK(holt_fp_blockp_group_is_blocked("Proxy & VPN"), "Proxy & VPN blocks");
+	CHECK(holt_fp_blockp_group_is_blocked("Proxy"), "Proxy blocks");
+	CHECK(holt_fp_blockp_group_is_blocked("VPN"), "VPN blocks");
+	CHECK(holt_fp_blockp_group_is_blocked("Adult"), "Adult blocks");
+	CHECK(holt_fp_blockp_group_is_blocked("Gambling"), "Gambling blocks");
+	/* A group that carries no blocked word stays allowed. */
+	CHECK(!holt_fp_blockp_group_is_blocked("Other"), "Other allowed");
+	CHECK(!holt_fp_blockp_group_is_blocked("Business"), "Business allowed");
+	CHECK(!holt_fp_blockp_group_is_blocked(""), "empty allowed");
+	CHECK(!holt_fp_blockp_group_is_blocked(NULL), "null allowed");
+}
+
 static void test_blockp_register(void) {
 	holt_filter_engine *eng = holt_filter_engine_new(NULL);
 	CHECK(eng != NULL, "engine new");
@@ -61,6 +76,7 @@ static void test_blockp_register(void) {
 
 int main(void) {
 	RUN_CASE(test_blockp_parse_verdicts);
+	RUN_CASE(test_blockp_group_words);
 	RUN_CASE(test_blockp_register);
 	printf("ALL %d CHECKS PASSED\n", g_checks);
 	return 0;
