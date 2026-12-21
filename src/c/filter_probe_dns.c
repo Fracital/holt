@@ -583,6 +583,15 @@ const char *holt_fp_dns_sinkhole_category(uint32_t ip_host) {
 	case 0x6353B304u: /* 99.83.179.4  - CIRA Canadian Shield Malware */
 	case 0x92703D6Cu: /* 146.112.61.108 - Cisco OpenDNS Phishing/Malware */
 		return "Malware & Phishing";
+	case 0x330F450Bu: /* 51.15.69.11 - DNS4EU Protective / Child Protection */
+		return "DNS4EU Protection";
+	case 0x823BAAE6u: /* 130.59.170.230 - SWITCH.ch RPZ BGS Money Gaming Act */
+		return "Gambling (Swiss BGS)";
+	case 0xC3BA04D2u: /* 195.186.4.210 - Swisscom ISP GESPA Gambling Blocklist */
+		return "Gambling (Swiss GESPA)";
+	case 0x9C9A7010u: /* 156.154.112.16 - UltraDNS Threat Protection */
+	case 0x9C9A7110u: /* 156.154.113.16 - UltraDNS Threat Protection */
+		return "Malware & Threats";
 	default:
 		return NULL;
 	}

@@ -26,6 +26,7 @@
 #define HOLT_FILTER_L1_WAYS       4u
 #define HOLT_FILTER_L1_SETS       (HOLT_FILTER_L1_CAP / HOLT_FILTER_L1_WAYS)
 #define HOLT_FILTER_MAX_WORKERS   32u
+#define HOLT_FILTER_LOW_PRIO_BUDGET_MS 1500u
 #define HOLT_FILTER_SF_SLOTS      256u
 #define HOLT_FILTER_RL_SLOTS      4096u
 #define HOLT_FILTER_MAX_UNCACHED_INFLIGHT 24u
@@ -118,7 +119,28 @@ static const holt_filter_vendor_info g_vendors[HOLT_FILTER_VENDOR_COUNT] = {
 	{ HOLT_FV_WOT,                "wot",                "Web of Trust",        "Check against Web of Trust",           0, 1 },
 	{ HOLT_FV_TALOS,              "talos",              "Cisco Talos",         "Check against Cisco Talos",            0, 1 },
 	{ HOLT_FV_TRENDMICRO,         "trendmicro",         "Trend Micro",         "Check against Trend Micro",            0, 1 },
-	{ HOLT_FV_NETCRAFT,           "netcraft",           "Netcraft",            "Check against Netcraft",               0, 1 }
+	{ HOLT_FV_NETCRAFT,           "netcraft",           "Netcraft",            "Check against Netcraft",               0, 1 },
+	{ HOLT_FV_MALWAREBYTES,       "malwarebytes",       "Malwarebytes",        "Check against Malwarebytes",           0, 1 },
+	{ HOLT_FV_PHISHDESTROY,       "phishdestroy",       "PhishDestroy",        "Check against PhishDestroy",           0, 1 },
+	{ HOLT_FV_SUCURI,             "sucuri",             "Sucuri SiteCheck",    "Check against Sucuri SiteCheck",       0, 1 },
+	{ HOLT_FV_SURBL,              "surbl",              "SURBL Multi",         "Check against SURBL Multi",            0, 1 },
+	{ HOLT_FV_PHISHSTATS,         "phishstats",         "PhishStats",          "Check against PhishStats",             0, 1 },
+	{ HOLT_FV_URLVOID,            "urlvoid",            "URLVoid",             "Check against URLVoid",                0, 1 },
+	{ HOLT_FV_SCAMADVISER,        "scamadviser",        "ScamAdviser",         "Check against ScamAdviser",            0, 1 },
+	{ HOLT_FV_SWITCH,             "switch",             "SWITCH.ch RPZ",       "Check against SWITCH.ch RPZ",          0, 1 },
+	{ HOLT_FV_DNSBUNKER,          "dnsbunker",          "DNSBunker TIF",       "Check against DNSBunker TIF",          0, 1 },
+	{ HOLT_FV_DNSFORGE,           "dnsforge",           "DNSForge Clean",      "Check against DNSForge Clean",         0, 1 },
+	{ HOLT_FV_OPENBLD,            "openbld",            "OpenBLD Adaptive",    "Check against OpenBLD Adaptive",       0, 1 },
+	{ HOLT_FV_DECLOUDUS,          "decloudus",          "DeCloudUs DNS",       "Check against DeCloudUs DNS",          0, 1 },
+	{ HOLT_FV_LIBREDNS,           "libredns",           "LibreDNS NoAds",      "Check against LibreDNS NoAds",         0, 1 },
+	{ HOLT_FV_TIARAPP,            "tiarapp",            "Tiar.app DNS",        "Check against Tiar.app DNS",           0, 1 },
+	{ HOLT_FV_DNS4EU,             "dns4eu",             "DNS4EU Child",        "Check against DNS4EU Child",           0, 1 },
+	{ HOLT_FV_DNS4EU_PROTECTIVE,  "dns4eu-protective",  "DNS4EU Protective",   "Check against DNS4EU Protective",      0, 1 },
+	{ HOLT_FV_SWISSCOM,           "swisscom",           "Swisscom ISP DNS",    "Check against Swisscom ISP DNS",       0, 1 },
+	{ HOLT_FV_ULTRADNS_THREAT,    "ultradns-threat",    "UltraDNS Threat",     "Check against UltraDNS Threat",        0, 1 },
+	{ HOLT_FV_CLEANBROWSING_ADULT,"cleanbrowsing-adult","CleanBrowsing Adult", "Check against CleanBrowsing Adult",    0, 1 },
+	{ HOLT_FV_CLOUDFLARE_SECURITY,"cloudflare-security","Cloudflare Security", "Check against Cloudflare Security",    0, 1 },
+	{ HOLT_FV_STEALERLOGS,        "stealerlogs",        "Stealerlogs",         "Check against Stealerlogs",            0, 1 }
 };
 
 typedef struct vendor_meta {
@@ -181,7 +203,28 @@ static const vendor_meta g_vendor_meta[HOLT_FILTER_VENDOR_COUNT] = {
 	{  3, 12 }, // wot / Web of Trust
 	{  5, 11 }, // talos / Cisco Talos
 	{ 10, 11 }, // trendmicro / Trend Micro
-	{  8,  8 }  // netcraft / Netcraft
+	{  8,  8 }, // netcraft / Netcraft
+	{ 12, 12 }, // malwarebytes / Malwarebytes
+	{ 12, 12 }, // phishdestroy / PhishDestroy
+	{  6, 16 }, // sucuri / Sucuri SiteCheck
+	{  5, 11 }, // surbl / SURBL Multi
+	{ 10, 10 }, // phishstats / PhishStats
+	{  7,  7 }, // urlvoid / URLVoid
+	{ 11, 11 }, // scamadviser / ScamAdviser
+	{  6, 13 }, // switch / SWITCH.ch RPZ
+	{  9, 13 }, // dnsbunker / DNSBunker TIF
+	{  8, 14 }, // dnsforge / DNSForge Clean
+	{  7, 16 }, // openbld / OpenBLD Adaptive
+	{  9, 13 }, // decloudus / DeCloudUs DNS
+	{  8, 14 }, // libredns / LibreDNS NoAds
+	{  7, 12 }, // tiarapp / Tiar.app DNS
+	{  6, 12 }, // dns4eu / DNS4EU Child
+	{ 17, 17 }, // dns4eu-protective / DNS4EU Protective
+	{  8, 16 }, // swisscom / Swisscom ISP DNS
+	{ 15, 15 }, // ultradns-threat / UltraDNS Threat
+	{ 19, 19 }, // cleanbrowsing-adult / CleanBrowsing Adult
+	{ 19, 19 }, // cloudflare-security / Cloudflare Security
+	{ 11, 11 }  // stealerlogs / Stealerlogs
 };
 
 typedef struct provider_slot {
@@ -1393,17 +1436,38 @@ typedef struct parallel_batch {
 	const char *host;
 	holt_filter_report *report;
 	int *resolved;
+	uint64_t start_ms;
 	_Atomic size_t next_idx;
 	_Atomic size_t finished;
 	size_t active_refs;
 } parallel_batch;
+
+static int is_low_priority_vendor(enum holt_filter_vendor vid) {
+	return vid == HOLT_FV_SCAMADVISER;
+}
 
 static void execute_batch_items(parallel_batch *b) {
 	for (;;) {
 		size_t k = atomic_fetch_add_explicit(&b->next_idx, 1u, memory_order_relaxed);
 		if (k >= b->nprobe) break;
 		size_t pos = b->probe_pos[k];
-		b->resolved[pos] = eval_one_vendor(b->snap, b->infos[pos], b->canonical_url, b->host,
+		const holt_filter_vendor_info *info = b->infos[pos];
+		const provider_slot *ps = &b->snap->per_vendor[info->id];
+		if (is_low_priority_vendor(info->id) && b->start_ms > 0) {
+			uint64_t elapsed = holt_now_ms(b->snap->parent) - b->start_ms;
+			if (elapsed >= HOLT_FILTER_LOW_PRIO_BUDGET_MS) {
+				holt_filter_result *res = &b->report->results[pos];
+				res->verdict = HOLT_VERDICT_ERROR;
+				snprintf(res->source, sizeof(res->source), "%s",
+				         (ps->active && ps->ops.name) ? ps->ops.name : info->slug);
+				snprintf(res->category, sizeof(res->category),
+				         "Probe error: deferred (low priority budget)");
+				b->resolved[pos] = 0;
+				atomic_fetch_add_explicit(&b->finished, 1u, memory_order_release);
+				continue;
+			}
+		}
+		b->resolved[pos] = eval_one_vendor(b->snap, info, b->canonical_url, b->host,
 		                                   &b->report->results[pos]);
 		atomic_fetch_add_explicit(&b->finished, 1u, memory_order_release);
 	}
@@ -1707,16 +1771,33 @@ int holt_filter_check(holt_filter_engine *eng, const holt_filter_req *req,
 				}
 				return -2;
 			}
+			/* Partition probe_pos so low-priority vendors run last and never
+			 * occupy worker slots ahead of normal-priority probes. */
+			size_t ordered_pos[HOLT_FILTER_VENDOR_COUNT];
+			size_t ord_n = 0;
+			for (size_t k = 0; k < nprobe; k++) {
+				enum holt_filter_vendor vid = infos[probe_pos[k]]->id;
+				if (!is_low_priority_vendor(vid)) {
+					ordered_pos[ord_n++] = probe_pos[k];
+				}
+			}
+			for (size_t k = 0; k < nprobe; k++) {
+				enum holt_filter_vendor vid = infos[probe_pos[k]]->id;
+				if (is_low_priority_vendor(vid)) {
+					ordered_pos[ord_n++] = probe_pos[k];
+				}
+			}
 			parallel_batch batch = {
 				.next = NULL,
 				.snap = &snap,
 				.infos = infos,
-				.probe_pos = probe_pos,
-				.nprobe = nprobe,
+				.probe_pos = ordered_pos,
+				.nprobe = ord_n,
 				.canonical_url = out->canonical_url,
 				.host = out->host,
 				.report = out,
 				.resolved = resolved,
+				.start_ms = holt_now_ms(eng->parent),
 				.active_refs = 0
 			};
 			atomic_init(&batch.next_idx, 0);
@@ -2919,7 +3000,7 @@ static int filter_handle_http_inner(holt_ctx *h, const holt_http_req *req, holt_
 			holt_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}");
 			return 1;
 		}
-		char json[16384];
+		char json[32768];
 		if (holt_filter_vendors_to_json_for_engine(h->filters, json, sizeof(json)) != 0) {
 			holt_http_resp_set_json(resp, 500, "{\"error\":\"serialize failed\"}");
 			return 1;
@@ -3168,7 +3249,7 @@ static int filter_handle_http_inner(holt_ctx *h, const holt_http_req *req, holt_
 			holt_http_resp_set_json(resp, 400, "{\"error\":\"invalid url or vendor\"}");
 			return 1;
 		}
-		char json[16384];
+		char json[32768];
 		int rc = ci_eq(format, "discord")
 		             ? holt_filter_report_to_discord_embed_json(&report, json, sizeof(json))
 		             : holt_filter_report_to_json(&report, json, sizeof(json));

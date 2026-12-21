@@ -98,6 +98,7 @@ set(HOLT_CORE_SOURCES
   src/c/filter_probe_deledao.c
   src/c/filter_probe_dns.c
   src/c/filter_probe_dnsfilter.c
+  src/c/filter_probe_doh.c
   src/c/filter_probe_drewcotech.c
   src/c/filter_probe_dyknow.c
   src/c/filter_probe_emsisoft.c
@@ -111,16 +112,24 @@ set(HOLT_CORE_SOURCES
   src/c/filter_probe_loilo.c
   src/c/filter_probe_lstenant.c
   src/c/filter_probe_lswire.c
+  src/c/filter_probe_malwarebytes.c
   src/c/filter_probe_mobileguardian.c
   src/c/filter_probe_netcraft.c
   src/c/filter_probe_netsupport.c
   src/c/filter_probe_nsw.c
+  src/c/filter_probe_phishdestroy.c
+  src/c/filter_probe_phishstats.c
   src/c/filter_probe_prisma.c
+  src/c/filter_probe_scamadviser.c
   src/c/filter_probe_secondtenant.c
   src/c/filter_probe_smartscreen.c
+  src/c/filter_probe_stealerlogs.c
+  src/c/filter_probe_sucuri.c
+  src/c/filter_probe_surbl.c
   src/c/filter_probe_talos.c
   src/c/filter_probe_trendmicro.c
   src/c/filter_probe_urlguard.c
+  src/c/filter_probe_urlvoid.c
   src/c/filter_probe_vionika.c
   src/c/filter_probe_vocab.c
   src/c/filter_probe_wot.c
@@ -198,6 +207,7 @@ if(HOLT_BUILD_TESTS)
     test_filter_deledao_unknown
     test_filter_dns_nxdomain
     test_filter_dnsfilter
+    test_filter_doh
     test_filter_drewcotech
     test_filter_dyknow
     test_filter_emsisoft
@@ -213,16 +223,24 @@ if(HOLT_BUILD_TESTS)
     test_filter_loilo
     test_filter_lstenant
     test_filter_lswire
+    test_filter_malwarebytes
     test_filter_mobileguardian
     test_filter_netcraft
     test_filter_netsupport
     test_filter_nsw
+    test_filter_phishdestroy
+    test_filter_phishstats
     test_filter_prisma
+    test_filter_scamadviser
     test_filter_secondtenant
     test_filter_smartscreen
+    test_filter_stealerlogs
+    test_filter_sucuri
+    test_filter_surbl
     test_filter_talos
     test_filter_trendmicro
     test_filter_urlguard
+    test_filter_urlvoid
     test_filter_vionika
     test_filter_vocab
     test_filter_wot

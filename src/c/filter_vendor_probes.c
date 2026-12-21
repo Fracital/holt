@@ -38,6 +38,7 @@
 #include "filter_probe_deledao.h"
 #include "filter_probe_dns.h"
 #include "filter_probe_dnsfilter.h"
+#include "filter_probe_doh.h"
 #include "filter_probe_drewcotech.h"
 #include "filter_probe_dyknow.h"
 #include "filter_probe_emsisoft.h"
@@ -50,16 +51,24 @@
 #include "filter_probe_loilo.h"
 #include "filter_probe_lstenant.h"
 #include "filter_probe_lswire.h"
+#include "filter_probe_malwarebytes.h"
 #include "filter_probe_mobileguardian.h"
 #include "filter_probe_netcraft.h"
 #include "filter_probe_netsupport.h"
 #include "filter_probe_nsw.h"
+#include "filter_probe_phishdestroy.h"
+#include "filter_probe_phishstats.h"
 #include "filter_probe_prisma.h"
+#include "filter_probe_scamadviser.h"
 #include "filter_probe_secondtenant.h"
 #include "filter_probe_smartscreen.h"
+#include "filter_probe_stealerlogs.h"
+#include "filter_probe_sucuri.h"
+#include "filter_probe_surbl.h"
 #include "filter_probe_talos.h"
 #include "filter_probe_trendmicro.h"
 #include "filter_probe_urlguard.h"
+#include "filter_probe_urlvoid.h"
 #include "filter_probe_vionika.h"
 #include "filter_probe_vocab.h"
 #include "filter_probe_wot.h"
@@ -5909,6 +5918,16 @@ int holt_filter_install_live_probes(holt_filter_engine *eng) {
 		"93.158.134.250",
 		"213.180.193.250",
 	};
+	static const char *const dns4eu_block_ips[] = {
+		"51.15.69.11",
+	};
+	static const char *const swisscom_block_ips[] = {
+		"195.186.4.210",
+	};
+	static const char *const ultradns_threat_block_ips[] = {
+		"156.154.112.16",
+		"156.154.113.16",
+	};
 	static const struct {
 		const char *slug;
 		const char *ip;
@@ -5918,19 +5937,25 @@ int holt_filter_install_live_probes(holt_filter_engine *eng) {
 		const char *label;
 		const char *block_canary;
 	} extra_dns[] = {
-		{ "cloudflare",    "1.1.1.3",         0, NULL,               0, "cloudflare-dns",    "porn.com" },
-		{ "cleanbrowsing", "185.228.168.168", 1, NULL,               0, "cleanbrowsing-dns", "porn.com" },
-		{ "adguard",       "94.140.14.15",    0, adguard_block_ips,  4, "adguard-dns",       "porn.com" },
+		{ "cloudflare",          "1.1.1.3",         0, NULL,                      0, "cloudflare-dns",          "porn.com" },
+		{ "cleanbrowsing",       "185.228.168.168", 1, NULL,                      0, "cleanbrowsing-dns",       "porn.com" },
+		{ "adguard",             "94.140.14.15",    0, adguard_block_ips,         4, "adguard-dns",             "porn.com" },
 		/* Quad9 (9.9.9.9) is a malware/phishing-only resolver (allows adult domains like porn.com,
 		 * blocks malware domains like malware.wicar.org). Use a malware canary so it stays verified
 		 * honestly as a security-only filter rather than failing adult-filter calibration. */
-		{ "quad9",         "9.9.9.9",         1, NULL,               0, "quad9-dns",         "malware.wicar.org" },
-		{ "controld",      "76.76.2.4",       0, NULL,               0, "controld-dns",      "porn.com" },
-		{ "ultradns",      "156.154.70.3",    0, ultradns_block_ips, 4, "ultradns-dns",      "porn.com" },
-		{ "cira",          "149.112.121.30",  0, cira_block_ips,     6, "cira-dns",          "porn.com" },
-		{ "yandex",        "77.88.8.7",       0, yandex_block_ips,   2, "yandex-dns",        "porn.com" },
-		{ "safesurfer",    "104.197.28.121",  1, NULL,               0, "safesurfer-dns",    "porn.com" },
-		{ "dnsforfamily",  "94.130.180.225",  0, NULL,               0, "dnsforfamily-dns",  "porn.com" },
+		{ "quad9",               "9.9.9.9",         1, NULL,                      0, "quad9-dns",               "malware.wicar.org" },
+		{ "controld",            "76.76.2.4",       0, NULL,                      0, "controld-dns",            "porn.com" },
+		{ "ultradns",            "156.154.70.3",    0, ultradns_block_ips,        4, "ultradns-dns",            "porn.com" },
+		{ "cira",                "149.112.121.30",  0, cira_block_ips,            6, "cira-dns",                "porn.com" },
+		{ "yandex",              "77.88.8.7",       0, yandex_block_ips,          2, "yandex-dns",              "porn.com" },
+		{ "safesurfer",          "104.197.28.121",  1, NULL,                      0, "safesurfer-dns",          "porn.com" },
+		{ "dnsforfamily",        "94.130.180.225",  0, NULL,                      0, "dnsforfamily-dns",        "porn.com" },
+		{ "dns4eu",              "86.54.11.12",     0, dns4eu_block_ips,          1, "dns4eu-dns",              "porn.com" },
+		{ "dns4eu-protective",   "86.54.11.1",      0, dns4eu_block_ips,          1, "dns4eu-protective-dns",   "malware.wicar.org" },
+		{ "swisscom",            "195.186.1.162",   0, swisscom_block_ips,        1, "swisscom-dns",            "casino.com" },
+		{ "ultradns-threat",     "156.154.70.2",    0, ultradns_threat_block_ips, 2, "ultradns-threat-dns",     "holyunb.locker" },
+		{ "cleanbrowsing-adult", "185.228.168.10",  1, NULL,                      0, "cleanbrowsing-adult-dns", "porn.com" },
+		{ "cloudflare-security", "1.1.1.2",         0, NULL,                      0, "cloudflare-security-dns", "malware.wicar.org" },
 	};
 	for (size_t i = 0; i < sizeof(extra_dns) / sizeof(extra_dns[0]); i++) {
 		holt_dns_probe_cfg cfg = {
@@ -6223,6 +6248,53 @@ int holt_filter_install_live_probes(holt_filter_engine *eng) {
 
 	/* Netcraft Extension v4 risk-rating lookup, no credential. */
 	if (holt_fp_netcraft_register(eng) == 0) {
+		registered++;
+	}
+
+	/* Malwarebytes Browser Guard Webb classification API with extension-shipped HS256 JWT. */
+	if (holt_fp_malwarebytes_register(eng) == 0) {
+		registered++;
+	}
+
+	/* PhishDestroy free unauthenticated domain threat check API. */
+	if (holt_fp_phishdestroy_register(eng) == 0) {
+		registered++;
+	}
+
+	/* Sucuri SiteCheck v3 unauthenticated security scan API. */
+	if (holt_fp_sucuri_register(eng) == 0) {
+		registered++;
+	}
+
+	/* SURBL Multi DNSBL lookup via DoH JSON with bitmask classification. */
+	if (holt_fp_surbl_register(eng) == 0) {
+		registered++;
+	}
+
+	/* PhishStats exact-host phishing lookup API. */
+	if (holt_fp_phishstats_register(eng) == 0) {
+		registered++;
+	}
+
+	/* URLVoid cached 36-engine blacklist aggregation lookup. */
+	if (holt_fp_urlvoid_register(eng) == 0) {
+		registered++;
+	}
+
+	/* ScamAdviser trust score rating lookup. */
+	if (holt_fp_scamadviser_register(eng) == 0) {
+		registered++;
+	}
+
+	/* RFC 8484 wire-format DoH filtered resolvers (SWITCH.ch RPZ, DNSBunker, DNSForge,
+	 * OpenBLD, DeCloudUs, LibreDNS, Tiar.app). */
+	int doh_reg = holt_fp_doh_register_all(eng);
+	if (doh_reg > 0) {
+		registered += doh_reg;
+	}
+
+	/* Stealerlogs credential-hit lookup (credential-gated via HOLT_STEALERLOGS_API_KEY). */
+	if (holt_fp_stealerlogs_register(eng) == 0) {
 		registered++;
 	}
 

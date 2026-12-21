@@ -155,6 +155,16 @@ static int wot_parse_str(const char *p, char *out, size_t cap) {
 	return (*p == '"') ? 0 : -1;
 }
 
+static int wot_array_has_entry(const char *arr_p) {
+	if (!arr_p || *arr_p != '[') return 0;
+	const char *p = wot_skip_ws(arr_p + 1);
+	while (*p && *p != ']') {
+		if (*p == '"' || *p == '{') return 1;
+		p++;
+	}
+	return 0;
+}
+
 int holt_fp_wot_parse_response(const char *host, const char *body, size_t len,
                                holt_filter_result *out) {
 	(void)host;
@@ -176,6 +186,13 @@ int holt_fp_wot_parse_response(const char *host, const char *body, size_t len,
 		out->verdict = HOLT_VERDICT_ERROR;
 		snprintf(out->category, sizeof(out->category), "Probe error: WOT missing safety");
 		return -1;
+	}
+
+	/* Check blackList array for any non-empty string or object entry. */
+	int has_blacklist = 0;
+	const char *bl_p = wot_find_key(buf, "blackList");
+	if (bl_p && *bl_p == '[') {
+		has_blacklist = wot_array_has_entry(bl_p);
 	}
 
 	/* Collect category names and per-category confidence from "categories":[{...},...] */
@@ -233,22 +250,40 @@ int holt_fp_wot_parse_response(const char *host, const char *body, size_t len,
 		}
 	}
 
-	/* Top-level confidence (after "childSafety" or last occurrence). */
+	/* Top-level rating and confidence (after "childSafety" or last occurrence). */
+	long rating = -1;
+	const char *rp = wot_find_key(buf, "rating");
+	if (rp) rating = strtol(rp, NULL, 10);
+
 	long top_conf = -1;
-	const char *tc_p = cp ? wot_find_key(cp, "confidence") : wot_find_key(buf, "confidence");
+	const char *tc_p = cp ? wot_find_key(cp, "confidence") : NULL;
+	if (!tc_p) tc_p = wot_find_key(buf, "confidence");
 	if (tc_p) top_conf = strtol(tc_p, NULL, 10);
 
 	int safety_blocks = (strcmp(safety, "UNSAFE") == 0 || strcmp(safety, "RISKY") == 0 ||
 	                     strcmp(safety, "NOT_SAFE") == 0 || strcmp(safety, "MALICIOUS") == 0);
 	int child_blocks = (strcmp(child, "NOT_SAFE") == 0 && (top_conf < 0 || top_conf >= 20));
+	int is_suspicious = (strcmp(safety, "SUSPICIOUS") == 0);
+	int is_unrated = (rating == 0 && top_conf == 0 && cat_count == 0 &&
+	                  !safety_blocks && !child_blocks && !has_block_cat &&
+	                  !has_blacklist && !is_suspicious);
 
-	if (safety_blocks || child_blocks || has_block_cat) {
+	if (safety_blocks || child_blocks || has_block_cat || has_blacklist) {
 		out->verdict = HOLT_VERDICT_BLOCK;
+		snprintf(out->category, sizeof(out->category), "%s",
+		         cats[0] ? cats : (has_blacklist ? "Blacklisted" : (safety[0] ? safety : "Uncategorized")));
+	} else if (is_suspicious) {
+		out->verdict = HOLT_VERDICT_WARN;
+		snprintf(out->category, sizeof(out->category), "%s",
+		         cats[0] ? cats : safety);
+	} else if (is_unrated) {
+		out->verdict = HOLT_VERDICT_UNKNOWN;
+		snprintf(out->category, sizeof(out->category), "Unrated");
 	} else {
 		out->verdict = HOLT_VERDICT_ALLOW;
+		snprintf(out->category, sizeof(out->category), "%s",
+		         cats[0] ? cats : (safety[0] ? safety : "Uncategorized"));
 	}
-	snprintf(out->category, sizeof(out->category), "%s",
-	         cats[0] ? cats : (safety[0] ? safety : "Uncategorized"));
 	return 0;
 }
 

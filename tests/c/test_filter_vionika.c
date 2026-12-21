@@ -1,6 +1,6 @@
 /*
  * tests/c/test_filter_vionika.c - Unit tests for Vionika Web Filter probe.
- * Network-free: exercises 46-entry category table, parser, and registration.
+ * Network-free: exercises 57-entry category table, parser, and registration.
  */
 #include "test.h"
 #include "filter_probe_vionika.h"
@@ -9,12 +9,23 @@
 #include <string.h>
 
 static void test_vionika_table_and_parse(void) {
-	CHECK_EQ(holt_fp_vionika_cat_count(), 46);
+	CHECK_EQ(holt_fp_vionika_cat_count(), 57);
+	CHECK_STR(holt_fp_vionika_cat_name(1), "Video & Streaming");
+	CHECK_STR(holt_fp_vionika_cat_name(11), "Education");
+	CHECK_STR(holt_fp_vionika_cat_name(1003), "Finance & Banking");
+	CHECK_STR(holt_fp_vionika_cat_name(1005), "Computers & Internet");
+	CHECK_STR(holt_fp_vionika_cat_name(1007), "Shopping");
+	CHECK_STR(holt_fp_vionika_cat_name(1029), "Reference");
+	CHECK_STR(holt_fp_vionika_cat_name(1042), "Sports");
+	CHECK_STR(holt_fp_vionika_cat_name(1060), "Music & Audio");
+	CHECK_STR(holt_fp_vionika_cat_name(1061), "Government");
+	CHECK_STR(holt_fp_vionika_cat_name(1063), "News & Media");
+	CHECK_STR(holt_fp_vionika_cat_name(10010), "Uncategorized");
 	CHECK_STR(holt_fp_vionika_cat_name(10002), "Prone to Bad Content");
 	CHECK_STR(holt_fp_vionika_cat_name(1011), "Pornography");
 	CHECK_STR(holt_fp_vionika_cat_name(1027), "Gambling");
 	CHECK_STR(holt_fp_vionika_cat_name(1056), "Malware Sites");
-	CHECK(holt_fp_vionika_cat_name(1005) == NULL, "1005 is unnamed");
+	CHECK(holt_fp_vionika_cat_name(99999) == NULL, "99999 is unnamed");
 
 	CHECK_EQ(holt_fp_vionika_is_prohibited(10002), 1);
 	CHECK_EQ(holt_fp_vionika_is_prohibited(1011), 1);
@@ -28,6 +39,13 @@ static void test_vionika_table_and_parse(void) {
 	CHECK_EQ(holt_fp_vionika_is_prohibited(1071), 1); /* Spam URLs */
 	CHECK_EQ(holt_fp_vionika_is_prohibited(1059), 1); /* Spyware & Adware */
 	CHECK_EQ(holt_fp_vionika_is_prohibited(1049), 1); /* Keyloggers & Monitoring */
+	CHECK_EQ(holt_fp_vionika_is_prohibited(1027), 1); /* Gambling */
+	CHECK_EQ(holt_fp_vionika_is_prohibited(1010), 1); /* Drugs */
+	CHECK_EQ(holt_fp_vionika_is_prohibited(1036), 1); /* Weapons */
+	CHECK_EQ(holt_fp_vionika_is_prohibited(1046), 1); /* Hate & Racism */
+	CHECK_EQ(holt_fp_vionika_is_prohibited(1048), 1); /* Violence & Suicide */
+	CHECK_EQ(holt_fp_vionika_is_prohibited(1064), 1); /* Illegal */
+	CHECK_EQ(holt_fp_vionika_is_prohibited(1033), 1); /* Hacking */
 	CHECK_EQ(holt_fp_vionika_is_prohibited(1068), 0); /* Abortion not auto-blocked */
 	CHECK_EQ(holt_fp_vionika_is_prohibited(1019), 0); /* Sex Education not auto-blocked */
 	CHECK_EQ(holt_fp_vionika_is_prohibited(1005), 0);
@@ -55,12 +73,19 @@ static void test_vionika_table_and_parse(void) {
 	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK);
 	CHECK_STR(r.category, "Pornography");
 
-	/* example.com -> [1005] -> ALLOW with labeled unnamed ID (never bare integer) */
+	/* example.com -> [1005] -> ALLOW with mapped category name */
 	const char *clean = "{\"resultCode\":0,\"categories\":[1005]}";
 	memset(&r, 0, sizeof(r));
 	CHECK_EQ(holt_fp_vionika_parse_response(clean, strlen(clean), &r), 0);
 	CHECK_EQ(r.verdict, HOLT_VERDICT_ALLOW);
-	CHECK_STR(r.category, "Vionika category 1005");
+	CHECK_STR(r.category, "Computers & Internet");
+
+	/* Unmapped ID falls back to labeled format (never bare integer) */
+	const char *unnamed = "{\"resultCode\":0,\"categories\":[99999]}";
+	memset(&r, 0, sizeof(r));
+	CHECK_EQ(holt_fp_vionika_parse_response(unnamed, strlen(unnamed), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_ALLOW);
+	CHECK_STR(r.category, "Vionika category 99999");
 
 	/* resultCode -10 (bad key) and -15 (missing key) -> ERROR */
 	const char *badkey = "{\"resultCode\":-10,\"categories\":[]}";

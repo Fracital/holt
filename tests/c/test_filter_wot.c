@@ -19,10 +19,37 @@ static void test_wot_encode_and_parse(void) {
 	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK);
 	CHECK_STR(r.category, "adult content");
 
-	/* Live example.com shape: low-confidence crowd rating (id=101 confidence=14) must NOT false-block. */
+	/* Live example.com shape: low-confidence crowd rating (id=101 confidence=14) with
+	 * safety=SUSPICIOUS must NOT false-block; it returns WARN. */
 	const char *ex = "{\"example.com\":{\"categories\":[{\"id\":101,\"confidence\":14,\"name\":\"malware or viruses\"}],\"safety\":\"SUSPICIOUS\",\"childSafety\":\"SAFE\",\"confidence\":18}}";
 	memset(&r, 0, sizeof(r));
 	CHECK_EQ(holt_fp_wot_parse_response("example.com", ex, strlen(ex), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_WARN);
+
+	/* Unrated domain (rating=0, confidence=0, categories=[]) -> UNKNOWN */
+	const char *unrated = "{\"malware.wicar.org\":{\"rating\":0,\"confidence\":0,\"categories\":[],\"safety\":\"UNKNOWN\",\"childSafety\":\"UNKNOWN\",\"blackList\":[]}}";
+	memset(&r, 0, sizeof(r));
+	CHECK_EQ(holt_fp_wot_parse_response("malware.wicar.org", unrated, strlen(unrated), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_UNKNOWN);
+	CHECK_STR(r.category, "Unrated");
+
+	/* Non-empty blackList (string or object entry) -> BLOCK */
+	const char *bl_str = "{\"evil.test\":{\"rating\":0,\"confidence\":0,\"categories\":[],\"safety\":\"UNKNOWN\",\"childSafety\":\"UNKNOWN\",\"blackList\":[\"malware\"]}}";
+	memset(&r, 0, sizeof(r));
+	CHECK_EQ(holt_fp_wot_parse_response("evil.test", bl_str, strlen(bl_str), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK);
+	CHECK_STR(r.category, "Blacklisted");
+
+	const char *bl_obj = "{\"phish.test\":{\"categories\":[],\"safety\":\"SAFE\",\"childSafety\":\"SAFE\",\"blackList\":[{\"type\":\"phishing\"}]}}";
+	memset(&r, 0, sizeof(r));
+	CHECK_EQ(holt_fp_wot_parse_response("phish.test", bl_obj, strlen(bl_obj), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK);
+	CHECK_STR(r.category, "Blacklisted");
+
+	/* Empty blackList with SAFE rating -> ALLOW */
+	const char *bl_empty = "{\"clean.test\":{\"rating\":80,\"confidence\":40,\"categories\":[],\"safety\":\"SAFE\",\"childSafety\":\"SAFE\",\"blackList\":[]}}";
+	memset(&r, 0, sizeof(r));
+	CHECK_EQ(holt_fp_wot_parse_response("clean.test", bl_empty, strlen(bl_empty), &r), 0);
 	CHECK_EQ(r.verdict, HOLT_VERDICT_ALLOW);
 
 	/* UNSAFE / RISKY safety tokens must BLOCK even with empty categories. */

@@ -6,7 +6,8 @@
  *   {"domainName":"<host>","key":"<key>","v":"1"}
  *
  * Category table: 46 entries from Web Filter for Chrome (elebdopnkeckgfhkeeefmpmjjglandmi)
- * options.js at byte offset 13145. Unnamed IDs (e.g. 1005) are reported as numeric IDs.
+ * options.js at byte offset 13145, plus 11 commonly returned IDs mapped from live checks.
+ * Unmapped IDs are reported as "Vionika category <id>".
  */
 #include "filter_probe_vionika.h"
 #include "internal.h"
@@ -25,11 +26,18 @@ typedef struct vionika_cat_entry {
 	const char *title;
 } vionika_cat_entry;
 
-static const vionika_cat_entry k_vionika_cats[46] = {
+static const vionika_cat_entry k_vionika_cats[] = {
+	{ 1,     "Video & Streaming" },
+	{ 11,    "Education" },
 	{ 10002, "Prone to Bad Content" },
+	{ 10010, "Uncategorized" },
+	{ 1003,  "Finance & Banking" },
+	{ 1005,  "Computers & Internet" },
+	{ 1007,  "Shopping" },
 	{ 1011,  "Pornography" },
 	{ 1062,  "Nudity" },
 	{ 10007, "Unsafe Search Engines" },
+	{ 1029,  "Reference" },
 	{ 1031,  "File Sharing Sites" },
 	{ 1027,  "Gambling" },
 	{ 1010,  "Drugs" },
@@ -49,6 +57,7 @@ static const vionika_cat_entry k_vionika_cats[46] = {
 	{ 1036,  "Weapons" },
 	{ 1037,  "Pay to Surf" },
 	{ 1038,  "Hunting & Fishing" },
+	{ 1042,  "Sports" },
 	{ 1044,  "Questionable" },
 	{ 1046,  "Hate & Racism" },
 	{ 1047,  "Personal Storage" },
@@ -62,6 +71,9 @@ static const vionika_cat_entry k_vionika_cats[46] = {
 	{ 1057,  "Phishing & Other Frauds" },
 	{ 1058,  "VPN or Proxy Sites" },
 	{ 1059,  "Spyware & Adware" },
+	{ 1060,  "Music & Audio" },
+	{ 1061,  "Government" },
+	{ 1063,  "News & Media" },
 	{ 1064,  "Illegal" },
 	{ 1066,  "Internet Communications" },
 	{ 1067,  "Bot Nets" },
@@ -99,6 +111,13 @@ int holt_fp_vionika_is_prohibited(int id) {
 	case 1071:  /* Spam URLs */
 	case 1059:  /* Spyware & Adware */
 	case 1049:  /* Keyloggers & Monitoring */
+	case 1027:  /* Gambling */
+	case 1010:  /* Drugs */
+	case 1036:  /* Weapons */
+	case 1046:  /* Hate & Racism */
+	case 1048:  /* Violence & Suicide */
+	case 1064:  /* Illegal */
+	case 1033:  /* Hacking */
 		return 1;
 	default:
 		return 0;
