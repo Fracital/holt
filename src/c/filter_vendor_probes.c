@@ -3008,11 +3008,18 @@ static const char *senso_cat_name(int id, int *is_blocked) {
 	case 10003: *is_blocked = 1; return "Pro-Life";
 	case 10005: *is_blocked = 1; return "Gambling";
 	case 10009: *is_blocked = 1; return "Porn";
+	/* Only the genuinely harmful categories block. A content category such as
+	 * Entertainment, Music or Online Games is a description, not a risk, and
+	 * marking it as blocking turned bbc.com, cnn.com, youtube.com, netflix.com,
+	 * spotify.com, twitch.tv, roblox.com and openai.com into fleet-level blocks.
+	 * The ids were confirmed live on 2026-12-21 by looking up the hosts that
+	 * return them. */
+	case 10012: *is_blocked = 1; return "Adult / Mature";
 	case 10033: return "Cars";
 	case 10047: return "Business";
 	case 10085: *is_blocked = 1; return "Proxies";
 	case 10087: return "Forums";
-	case 10088: *is_blocked = 1; return "Online Messaging";
+	case 10088: return "Online Messaging";
 	case 10091: return "Photo Sharing";
 	case 10092: return "Professional Networking";
 	case 10094: return "Social Media";
@@ -3021,30 +3028,30 @@ static const char *senso_cat_name(int id, int *is_blocked) {
 	case 10112: return "Language Learning";
 	case 10113: return "Books";
 	case 10115: return "Search Engines";
-	case 10124: *is_blocked = 1; return "Streaming Services";
-	case 10125: *is_blocked = 1; return "Music & Radio";
-	case 10126: *is_blocked = 1; return "Music";
-	case 10127: *is_blocked = 1; return "Entertainment";
+	case 10124: return "Streaming Services";
+	case 10125: return "Music & Radio";
+	case 10126: return "Music";
+	case 10127: return "Entertainment";
 	case 10128: return "News & Media";
 	case 10151: return "Payment Services";
 	case 10152: return "Finance";
 	case 10182: return "Food";
-	case 10260: *is_blocked = 1; return "Unblocked Games";
-	case 10266: *is_blocked = 1; return "Online Games";
+	case 10260: return "Unblocked Games";
+	case 10266: return "Online Games";
 	case 10301: return "General";
 	case 10303: return "Web Applications";
 	case 10313: return "Search Engines";
-	case 10316: *is_blocked = 1; return "Advertising";
+	case 10316: return "Advertising";
 	case 10362: return "Educational Games";
 	case 10363: return "Auctions";
 	case 10368: return "E-Commerce";
 	case 10432: return "Malware";
 	case 10448: *is_blocked = 1; return "VPN";
 	case 10457: return "Coding Tools";
-	case 10458: *is_blocked = 1; return "Server Hosting";
+	case 10458: return "Server Hosting";
 	case 10460: return "Developer Tools";
 	case 10463: return "Travel";
-	case 10497: *is_blocked = 1; return "Artificial Intelligence";
+	case 10497: return "Artificial Intelligence";
 	default:    return NULL;
 	}
 }
@@ -4021,6 +4028,20 @@ static const char *symantec_cat_name(int id, int *is_blocked) {
 	case 53: return "Newsgroups / Forums";
 	case 55: return "Social Networking";
 	case 58: return "Shopping";
+	/* Confirmed live against safeweb.norton.com on 2026-12-21 by looking up the
+	 * hosts that return each id. 45 is indeed.com, monster.com, glassdoor.com
+	 * and ziprecruiter.com, 59 is ebay.com and liveauctioneers.com, 60 is
+	 * auction.com, 66 is expedia.com, kayak.com and priceline.com. */
+	case 45: return "Jobs / Careers";
+	case 59: return "Auctions";
+	case 60: return "Auctions";
+	case 66: return "Travel";
+	case 20: return "Streaming Services";
+	case 21: return "Business / Professional";
+	case 105: return "Business / Company Information";
+	case 113: return "Music Streaming";
+	case 114: return "Video Streaming";
+	case 107: return "Streaming Services";
 	case 84: return "Audio / Video";
 	case 85: return "Software / Developer Tools";
 	case 86: *is_blocked = 1; return "Proxy Avoidance / VPN";

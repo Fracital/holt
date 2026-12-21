@@ -234,10 +234,12 @@ if(HOLT_BUILD_TESTS)
     test_filter_prisma
     test_filter_scamadviser
     test_filter_secondtenant
+    test_filter_senso
     test_filter_sinkingyachts
     test_filter_smartscreen
     test_filter_sucuri
     test_filter_surbl
+    test_filter_symantec
     test_filter_talos
     test_filter_trendmicro
     test_filter_urlguard
