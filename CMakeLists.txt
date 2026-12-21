@@ -89,6 +89,7 @@ set(HOLT_CORE_SOURCES
   src/c/domain_gate.c
   src/c/embed_policy.c
   src/c/filter_check.c
+  src/c/filter_feed_index.c
   src/c/filter_probes.c
   src/c/filter_probe_avast.c
   src/c/filter_probe_barracuda.c
@@ -214,6 +215,7 @@ if(HOLT_BUILD_TESTS)
     test_filter_dyknow
     test_filter_emsisoft
     test_filter_extruntime
+    test_filter_feed_index
     test_filter_falseblock
     test_filter_goguardian
     test_filter_hapara
