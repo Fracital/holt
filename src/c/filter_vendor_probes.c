@@ -71,6 +71,7 @@
 #include "filter_probe_urlvoid.h"
 #include "filter_probe_vionika.h"
 #include "filter_probe_walshy.h"
+#include "filter_probe_googlesb.h"
 #include "filter_probe_vocab.h"
 #include "filter_probe_wot.h"
 #include "filter_probe_zeroroute.h"
@@ -6334,6 +6335,11 @@ int holt_filter_install_live_probes(holt_filter_engine *eng) {
 
 	/* Walshy bad domain API. */
 	if (holt_fp_walshy_register(eng) == 0) {
+		registered++;
+	}
+
+	/* Google Safe Browsing site status API. */
+	if (holt_fp_googlesb_register(eng) == 0) {
 		registered++;
 	}
 
