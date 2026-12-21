@@ -8,6 +8,15 @@ import readline from "node:readline";
 import test from "node:test";
 import { sanitizeSnowflake, discordEdgeRequest } from "./lib/discord_edge.mjs";
 import { byodSet, banAdd, byodAskCheck, edgeExtAdmin } from "./lib/edge_admin.mjs";
+import {
+  announceGiveaway,
+  buildAdvertUrl,
+  createGiveaway,
+  drawGiveaway,
+  listGiveaways,
+  validateGiveawayId,
+  validateRewardType,
+} from "./lib/giveaway_api.mjs";
 import { bulkCheckFilter, checkFilter, fetchHoltJson, getHealth } from "./lib/holt_api.mjs";
 
 const REPO_ROOT = "/home/dev/src/holt";
@@ -186,6 +195,10 @@ test("holt-mcp initialize, ping, tools/list, and JSON-RPC error handling", async
       "holt_discord_message_send",
       "holt_discord_mod",
       "holt_discord_audit_log",
+      "holt_giveaway_list",
+      "holt_giveaway_create",
+      "holt_giveaway_draw",
+      "holt_giveaway_announce",
     ]) {
       assert.ok(names.includes(req), `missing tool ${req}`);
     }
@@ -351,6 +364,7 @@ test("install.mjs and install.sh handle spaces/quotes and block self-overwrite",
       "mcp/lib/holt_api.mjs",
       "mcp/lib/discord_edge.mjs",
       "mcp/lib/edge_admin.mjs",
+      "mcp/lib/giveaway_api.mjs",
     ]) {
       assert.ok(fs.existsSync(path.join(homeDir, rel)), `missing installed ${rel}`);
     }
@@ -418,5 +432,264 @@ test("holt-mcp live holt_discord_app never leaks bot token", async () => {
     assert.ok(!text.includes("Bot "), "must never leak bot token header");
   } finally {
     c.close();
+  }
+});
+
+test("giveaway_api buildAdvertUrl and input validation", async () => {
+  assert.equal(
+    buildAdvertUrl("gw-123_abc"),
+    "https://roblox.in.net/giveaways?id=gw-123_abc&ref=discord",
+  );
+  assert.throws(() => buildAdvertUrl(""), /Invalid giveaway id/i);
+  assert.throws(() => buildAdvertUrl("../etc/passwd"), /Invalid giveaway id/i);
+  assert.throws(() => validateGiveawayId("gw:2026.1"), /Invalid giveaway id/i);
+  assert.throws(() => validateGiveawayId("a".repeat(65)), /Invalid giveaway id/i);
+  assert.throws(() => validateGiveawayId("bad id"), /Invalid giveaway id/i);
+  assert.throws(() => validateGiveawayId("a/b"), /Invalid giveaway id/i);
+  assert.throws(() => validateGiveawayId(".."), /Invalid giveaway id/i);
+
+  assert.equal(validateRewardType("robux"), "robux");
+  assert.equal(validateRewardType("TIX"), "tix");
+  assert.equal(validateRewardType("item"), "item");
+  assert.throws(() => validateRewardType("cash"), /Invalid rewardType/i);
+  assert.throws(() => validateRewardType(""), /Invalid rewardType/i);
+
+  const prevGw = process.env.HOLT_ROBLOX_GIVEAWAY_SECRET;
+  const prevByod = process.env.HOLT_BYOD_TOKEN;
+  delete process.env.HOLT_ROBLOX_GIVEAWAY_SECRET;
+  delete process.env.HOLT_BYOD_TOKEN;
+  try {
+    assert.throws(
+      () => createGiveaway({ title: "", rewardType: "robux", secret: "test-secret" }),
+      /non-empty title/i,
+    );
+    assert.throws(
+      () => createGiveaway({ title: "Test", rewardType: "gold", secret: "test-secret" }),
+      /Invalid rewardType/i,
+    );
+    assert.throws(
+      () => createGiveaway({ title: "Test", rewardType: "robux" }),
+      /Missing giveaway admin secret/i,
+    );
+    assert.throws(
+      () => createGiveaway({ title: "Test", rewardType: "robux", rewardAmount: -5, secret: "test-secret" }),
+      /non-negative number/i,
+    );
+    assert.throws(
+      () => drawGiveaway({ id: "../bad", secret: "test-secret" }),
+      /Invalid giveaway id/i,
+    );
+    assert.throws(
+      () => drawGiveaway({ id: "gw-1" }),
+      /Missing giveaway admin secret/i,
+    );
+    assert.throws(
+      () => announceGiveaway({ id: "gw-1", channelId: "not-a-snowflake", secret: "test-secret" }),
+      /snowflake/i,
+    );
+    assert.throws(
+      () => announceGiveaway({ id: "gw-1", channelId: "123456789012345678", rewardType: "gems", secret: "test-secret" }),
+      /Invalid rewardType/i,
+    );
+    assert.throws(
+      () => announceGiveaway({ id: "gw-1", channelId: "123456789012345678" }),
+      /Missing giveaway admin secret/i,
+    );
+  } finally {
+    if (prevGw === undefined) delete process.env.HOLT_ROBLOX_GIVEAWAY_SECRET;
+    else process.env.HOLT_ROBLOX_GIVEAWAY_SECRET = prevGw;
+    if (prevByod === undefined) delete process.env.HOLT_BYOD_TOKEN;
+    else process.env.HOLT_BYOD_TOKEN = prevByod;
+  }
+
+  const c = startClient({
+    HOLT_ROBLOX_GIVEAWAY_SECRET: "",
+    HOLT_BYOD_TOKEN: "",
+  });
+  try {
+    const cases = [
+      { name: "holt_giveaway_list", arguments: { id: "../bad" }, match: /Invalid giveaway id/i },
+      { name: "holt_giveaway_create", arguments: { title: "Bad", rewardType: "gems" }, match: /Invalid rewardType/i },
+      { name: "holt_giveaway_create", arguments: { title: "   ", rewardType: "robux" }, match: /non-empty title/i },
+      { name: "holt_giveaway_draw", arguments: { id: "a/b" }, match: /Invalid giveaway id/i },
+      {
+        name: "holt_giveaway_announce",
+        arguments: { id: "gw-1", channelId: "abc" },
+        match: /snowflake/i,
+      },
+    ];
+    for (const tc of cases) {
+      const res = await c.call("tools/call", { name: tc.name, arguments: tc.arguments });
+      assert.equal(res.result.isError, true, `${tc.name} should return isError=true`);
+      assert.match(res.result.content[0].text, tc.match);
+    }
+  } finally {
+    c.close();
+  }
+});
+
+test("giveaway_api mock fetch calls for list, create, draw, announce", async () => {
+  const calls = [];
+  const mockFetch = async (url, init = {}) => {
+    calls.push({ url, method: init.method, headers: init.headers || {}, body: init.body });
+    return {
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ ok: true, id: "gw-42" }),
+    };
+  };
+
+  const listAll = await listGiveaways({
+    fetchImpl: mockFetch,
+    apiBase: "https://holt.test/",
+    secret: "gw-secret-123",
+  });
+  assert.equal(listAll.ok, true);
+  assert.equal(calls[0].method, "GET");
+  assert.equal(calls[0].url, "https://holt.test/_holt/api/giveaways");
+  assert.equal(calls[0].headers["X-Holt-Giveaway-Secret"], "gw-secret-123");
+
+  await listGiveaways({
+    id: "gw-42",
+    fetchImpl: mockFetch,
+    apiBase: "https://holt.test",
+    secret: "gw-secret-123",
+  });
+  assert.equal(calls[1].url, "https://holt.test/_holt/api/giveaways?id=gw-42");
+
+  const created = await createGiveaway({
+    title: "Summer Robux Drop",
+    description: "Join the server",
+    rewardType: "robux",
+    rewardAmount: 1000,
+    requireDiscordGuild: true,
+    endsAt: "2026-12-31T23:59:59Z",
+    fetchImpl: mockFetch,
+    apiBase: "https://holt.test",
+    secret: "unit-test-secret",
+  });
+  assert.equal(created.ok, true);
+  assert.equal(calls[2].method, "POST");
+  assert.equal(calls[2].url, "https://holt.test/_holt/api/giveaways");
+  assert.equal(calls[2].headers["X-Holt-Giveaway-Secret"], "unit-test-secret");
+  assert.deepEqual(JSON.parse(calls[2].body), {
+    title: "Summer Robux Drop",
+    description: "Join the server",
+    rewardType: "robux",
+    rewardAmount: 1000,
+    requireDiscordGuild: true,
+    endsAt: "2026-12-31T23:59:59Z",
+  });
+
+  const drawn = await drawGiveaway({
+    id: "gw-42",
+    fetchImpl: mockFetch,
+    apiBase: "https://holt.test",
+    secret: "unit-test-secret",
+  });
+  assert.equal(drawn.ok, true);
+  assert.equal(calls[3].method, "POST");
+  assert.equal(calls[3].url, "https://holt.test/_holt/api/giveaways/gw-42/draw");
+  assert.equal(calls[3].headers["X-Holt-Giveaway-Secret"], "unit-test-secret");
+
+  const announced = await announceGiveaway({
+    id: "gw-42",
+    channelId: "123456789012345678",
+    title: "Summer Robux Drop",
+    rewardType: "item",
+    rewardItemName: "Dominus",
+    endsAt: "2026-12-31T23:59:59Z",
+    note: "Good luck",
+    fetchImpl: mockFetch,
+    apiBase: "https://holt.test",
+    secret: "unit-test-secret",
+  });
+  assert.equal(announced.ok, true);
+  assert.equal(calls[4].method, "POST");
+  assert.equal(calls[4].url, "https://holt.test/_holt/api/giveaways/gw-42/announce");
+  assert.equal(calls[4].headers["X-Holt-Giveaway-Secret"], "unit-test-secret");
+  assert.deepEqual(JSON.parse(calls[4].body), {
+    channelId: "123456789012345678",
+    title: "Summer Robux Drop",
+    rewardType: "item",
+    rewardItemName: "Dominus",
+    endsAt: "2026-12-31T23:59:59Z",
+    note: "Good luck",
+  });
+});
+
+test("cli.mjs giveaway subcommands work against mock HTTP server", async () => {
+  const seen = [];
+  const server = http.createServer((req, res) => {
+    const chunks = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => {
+      const raw = Buffer.concat(chunks).toString("utf8");
+      seen.push({
+        method: req.method,
+        url: req.url,
+        secret: req.headers["x-holt-giveaway-secret"] || null,
+        body: raw ? JSON.parse(raw) : null,
+      });
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, url: req.url }));
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const usageErr = await runCli(["giveaway"]);
+    assert.equal(usageErr.code, 2);
+
+    const drawMissing = await runCli(["giveaway", "draw"]);
+    assert.equal(drawMissing.code, 2);
+
+    const listRes = await runCli(["giveaway", "list"], {
+      HOLT_API_BASE: base,
+      HOLT_ROBLOX_GIVEAWAY_SECRET: "cli-secret",
+    });
+    assert.equal(listRes.code, 0);
+
+    const createRes = await runCli(
+      ["giveaway", "create", "--title", "Tix Party", "--reward-type", "tix", "--reward-amount", "500", "--require-discord-guild"],
+      { HOLT_API_BASE: base, HOLT_ROBLOX_GIVEAWAY_SECRET: "cli-secret" },
+    );
+    assert.equal(createRes.code, 0);
+
+    const drawRes = await runCli(["giveaway", "draw", "gw-9"], {
+      HOLT_API_BASE: base,
+      HOLT_BYOD_TOKEN: "byod-fallback",
+    });
+    assert.equal(drawRes.code, 0);
+
+    const annRes = await runCli(
+      ["giveaway", "announce", "gw-9", "--channel", "123456789012345678", "--note", "Enter now"],
+      { HOLT_API_BASE: base, HOLT_ROBLOX_GIVEAWAY_SECRET: "cli-secret" },
+    );
+    assert.equal(annRes.code, 0);
+
+    assert.equal(seen[0].method, "GET");
+    assert.equal(seen[0].url, "/_holt/api/giveaways");
+    assert.equal(seen[1].method, "POST");
+    assert.equal(seen[1].url, "/_holt/api/giveaways");
+    assert.equal(seen[1].secret, "cli-secret");
+    assert.deepEqual(seen[1].body, {
+      title: "Tix Party",
+      rewardType: "tix",
+      rewardAmount: 500,
+      requireDiscordGuild: true,
+    });
+    assert.equal(seen[2].method, "POST");
+    assert.equal(seen[2].url, "/_holt/api/giveaways/gw-9/draw");
+    assert.equal(seen[2].secret, "byod-fallback");
+    assert.equal(seen[3].method, "POST");
+    assert.equal(seen[3].url, "/_holt/api/giveaways/gw-9/announce");
+    assert.equal(seen[3].secret, "cli-secret");
+    assert.deepEqual(seen[3].body, {
+      channelId: "123456789012345678",
+      note: "Enter now",
+    });
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
   }
 });

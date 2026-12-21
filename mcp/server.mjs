@@ -26,6 +26,12 @@ import {
   getHoltLogs,
 } from "./lib/edge_admin.mjs";
 import {
+  announceGiveaway,
+  createGiveaway,
+  drawGiveaway,
+  listGiveaways,
+} from "./lib/giveaway_api.mjs";
+import {
   bulkCheckFilter,
   checkFilter,
   getHealth,
@@ -346,6 +352,64 @@ const TOOLS = [
       },
     },
   },
+  // ---- Roblox giveaways (roblox.in.net via Holt proxy routes) ----
+  {
+    name: "holt_giveaway_list",
+    description: "List active and drawn roblox.in.net giveaways, or fetch one giveaway by id.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string", description: "Optional giveaway id to fetch a single giveaway." },
+      },
+    },
+  },
+  {
+    name: "holt_giveaway_create",
+    description: "Create a roblox.in.net giveaway via Holt admin proxy (requires giveaway secret).",
+    inputSchema: {
+      type: "object",
+      required: ["title", "rewardType"],
+      properties: {
+        title: { type: "string", description: "Giveaway title." },
+        description: { type: "string", description: "Optional description." },
+        rewardType: { type: "string", enum: ["robux", "tix", "item"], description: "Reward type." },
+        rewardAmount: { type: "number", description: "Optional amount for robux or tix rewards." },
+        rewardItemId: { type: "string", description: "Optional item id for item rewards." },
+        rewardItemName: { type: "string", description: "Optional item name for item rewards." },
+        requireDiscordGuild: { type: "boolean", description: "Require Fracital Discord guild membership." },
+        endsAt: { type: "string", description: "Optional ISO-8601 end timestamp." },
+      },
+    },
+  },
+  {
+    name: "holt_giveaway_draw",
+    description: "Draw a winner for a roblox.in.net giveaway by id (requires giveaway secret).",
+    inputSchema: {
+      type: "object",
+      required: ["id"],
+      properties: {
+        id: { type: "string", description: "Giveaway id to draw." },
+      },
+    },
+  },
+  {
+    name: "holt_giveaway_announce",
+    description: "Post a Discord giveaway announcement embed for a roblox.in.net giveaway (requires giveaway secret).",
+    inputSchema: {
+      type: "object",
+      required: ["id", "channelId"],
+      properties: {
+        id: { type: "string", description: "Giveaway id to announce." },
+        channelId: { type: "string", description: "Target Discord channel snowflake." },
+        title: { type: "string", description: "Optional title override." },
+        rewardType: { type: "string", enum: ["robux", "tix", "item"], description: "Optional reward type override." },
+        rewardAmount: { type: "number", description: "Optional reward amount override." },
+        rewardItemName: { type: "string", description: "Optional item name override." },
+        endsAt: { type: "string", description: "Optional ISO-8601 end timestamp override." },
+        note: { type: "string", description: "Optional announcement note." },
+      },
+    },
+  },
 ];
 
 function validateExtId(id) {
@@ -509,6 +573,32 @@ async function runTool(name, args = {}) {
       const limit = clampInt(a.limit, 20, 1, 100);
       return discordEdgeRequest("GET", `/guilds/${gid}/audit-logs?limit=${limit}`);
     }
+    case "holt_giveaway_list":
+      return listGiveaways({ id: a.id });
+    case "holt_giveaway_create":
+      return createGiveaway({
+        title: a.title,
+        description: a.description,
+        rewardType: a.rewardType,
+        rewardAmount: a.rewardAmount,
+        rewardItemId: a.rewardItemId,
+        rewardItemName: a.rewardItemName,
+        requireDiscordGuild: a.requireDiscordGuild,
+        endsAt: a.endsAt,
+      });
+    case "holt_giveaway_draw":
+      return drawGiveaway({ id: a.id });
+    case "holt_giveaway_announce":
+      return announceGiveaway({
+        id: a.id,
+        channelId: a.channelId,
+        title: a.title,
+        rewardType: a.rewardType,
+        rewardAmount: a.rewardAmount,
+        rewardItemName: a.rewardItemName,
+        endsAt: a.endsAt,
+        note: a.note,
+      });
     default:
       throw new Error(`Unknown tool: ${name}`);
   }

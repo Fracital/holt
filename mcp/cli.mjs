@@ -10,6 +10,12 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  announceGiveaway,
+  createGiveaway,
+  drawGiveaway,
+  listGiveaways,
+} from "./lib/giveaway_api.mjs";
+import {
   bulkCheckFilter,
   checkFilter,
   getHealth,
@@ -94,6 +100,17 @@ function parseArgs(argv) {
     noColor: false,
     help: false,
     version: false,
+    id: undefined,
+    title: undefined,
+    description: undefined,
+    rewardType: undefined,
+    rewardAmount: undefined,
+    rewardItemId: undefined,
+    rewardItemName: undefined,
+    requireDiscordGuild: false,
+    endsAt: undefined,
+    channelId: undefined,
+    note: undefined,
   };
   const rest = [];
   for (let i = 0; i < argv.length; i++) {
@@ -116,6 +133,28 @@ function parseArgs(argv) {
     else if (a.startsWith("--page=")) flags.page = Math.max(1, Math.floor(Number(a.slice("--page=".length)) || 1));
     else if (a === "--page-size") flags.pageSize = Math.max(1, Math.floor(Number(argv[++i]) || 1));
     else if (a.startsWith("--page-size=")) flags.pageSize = Math.max(1, Math.floor(Number(a.slice("--page-size=".length)) || 1));
+    else if (a === "--id") flags.id = argv[++i];
+    else if (a.startsWith("--id=")) flags.id = a.slice("--id=".length);
+    else if (a === "--title") flags.title = argv[++i];
+    else if (a.startsWith("--title=")) flags.title = a.slice("--title=".length);
+    else if (a === "--description") flags.description = argv[++i];
+    else if (a.startsWith("--description=")) flags.description = a.slice("--description=".length);
+    else if (a === "--reward-type") flags.rewardType = argv[++i];
+    else if (a.startsWith("--reward-type=")) flags.rewardType = a.slice("--reward-type=".length);
+    else if (a === "--reward-amount") flags.rewardAmount = argv[++i];
+    else if (a.startsWith("--reward-amount=")) flags.rewardAmount = a.slice("--reward-amount=".length);
+    else if (a === "--reward-item-id") flags.rewardItemId = argv[++i];
+    else if (a.startsWith("--reward-item-id=")) flags.rewardItemId = a.slice("--reward-item-id=".length);
+    else if (a === "--reward-item-name") flags.rewardItemName = argv[++i];
+    else if (a.startsWith("--reward-item-name=")) flags.rewardItemName = a.slice("--reward-item-name=".length);
+    else if (a === "--require-discord-guild") flags.requireDiscordGuild = true;
+    else if (a === "--ends-at") flags.endsAt = argv[++i];
+    else if (a.startsWith("--ends-at=")) flags.endsAt = a.slice("--ends-at=".length);
+    else if (a === "--channel" || a === "--channel-id") flags.channelId = argv[++i];
+    else if (a.startsWith("--channel=")) flags.channelId = a.slice("--channel=".length);
+    else if (a.startsWith("--channel-id=")) flags.channelId = a.slice("--channel-id=".length);
+    else if (a === "--note") flags.note = argv[++i];
+    else if (a.startsWith("--note=")) flags.note = a.slice("--note=".length);
     else if (a === "--json") flags.json = true;
     else if (a === "--color") flags.color = true;
     else if (a === "--no-color") flags.noColor = true;
@@ -171,7 +210,7 @@ _holt_completions() {
     cur="\${COMP_WORDS[COMP_CWORD]}"
     prev="\${COMP_WORDS[COMP_CWORD-1]}"
   fi
-  local cmds="check bulkcheck vendors extensions health mcp completion update --version --help"
+  local cmds="check bulkcheck vendors extensions health giveaway mcp completion update --version --help"
   local vendors="${VENDORS.join(" ")}"
   if [[ \${COMP_CWORD} -eq 1 ]]; then
     COMPREPLY=( $(compgen -W "\${cmds}" -- "\${cur}") )
@@ -191,6 +230,9 @@ _holt_completions() {
     completion)
       COMPREPLY=( $(compgen -W "bash zsh powershell install" -- "\${cur}") )
       ;;
+    giveaway)
+      COMPREPLY=( $(compgen -W "list create draw announce" -- "\${cur}") )
+      ;;
   esac
 }
 complete -F _holt_completions holt
@@ -207,6 +249,7 @@ _holt() {
     'vendors:List all 43 supported vendors'
     'extensions:List loaded backend Chrome extensions'
     'health:Check Holt API health'
+    'giveaway:Manage roblox.in.net giveaways'
     'mcp:Run holt-mcp stdio server'
     'completion:Generate or install shell completions'
     'update:Update holt CLI and MCP from GitHub'
@@ -220,7 +263,7 @@ _holt "$@"
 function psCompletion() {
   return `Register-ArgumentCompleter -Native -CommandName holt -ScriptBlock {
   param($wordToComplete, $commandAst, $cursorPosition)
-  $cmds = @('check','bulkcheck','vendors','extensions','health','mcp','completion','update','--version','--help')
+  $cmds = @('check','bulkcheck','vendors','extensions','health','giveaway','mcp','completion','update','--version','--help')
   $cmds | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
     [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
   }
@@ -249,13 +292,20 @@ Usage:
   holt vendors [--json]
   holt extensions [--json]
   holt health [--json]
+  holt giveaway list [--id <id>] [--json]
+  holt giveaway create --title <text> --reward-type <robux|tix|item> [--description <text>] [--reward-amount N] [--reward-item-id <id>] [--reward-item-name <name>] [--require-discord-guild] [--ends-at <iso>] [--json]
+  holt giveaway draw <id> [--json]
+  holt giveaway announce <id> --channel <channelId> [--title <text>] [--reward-type <robux|tix|item>] [--reward-amount N] [--reward-item-name <name>] [--ends-at <iso>] [--note <text>] [--json]
   holt mcp
   holt completion <bash|zsh|powershell|install>
   holt update
   holt --version | --help
 
 Environment:
-  HOLT_API_URL   Override API base URL (default: https://fracit.al)
+  HOLT_API_URL                  Override filter API base URL (default: https://fracit.al)
+  HOLT_API_BASE                 Override giveaway API base URL (default: https://fracit.al)
+  HOLT_ROBLOX_GIVEAWAY_SECRET   Admin secret for giveaway write routes
+  HOLT_BYOD_TOKEN               Fallback admin secret for giveaway write routes
 `);
 }
 
@@ -293,6 +343,60 @@ async function main() {
   }
   if (cmd === "extensions") {
     const res = await listExtensions();
+    if (!res.ok) {
+      console.error(JSON.stringify(res.data));
+      process.exit(1);
+    }
+    console.log(JSON.stringify(res.data, null, 2));
+    return;
+  }
+  if (cmd === "giveaway") {
+    const action = rest[1];
+    let res;
+    if (action === "list") {
+      res = await listGiveaways({ id: flags.id ?? rest[2] });
+    } else if (action === "create") {
+      if (!flags.title || !flags.rewardType) {
+        console.error("Usage: holt giveaway create --title <text> --reward-type <robux|tix|item> [--description <text>] [--reward-amount N] [--reward-item-id <id>] [--reward-item-name <name>] [--require-discord-guild] [--ends-at <iso>]");
+        process.exit(2);
+      }
+      res = await createGiveaway({
+        title: flags.title,
+        description: flags.description,
+        rewardType: flags.rewardType,
+        rewardAmount: flags.rewardAmount,
+        rewardItemId: flags.rewardItemId,
+        rewardItemName: flags.rewardItemName,
+        requireDiscordGuild: flags.requireDiscordGuild,
+        endsAt: flags.endsAt,
+      });
+    } else if (action === "draw") {
+      const id = flags.id ?? rest[2];
+      if (!id) {
+        console.error("Usage: holt giveaway draw <id>");
+        process.exit(2);
+      }
+      res = await drawGiveaway({ id });
+    } else if (action === "announce") {
+      const id = flags.id ?? rest[2];
+      if (!id || !flags.channelId) {
+        console.error("Usage: holt giveaway announce <id> --channel <channelId> [--title <text>] [--reward-type <robux|tix|item>] [--reward-amount N] [--reward-item-name <name>] [--ends-at <iso>] [--note <text>]");
+        process.exit(2);
+      }
+      res = await announceGiveaway({
+        id,
+        channelId: flags.channelId,
+        title: flags.title,
+        rewardType: flags.rewardType,
+        rewardAmount: flags.rewardAmount,
+        rewardItemName: flags.rewardItemName,
+        endsAt: flags.endsAt,
+        note: flags.note,
+      });
+    } else {
+      console.error("Usage: holt giveaway <list|create|draw|announce> [options]");
+      process.exit(2);
+    }
     if (!res.ok) {
       console.error(JSON.stringify(res.data));
       process.exit(1);

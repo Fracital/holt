@@ -14,6 +14,7 @@ const FILES = [
   "mcp/lib/holt_api.mjs",
   "mcp/lib/discord_edge.mjs",
   "mcp/lib/edge_admin.mjs",
+  "mcp/lib/giveaway_api.mjs",
 ];
 
 function shQuote(s) {

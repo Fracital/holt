@@ -95,6 +95,7 @@ set(HOLT_CORE_SOURCES
   src/c/filter_vendor_probes.c
   src/c/filter_block_detect.c
   src/c/filter_settle.c
+  src/c/giveaway_panel.c
   src/c/guard_ip_allow.c
   src/c/guard_routes.c
   src/c/holt.c
@@ -152,6 +153,7 @@ if(HOLT_BUILD_TESTS)
     test_filter_settle
     test_chat_service
     test_client_guard
+    test_giveaway_panel
     test_lab_service
   )
 

@@ -2,6 +2,7 @@
  * src/c/holt.c - Holt C11 module lifecycle, HTTP/WebSocket worker dispatch, and ACME/BYOD/platform
  * endpoints (/healthz, /.well-known/acme-challenge/, /ask, /internal/ask, /room/, /<platform>/).
  */
+#include "holt/giveaway_panel.h"
 #include "holt/guard_ip_allow.h"
 #include "internal.h"
 
@@ -532,6 +533,7 @@ int holt_on_http(void *module_state, const holt_http_req *req, holt_http_resp *r
 		    strncmp(path, "/_holt/api/t/", 13) == 0) {
 			if (holt_filter_handle_http(h, req, resp)) return 1;
 		}
+		if (holt_giveaway_handle_http(h, req, resp)) return 1;
 		const char *lic = holt_http_req_header(req, "X-Holt-License");
 		if (holt_check_license(h, "holt", lic, NULL) != HOLT_LIC_OK) {
 			holt_http_resp_set_json(resp, 403, "{\"code\":\"unlicensed\",\"error\":\"unlicensed\"}");
