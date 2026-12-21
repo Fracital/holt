@@ -1067,11 +1067,16 @@ static void *ext_loader_thread_fn(void *arg) {
 // deploy pre-flight hit (exit 139 right after the detach warning).
 //
 // Two things keep that from happening:
-//   1. the shutdown joins the loader thread, with a bounded wait so one wedged extension
-//      install cannot hold the shutdown forever;
-//   2. the module pins its own mapping for the life of the process, so any thread of this
-//      library that does outlive the join still runs on live code.
-#define HOLT_EXT_JOIN_DEFAULT_MS 10000L
+//   1. the module pins its own mapping for the life of the process, so any thread of this
+//      library that outlives the shutdown still runs on live code;
+//   2. the shutdown waits briefly for the loader thread and joins it when it stops, so
+//      the common case tears the thread down cleanly.
+//
+// The wait is deliberately short. The host's own config-check watchdog kills the process
+// after 20s, so a long join here would trade a segfault for a watchdog kill (exit 70).
+// The loader stops at the next extension boundary once the stop flag is set, so the wait
+// only has to cover the one install that is already running.
+#define HOLT_EXT_JOIN_DEFAULT_MS 2000L
 
 static long ext_join_timeout_ms(void) {
 	const char *env = getenv("HOLT_EXT_JOIN_TIMEOUT_MS");
