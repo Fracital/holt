@@ -38,6 +38,7 @@
 #include "filter_probe_deledao.h"
 #include "filter_probe_dns.h"
 #include "filter_probe_dnsfilter.h"
+#include "filter_http_ratelimit.h"
 #include "filter_probe_doh.h"
 #include "filter_probe_drewcotech.h"
 #include "filter_probe_dyknow.h"
@@ -1026,6 +1027,38 @@ static void apply_mullvad_proxy(CURL *curl, const char *url, int use_warp) {
 	curl_easy_setopt(curl, CURLOPT_PROXY, proxy);
 }
 
+/* Capture the response headers so the 429 path can read the reset hint. */
+typedef struct http_hdrs {
+	char buf[1024];
+	size_t len;
+} http_hdrs;
+
+static size_t header_cb(char *ptr, size_t size, size_t nmemb, void *ud) {
+	if (size != 0 && nmemb > SIZE_MAX / size) return 0;
+	size_t total = size * nmemb;
+	http_hdrs *h = (http_hdrs *)ud;
+	if (!h) return total;
+	if (h->len + total >= sizeof(h->buf)) {
+		size_t room = sizeof(h->buf) - h->len - 1u;
+		memcpy(h->buf + h->len, ptr, room);
+		h->len += room;
+		h->buf[h->len] = '\0';
+		return total;
+	}
+	memcpy(h->buf + h->len, ptr, total);
+	h->len += total;
+	h->buf[h->len] = '\0';
+	return total;
+}
+
+/*
+ * One GET with a single retry when the upstream answers 429.
+ *
+ * A rate limit is not a broken endpoint. The upstream said "come back later",
+ * so the honest thing is to wait the time it asked for and try once more. If
+ * the retry also gets 429 the caller gets a non-2xx status and reports it as
+ * UNKNOWN, not ERROR.
+ */
 static int http_get_text_status(const char *url, const char *accept_hdr, const char *extra_hdr,
                                 const char *user_agent, int use_warp, long timeout_ms,
                                 long *status_out, char *out, size_t out_cap) {
@@ -1038,6 +1071,7 @@ static int http_get_text_status(const char *url, const char *accept_hdr, const c
 	if (!curl) return -1;
 
 	http_buf buf = { .data = NULL, .len = 0, .cap = 0, .max_cap = out_cap };
+	http_hdrs rhdrs = { .buf = {0}, .len = 0 };
 	struct curl_slist *hdrs = NULL;
 	if (accept_hdr && accept_hdr[0]) {
 		hdrs = curl_slist_append(hdrs, accept_hdr);
@@ -1050,6 +1084,8 @@ static int http_get_text_status(const char *url, const char *accept_hdr, const c
 	if (hdrs) curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
 	curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_cb);
 	curl_easy_setopt(curl, CURLOPT_WRITEDATA, &buf);
+	curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, header_cb);
+	curl_easy_setopt(curl, CURLOPT_HEADERDATA, &rhdrs);
 	curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS,
 	                 use_warp ? PROBE_CONNECT_TIMEOUT_MS : timeout_ms);
 	curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, timeout_ms);
@@ -1066,10 +1102,26 @@ static int http_get_text_status(const char *url, const char *accept_hdr, const c
 		curl_easy_setopt(curl, CURLOPT_SHARE, g_curl_share);
 	}
 
-	CURLcode res = curl_easy_perform(curl);
+	CURLcode res = CURLE_OK;
 	long status = 0;
-	curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
+	for (int attempt = 0; attempt < 2; attempt++) {
+		buf.len = 0;
+		rhdrs.len = 0;
+		rhdrs.buf[0] = '\0';
+		res = curl_easy_perform(curl);
+		status = 0;
+		curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
+		if (res != CURLE_OK || status != 429 || attempt == 1) break;
+
+		/* The upstream asked for a pause. Honour it, wait no longer than the
+		 * cap allows, and try exactly once more. */
+		int wait = holt_filter_429_reset_seconds(rhdrs.buf);
+		if (wait <= 0) wait = 1;
+		holt_filter_http_set_last_reset(wait);
+		sleep((unsigned)wait);
+	}
 	if (status_out) *status_out = status;
+	holt_filter_http_set_last_status(status);
 	if (hdrs) curl_slist_free_all(hdrs);
 	curl_easy_cleanup(curl);
 
@@ -3018,7 +3070,10 @@ static const char *senso_cat_name(int id, int *is_blocked) {
 	case 10012: *is_blocked = 1; return "Adult / Mature";
 	case 10033: return "Cars";
 	case 10047: return "Business";
+	case 10080: return "File Sharing / Torrents";
+	case 10083: *is_blocked = 1; return "File Sharing / Torrents";
 	case 10085: *is_blocked = 1; return "Proxies";
+	case 10086: return "Online Games / Chat";
 	case 10087: return "Forums";
 	case 10088: return "Online Messaging";
 	case 10091: return "Photo Sharing";
@@ -3029,23 +3084,30 @@ static const char *senso_cat_name(int id, int *is_blocked) {
 	case 10112: return "Language Learning";
 	case 10113: return "Books";
 	case 10115: return "Search Engines";
+	case 10119: return "Search Engines / Reference";
 	case 10124: return "Streaming Services";
 	case 10125: return "Music & Radio";
 	case 10126: return "Music";
 	case 10127: return "Entertainment";
 	case 10128: return "News & Media";
+	case 10149: return "Banking / Finance";
 	case 10151: return "Payment Services";
 	case 10152: return "Finance";
+	case 10158: return "Payments";
 	case 10182: return "Food";
 	case 10260: return "Unblocked Games";
 	case 10266: return "Online Games";
+	case 10298: *is_blocked = 1; return "Malware";
 	case 10301: return "General";
 	case 10303: return "Web Applications";
+	case 10304: return "Local / Intranet";
+	case 10308: return "News";
 	case 10313: return "Search Engines";
 	case 10316: return "Advertising";
 	case 10362: return "Educational Games";
 	case 10363: return "Auctions";
 	case 10368: return "E-Commerce";
+	case 10415: *is_blocked = 1; return "Gambling";
 	case 10432: return "Malware";
 	case 10448: *is_blocked = 1; return "VPN";
 	case 10457: return "Coding Tools";
@@ -3098,6 +3160,12 @@ int holt_fp_senso_parse_response(const char *body, size_t len, holt_filter_resul
 		return 0;
 	}
 	if (blocked_name) {
+		/* A host can carry more than one id: bet365.com answers 10005 and
+		 * 10415, stripchat.com answers 10086 and 10009, solidtorrents.to
+		 * answers 10080 and 10083. The verdict comes from the STRONGEST id,
+		 * the one that blocks, and not from the first id in the list, which
+		 * for bet365.com is the content category Gambling and for
+		 * stripchat.com is the content category Online Games / Chat. */
 		out->verdict = HOLT_VERDICT_BLOCK;
 		snprintf(out->category, sizeof(out->category), "%s", blocked_name);
 	} else if (first_name) {
@@ -5928,7 +5996,10 @@ static int smoothwall_probe_check(void *ud, const holt_filter_vendor_info *vendo
 		snprintf(out->category, sizeof(out->category), "%s", cat);
 	} else {
 		out->verdict = HOLT_VERDICT_ALLOW;
-		snprintf(out->category, sizeof(out->category), "Not in Smoothwall blocklist");
+		/* "Not in the blocklist" is a HOST REPORT, not a category. It says the
+		 * name is absent from this list, which is a fact about the list and not
+		 * the vendor's opinion about the content, so the category stays empty. */
+		snprintf(out->category, sizeof(out->category), "%s", "");
 	}
 	return 0;
 }

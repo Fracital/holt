@@ -773,7 +773,9 @@ static void test_dns_wire_and_probes(void) {
 	dctx.mode = "allow";
 	CHECK_EQ(holt_filter_check(eng, &req, &rep), 0);
 	CHECK_EQ(rep.results[0].verdict, HOLT_VERDICT_ALLOW);
-	CHECK_STR(rep.results[0].category, "Resolved (93.184.216.34)");
+	/* A resolver that answered with an address gave a host report, so the
+	 * category carries no text. */
+	CHECK_STR(rep.results[0].category, "");
 
 	dctx.mode = "sinkhole";
 	CHECK_EQ(holt_filter_check(eng, &req, &rep), 0);

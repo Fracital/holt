@@ -257,7 +257,9 @@ static void test_loopback_exemptions_without_neutral_lookup(void) {
 		holt_filter_report rep;
 		CHECK_EQ(holt_filter_check(eng, &req, &rep), 0);
 		CHECK_EQ(rep.results[0].verdict, HOLT_VERDICT_ALLOW);
-		CHECK_STR(rep.results[0].category, "Resolved (127.0.0.1)");
+		/* A resolver that answered with an address gave a host report, so
+		 * the category carries no text. */
+		CHECK_STR(rep.results[0].category, "");
 		CHECK_EQ(dctx.calls, 1);
 	}
 
@@ -522,7 +524,9 @@ static void test_filtering_resolver_decides_and_caches_calibration(void) {
 	req.url = "example.com";
 	CHECK_EQ(holt_filter_check(eng, &req, &rep), 0);
 	CHECK_EQ(rep.results[0].verdict, HOLT_VERDICT_ALLOW);
-	CHECK_STR(rep.results[0].category, "Resolved (93.184.216.34)");
+	/* A resolver that answered with an address gave a host report, so the
+	 * category carries no text. */
+	CHECK_STR(rep.results[0].category, "");
 	CHECK_EQ(mctx.calls, 1); /* calibration cached */
 
 	holt_free(h);
@@ -700,12 +704,17 @@ static void test_security_only_resolver_quad9_distinction(void) {
 	holt_filter_report rep;
 	CHECK_EQ(holt_filter_check(eng, &req, &rep), 0);
 	CHECK_EQ(rep.results[0].verdict, HOLT_VERDICT_ALLOW);
-	CHECK_STR(rep.results[0].category, "Resolved (152.233.120.30; security-only filter)");
+	/* A resolver that answered with an address gave a host report, so the
+	 * category carries no text. The resolver's scope (malware and phishing
+	 * only) is in the vendor's display name, not in the category. */
+	CHECK_STR(rep.results[0].category, "");
 
 	req.url = "malware.wicar.org";
 	CHECK_EQ(holt_filter_check(eng, &req, &rep), 0);
 	CHECK_EQ(rep.results[0].verdict, HOLT_VERDICT_BLOCK);
-	CHECK_STR(rep.results[0].category, "Malware & Phishing: DNS NXDOMAIN block");
+	/* The policy block says that the resolver blocks the host, not why, so
+	 * the category carries no text. */
+	CHECK_STR(rep.results[0].category, "");
 
 	holt_free(h);
 }

@@ -1218,6 +1218,11 @@ void holt_filter_classify_report(holt_filter_report *report) {
 			if (is_hard_kw) {
 				hard_hit = 1;
 			} else if (!is_newreg_kw && !is_uncategorized_label(r->category)) {
+				/* A block with no category text is a resolver that said "blocked"
+				 * without saying why. It does not count as a substantive block
+				 * on its own, because a single vendor saying blocked with no
+				 * reason should not by itself make the fleet say blocked. Two
+				 * such blocks still make the report blocked, on blocked_count. */
 				substantive_blocks++;
 				if (is_hard_vendor) hard_hit = 1;
 			}

@@ -59,6 +59,14 @@ When a bucket is exhausted, the API returns HTTP `429` with CORS headers, `Retry
 {"error":"rate limit exceeded","retryAfter":1,"retryAfterSeconds":1}
 ```
 
+A `429` is answered before any vendor probe runs, so a limited request produces no per-vendor rows at all. A client that sweeps every vendor has to pace itself: one request per vendor is one request against the bucket, and the uncached bucket refills at `2.0/s`. A sweep of 82 vendors therefore needs about 41 seconds of wall clock, and a sweep that fires faster gets a `429` for the request that overran the bucket rather than a partial answer.
+
+The retry hint is in three places, so a client can read whichever it has: the `Retry-After` header, `retryAfter` and `retryAfterSeconds` in the body, and the `X-RateLimit-Reset` and `RateLimit-Reset` headers.
+
+`vendor=all` runs every configured vendor in one request, which is one token against the bucket rather than 82. That is the sweep to use.
+
+A vendor upstream that rate limits holt is a separate thing and does not reach the client as a `429`. The probe layer retries a vendor `429` once, honouring the reset the upstream asked for, and reports the row as `unknown` with the reason in the category. An `unknown` row means the vendor did not say whether the host is blocked; it does not mean the host was allowed.
+
 ## Endpoints
 
 ### `GET /_holt/health`

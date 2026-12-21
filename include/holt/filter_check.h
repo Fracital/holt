@@ -126,6 +126,22 @@ enum holt_filter_class {
 	HOLT_FCLASS_BLOCKED = 3
 };
 
+// Walk the answer section of an RFC 1035 response packet and report the A records, the
+// first CNAME target and the first TXT payload, all in the order the server sent them.
+// A resolver answers a blocked name with an address verdict (a sinkhole IP or 0.0.0.0), and
+// a resolver that redirects can add a CNAME or a TXT alongside it, so a caller that wants
+// both needs both.
+// NOTE: a CNAME is not a block verdict. The CNAME on malware.wicar.org
+// (wicarmalware.nfshost.com) is the host's real record and is present at
+// every unfiltered resolver, and nfshost.com is NearlyFreeSpeech's shared
+// hosting domain, so a block rule keyed on that suffix has no way to bound
+// itself. OpenDNS FamilyShield signals a block with a sinkhole address.
+// Returns 0 on success, -1 on malformed packet.
+int holt_dns_parse_answers(const uint8_t *pkt, size_t pkt_len, uint16_t expected_txid,
+                           uint8_t *rcode_out, uint32_t *ipv4_out, size_t ipv4_cap,
+                           size_t *ipv4_count_out, char *cname_out, size_t cname_cap,
+                           char *txt_out, size_t txt_cap);
+
 typedef struct holt_filter_vendor_info {
 	enum holt_filter_vendor id;
 	const char *slug;         // Live Solar /check subcommand name (e.g. "blocksi", "aristotlek12")

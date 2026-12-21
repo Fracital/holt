@@ -153,7 +153,9 @@ static void test_loaded_list_block_and_allow(void) {
 	CHECK_EQ(holt_filter_check(eng, &req_allow, &rep), 0, "check example.com");
 	CHECK_EQ(rep.result_count, 1u, "example.com result count");
 	CHECK_EQ(rep.results[0].verdict, HOLT_VERDICT_ALLOW, "example.com allowed");
-	CHECK_STR(rep.results[0].category, "Not in IMTLazarus blocklist",
+	/* "Not in the blocklist" is a host report, not a category, so the
+	 * category carries no text. */
+	CHECK_STR(rep.results[0].category, "",
 	          "example.com allow category");
 
 	holt_filter_req req_porn = {
@@ -164,7 +166,7 @@ static void test_loaded_list_block_and_allow(void) {
 	memset(&rep, 0, sizeof(rep));
 	CHECK_EQ(holt_filter_check(eng, &req_porn, &rep), 0, "check porn.com");
 	CHECK_EQ(rep.results[0].verdict, HOLT_VERDICT_ALLOW, "porn.com allowed (no adult list)");
-	CHECK_STR(rep.results[0].category, "Not in IMTLazarus blocklist", "porn.com allow category");
+	CHECK_STR(rep.results[0].category, "", "porn.com allow category");
 
 	holt_free(ctx);
 	unsetenv(HOLT_IMTLAZARUS_ENV_PATH);

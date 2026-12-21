@@ -231,11 +231,12 @@ int holt_fp_cisco_familyshield_eval_pkt(const uint8_t *resp, size_t rlen,
 
 	if (nip > 0) {
 		out->verdict = HOLT_VERDICT_ALLOW;
-		snprintf(out->category, sizeof(out->category), "Resolved (%u.%u.%u.%u)",
-		         (unsigned)((ips[0] >> 24) & 0xFFu),
-		         (unsigned)((ips[0] >> 16) & 0xFFu),
-		         (unsigned)((ips[0] >> 8) & 0xFFu),
-		         (unsigned)(ips[0] & 0xFFu));
+		/* A resolver that answered with an address gave a HOST REPORT, not a
+		 * verdict: it says the name resolves, it does not say the name is safe.
+		 * The address goes into the result's ip field, not into the category,
+		 * because a category is the vendor's opinion about the content and this
+		 * is a fact about the name. */
+		snprintf(out->category, sizeof(out->category), "%s", "");
 		return 0;
 	}
 
@@ -619,7 +620,16 @@ int holt_fp_dns_eval_response(const uint8_t *resp, size_t rlen, uint16_t txid,
 		if (block_on_nxdomain &&
 		    holt_fp_dns_nxdomain_is_filter_block(resp, rlen, txid) == 1) {
 			out->verdict = HOLT_VERDICT_BLOCK;
-			snprintf(out->category, sizeof(out->category), "DNS NXDOMAIN block");
+			/* An RPZ policy block. The resolver answered NXDOMAIN with an
+			 * empty answer section and its policy SOA in the authority
+			 * section (cleanbrowsing.rpz.noc.org for CleanBrowsing, localhost
+			 * for DNSBunker), which is how it says "this vendor blocks it".
+			 * A real negative answer for a domain that does not exist carries
+			 * the public TLD SOA instead. The distinction is the difference
+			 * between "this vendor blocks it" and "this host does not exist",
+			 * so the category stays empty: the resolver told us that it
+			 * blocks, it did not tell us why. */
+			snprintf(out->category, sizeof(out->category), "%s", "");
 		} else {
 			out->verdict = HOLT_VERDICT_BLOCK;
 			snprintf(out->category, sizeof(out->category), "NXDOMAIN");
@@ -677,7 +687,12 @@ int holt_fp_dns_eval_response(const uint8_t *resp, size_t rlen, uint16_t txid,
 		char ip_str[16];
 		verified_fmt_ipv4(ips[0], ip_str);
 		out->verdict = HOLT_VERDICT_ALLOW;
-		snprintf(out->category, sizeof(out->category), "Resolved (%s)", ip_str);
+		/* A resolver that answered with an address gave a HOST REPORT, not a
+		 * verdict: it says the name resolves, it does not say the name is safe.
+		 * The address stays in the result's ip field, not in the category,
+		 * because a category is the vendor's opinion about the content and an
+		 * address is a fact about the name. */
+		snprintf(out->category, sizeof(out->category), "%s", "");
 		return 0;
 	}
 
@@ -902,27 +917,14 @@ static int verified_dns_check(void *ud, const holt_filter_vendor_info *info,
 	                             st->block_ips, st->block_ip_count,
 	                             st->transport, st->transport_ud,
 	                             host, out, NULL, NULL);
-	if (rc == 0 && strcasecmp(st->canary_block, "malware.wicar.org") == 0) {
-		/* Security-only filter (e.g. Quad9): make the malware/phishing-only
-		 * scope explicit in the category so ALLOW on adult domains is not
-		 * mistaken for an adult-content filter allow. */
-		if (out->verdict == HOLT_VERDICT_ALLOW &&
-		    strncmp(out->category, "Resolved (", 10) == 0) {
-			size_t clen = strlen(out->category);
-			if (clen > 10u && out->category[clen - 1u] == ')') {
-				out->category[clen - 1u] = '\0';
-				snprintf(out->category + clen - 1u,
-				         sizeof(out->category) - (clen - 1u),
-				         "; security-only filter)");
-			}
-		} else if (out->verdict == HOLT_VERDICT_BLOCK &&
-		           strncmp(out->category, "Malware", 7) != 0) {
-			char orig[sizeof(out->category)];
-			snprintf(orig, sizeof(orig), "%s", out->category);
-			snprintf(out->category, sizeof(out->category),
-			         "Malware & Phishing: %.96s", orig);
-		}
-	}
+	/* The scope of a security-only filter (Quad9 blocks malware and phishing,
+	 * not adult content) is a property of the resolver, not of the canary. It
+	 * used to be read off the canary name, which meant the category said
+	 * "Malware & Phishing" for any block this resolver returned, including
+	 * one for a host that was not malware at all. The scope belongs in the
+	 * vendor's own label, so it is left to the display name and the category
+	 * carries only what the resolver actually said. */
+	(void)st->canary_block;
 	return rc;
 }
 

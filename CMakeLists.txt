@@ -98,6 +98,7 @@ set(HOLT_CORE_SOURCES
   src/c/filter_probe_classlink.c
   src/c/filter_probe_deledao.c
   src/c/filter_probe_dns.c
+  src/c/filter_http_ratelimit.c
   src/c/filter_probe_dnsfilter.c
   src/c/filter_probe_doh.c
   src/c/filter_probe_drewcotech.c
@@ -211,6 +212,7 @@ if(HOLT_BUILD_TESTS)
     test_filter_dns_nxdomain
     test_filter_dnsfilter
     test_filter_doh
+    test_filter_doh_sources
     test_filter_drewcotech
     test_filter_dyknow
     test_filter_emsisoft

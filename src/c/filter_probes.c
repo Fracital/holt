@@ -202,6 +202,136 @@ int holt_dns_parse_a_response(const uint8_t *pkt, size_t pkt_len, uint16_t expec
 	return 0;
 }
 
+/*
+ * Walk the answer section and report the A records, the CNAME targets and the
+ * TXT payloads in the order the server sent them.
+ *
+ * Why this exists: a filtered resolver answers in one of two shapes. Either it
+ * returns an ADDRESS verdict (a sinkhole IP, 0.0.0.0, or nothing at all) or
+ * it returns a NAME verdict, where the category is spelled out in a CNAME or a
+ * TXT record. OpenDNS FamilyShield does both at once for a malware name: the
+ * answer section holds a CNAME to wicarmalware.nfshost.com followed by the
+ * sinkhole A record. A parser that reads only the first record gets the CNAME
+ * and never sees the address; one that reads only the last gets the address
+ * and never sees the category. The order matters, so this returns all three
+ * lists rather than collapsing them.
+ */
+/*
+ * Read a domain name as dotted text into out.
+ *
+ * The name may be compressed (a pointer into the question section), so this
+ * follows the pointer and joins the labels it finds there. It never writes more
+ * than cap bytes including the terminator.
+ */
+static int read_dns_name_text(const uint8_t *pkt, size_t pkt_len, size_t *off_inout,
+                               char *out, size_t cap) {
+	if (!pkt || !off_inout || !out || cap == 0) return -1;
+	size_t cur = *off_inout;
+	size_t wrote = 0;
+	int jumped = 0;
+	int jumps = 0;
+
+	for (;;) {
+		if (cur >= pkt_len) return -1;
+		uint8_t len = pkt[cur];
+		if (len == 0) {
+			if (!jumped) *off_inout = cur + 1u;
+			out[wrote] = '\0';
+			return 0;
+		}
+		if ((len & 0xC0u) == 0xC0u) {
+			if (cur + 1u >= pkt_len) return -1;
+			if (++jumps > 16) return -1;
+			uint16_t ptr = (uint16_t)(((uint16_t)(len & 0x3Fu) << 8) | pkt[cur + 1u]);
+			if (ptr >= pkt_len) return -1;
+			if (!jumped) {
+				*off_inout = cur + 2u;
+				jumped = 1;
+			}
+			cur = ptr;
+			continue;
+		}
+		if ((len & 0xC0u) != 0) return -1;
+		if (cur + 1u + (size_t)len > pkt_len) return -1;
+		if (wrote > 0) {
+			if (wrote + 1u >= cap) return -1;
+			out[wrote++] = '.';
+		}
+		for (size_t i = 0; i < (size_t)len; i++) {
+			if (wrote + 1u >= cap) return -1;
+			out[wrote++] = (char)tolower((unsigned char)pkt[cur + 1u + i]);
+		}
+		cur += 1u + (size_t)len;
+	}
+}
+
+int holt_dns_parse_answers(const uint8_t *pkt, size_t pkt_len, uint16_t expected_txid,
+                            uint8_t *rcode_out, uint32_t *ipv4_out, size_t ipv4_cap,
+                            size_t *ipv4_count_out, char *cname_out, size_t cname_cap,
+                            char *txt_out, size_t txt_cap) {
+	if (!pkt || pkt_len < DNS_HEADER_LEN || !rcode_out || !ipv4_count_out) return -1;
+
+	uint16_t txid = read_u16_be(pkt);
+	uint16_t flags = read_u16_be(pkt + 2);
+	uint16_t qdcount = read_u16_be(pkt + 4);
+	uint16_t ancount = read_u16_be(pkt + 6);
+
+	if (txid != expected_txid) return -1;
+	if ((flags & 0x8000u) == 0) return -1;
+
+	*rcode_out = (uint8_t)(flags & 0x000Fu);
+	*ipv4_count_out = 0;
+	if (cname_out && cname_cap) cname_out[0] = '\0';
+	if (txt_out && txt_cap) txt_out[0] = '\0';
+
+	size_t off = DNS_HEADER_LEN;
+	for (uint16_t q = 0; q < qdcount; q++) {
+		if (skip_dns_name(pkt, pkt_len, &off) != 0) return -1;
+		if (off + 4u > pkt_len) return -1;
+		off += 4u;
+	}
+
+	size_t found = 0;
+	for (uint16_t a = 0; a < ancount; a++) {
+		if (skip_dns_name(pkt, pkt_len, &off) != 0) return -1;
+		if (off + 10u > pkt_len) return -1;
+		uint16_t atype = read_u16_be(pkt + off);
+		uint16_t aclass = read_u16_be(pkt + off + 2);
+		uint16_t rdlen = read_u16_be(pkt + off + 8);
+		off += 10u;
+		if (off + rdlen > pkt_len) return -1;
+
+		if (atype == 1u && aclass == 1u && rdlen == 4u) {
+			if (ipv4_out && found < ipv4_cap) {
+				ipv4_out[found] = read_u32_be(pkt + off);
+			}
+			found++;
+		} else if (atype == 5u && cname_out && cname_cap && cname_out[0] == '\0') {
+			/* The first CNAME in the answer section is the one that names the
+			 * blocked category. Later CNAMEs are the redirect chain. */
+			size_t cpos = off;
+			if (read_dns_name_text(pkt, pkt_len, &cpos, cname_out, cname_cap) != 0) {
+				cname_out[0] = '\0';
+			}
+		} else if (atype == 16u && txt_out && txt_cap && txt_out[0] == '\0') {
+			size_t tpos = off;
+			size_t n = rdlen < (txt_cap - 1u) ? rdlen : (txt_cap - 1u);
+			memcpy(txt_out, pkt + tpos, n);
+			txt_out[n] = '\0';
+			/* A TXT record is length-prefixed per string. Drop the prefix byte
+			 * when the whole payload is a single string. */
+			if (n > 0 && (size_t)(unsigned char)txt_out[0] == n - 1u) {
+				memmove(txt_out, txt_out + 1, n - 1u);
+				txt_out[n - 1u] = '\0';
+			}
+		}
+		off += rdlen;
+	}
+
+	*ipv4_count_out = (ipv4_out && found > ipv4_cap) ? ipv4_cap : found;
+	return 0;
+}
+
 static int udp_dns_transport(void *ud, const char *resolver_ip, uint16_t resolver_port,
                              const uint8_t *query, size_t query_len,
                              uint8_t *resp_out, size_t resp_cap, size_t *resp_len_out,
@@ -431,7 +561,10 @@ static int dns_probe_check(void *ud, const holt_filter_vendor_info *info,
 		char ip_str[16];
 		format_ipv4(ips[0], ip_str);
 		out->verdict = HOLT_VERDICT_ALLOW;
-		snprintf(out->category, sizeof(out->category), "Resolved (%s)", ip_str);
+		/* A resolver that answered with an address gave a HOST REPORT, not a
+		 * verdict: it says the name resolves, it does not say the name is safe.
+		 * The address stays in the result's ip field, not in the category. */
+		snprintf(out->category, sizeof(out->category), "%s", "");
 		return 0;
 	}
 

@@ -107,7 +107,9 @@ static void test_doh_build_and_eval(void) {
 	memset(&out, 0, sizeof(out));
 	CHECK_EQ(holt_fp_doh_eval_pkt(&bunker_cfg, r, rlen, 0x1234u, "porn.com", &out), 0);
 	CHECK_EQ(out.verdict, HOLT_VERDICT_BLOCK);
-	CHECK_STR(out.category, "DNS NXDOMAIN block");
+	/* A policy NXDOMAIN block says that the resolver blocks the host, not
+	 * why, so the category carries no text. */
+	CHECK_STR(out.category, "");
 
 	/* Normal A record 93.184.216.34 -> ALLOW */
 	qlen = holt_fp_doh_build_query("example.com", 0x5678u, q, sizeof(q));
@@ -116,7 +118,9 @@ static void test_doh_build_and_eval(void) {
 	memset(&out, 0, sizeof(out));
 	CHECK_EQ(holt_fp_doh_eval_pkt(&switch_cfg, r, rlen, 0x5678u, "example.com", &out), 0);
 	CHECK_EQ(out.verdict, HOLT_VERDICT_ALLOW);
-	CHECK_STR(out.category, "Resolved (93.184.216.34)");
+	/* A resolver that answered with an address gave a host report, so the
+	 * category carries no text. */
+	CHECK_STR(out.category, "");
 }
 
 static void test_doh_register_all(void) {
@@ -182,7 +186,9 @@ static void test_doh_adguard_default_and_cb_security(void) {
 	memset(&out, 0, sizeof(out));
 	CHECK_EQ(holt_fp_doh_eval_pkt(&cb_security_cfg, r, rlen, 0x9ABCu, "malware.wicar.org", &out), 0);
 	CHECK_EQ(out.verdict, HOLT_VERDICT_BLOCK);
-	CHECK_STR(out.category, "DNS NXDOMAIN block");
+	/* A policy NXDOMAIN block says that the resolver blocks the host, not
+	 * why, so the category carries no text. */
+	CHECK_STR(out.category, "");
 }
 
 int main(void) {

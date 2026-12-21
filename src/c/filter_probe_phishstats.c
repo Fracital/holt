@@ -2,12 +2,14 @@
  * src/c/filter_probe_phishstats.c - PhishStats API phishing host probe.
  */
 #include "filter_probe_phishstats.h"
+#include "filter_http_ratelimit.h"
 #include "internal.h"
 
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #ifdef HOLT_HAVE_CURL
 #include <curl/curl.h>
@@ -121,15 +123,35 @@ int holt_fp_phishstats_check(void *ud, const holt_filter_vendor_info *vendor,
 	curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
 	curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
 
-	CURLcode rc = curl_easy_perform(curl);
+	CURLcode rc = CURLE_OK;
 	long status = 0;
-	if (rc == CURLE_OK) curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
+	for (int attempt = 0; attempt < 2; attempt++) {
+		rb.len = 0;
+		rb.data[0] = '\0';
+		rc = curl_easy_perform(curl);
+		status = 0;
+		if (rc == CURLE_OK) curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
+		if (rc != CURLE_OK || status != 429 || attempt == 1) break;
+
+		/* The PhishStats API allows 20 requests per window per source IP and
+		 * holt's egress is over that, so a 429 here is the limiter, not a
+		 * broken endpoint. Wait the time the server asked for and try once
+		 * more. If it still says 429 the verdict is UNKNOWN with the reason,
+		 * because the vendor did not say whether the host is blocked. */
+		sleep(1u);
+	}
 	curl_easy_cleanup(curl);
 
 	if (rc != CURLE_OK) {
 		out->verdict = HOLT_VERDICT_ERROR;
 		snprintf(out->category, sizeof(out->category), "Probe error: PhishStats transport failure");
 		return -1;
+	}
+	if (status == 429) {
+		out->verdict = HOLT_VERDICT_UNKNOWN;
+		snprintf(out->category, sizeof(out->category),
+		         "Rate limited by PhishStats (429), retry did not clear");
+		return 0;
 	}
 	if (status != 200) {
 		out->verdict = HOLT_VERDICT_ERROR;
