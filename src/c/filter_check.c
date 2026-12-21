@@ -142,7 +142,9 @@ static const holt_filter_vendor_info g_vendors[HOLT_FILTER_VENDOR_COUNT] = {
 	{ HOLT_FV_CLOUDFLARE_SECURITY,"cloudflare-security","Cloudflare Security", "Check against Cloudflare Security",    0, 1 },
 	{ HOLT_FV_SINKINGYACHTS,     "sinkingyachts",      "Sinking Yachts",      "Check against Sinking Yachts phishing list", 0, 1 },
 	{ HOLT_FV_WALSHY,            "walshy",             "Walshy Bad Domains",  "Check against the Walshy bad domain list", 0, 1 },
-	{ HOLT_FV_GOOGLESB,          "google-safebrowsing", "Google Safe Browsing","Check against Google Safe Browsing",       0, 1 }
+	{ HOLT_FV_GOOGLESB,          "google-safebrowsing", "Google Safe Browsing","Check against Google Safe Browsing",       0, 1 },
+	{ HOLT_FV_CLEANBROWSING_SECURITY,"cleanbrowsing-security","CleanBrowsing Security", "Check against CleanBrowsing Security", 0, 1 },
+	{ HOLT_FV_ADGUARD_DEFAULT,    "adguard-default",      "AdGuard Default DoH",  "Check against AdGuard Default DoH",       0, 1 }
 };
 
 typedef struct vendor_meta {
@@ -225,7 +227,9 @@ static const vendor_meta g_vendor_meta[HOLT_FILTER_VENDOR_COUNT] = {
 	{  8, 16 }, // swisscom / Swisscom ISP DNS
 	{ 15, 15 }, // ultradns-threat / UltraDNS Threat
 	{ 19, 19 }, // cleanbrowsing-adult / CleanBrowsing Adult
-	{ 19, 19 }  // cloudflare-security / Cloudflare Security
+	{ 19, 19 }, // cloudflare-security / Cloudflare Security
+	{ 15, 15 }, // cleanbrowsing-security / CleanBrowsing Security
+	{ 15, 15 }  // adguard-default / AdGuard Default DoH
 };
 
 typedef struct provider_slot {

@@ -26,6 +26,7 @@
 static _Atomic uint32_t g_doh_txid_seq = 0x4448u;
 
 static const char *const k_switch_block_ips[] = { "130.59.170.230" };
+static const char *const k_adguard_default_block_ips[] = { "94.140.14.33" };
 
 static const holt_doh_probe_cfg k_doh_resolvers[] = {
 	{
@@ -81,6 +82,34 @@ static const holt_doh_probe_cfg k_doh_resolvers[] = {
 		.doh_url = "https://doh.tiar.app/dns-query",
 		.label = "tiarapp-doh",
 		.block_on_nxdomain = 0,
+		.block_ips = NULL,
+		.block_ip_count = 0,
+	},
+	{
+		/* AdGuard's default filter is a security-only policy: it sinkholes malware
+		 * to 94.140.14.33 and leaves adult content alone. The AdGuard Family
+		 * filter (already shipped as the "adguard" row over UDP) blocks adult
+		 * content too, so this is a distinct policy, not a second copy of it.
+		 * NXDOMAIN is not a block signal here: a nonexistent domain answers
+		 * NXDOMAIN under this resolver as well. */
+		.slug = "adguard-default",
+		.doh_url = "https://dns.adguard-dns.com/dns-query",
+		.label = "adguard-default-doh",
+		.block_on_nxdomain = 0,
+		.block_ips = k_adguard_default_block_ips,
+		.block_ip_count = sizeof(k_adguard_default_block_ips) / sizeof(k_adguard_default_block_ips[0]),
+	},
+	{
+		/* CleanBrowsing's security filter blocks malware and phishing only and
+		 * leaves adult content alone. The UDP row shipped as "cleanbrowsing"
+		 * points at 185.228.168.168, which also answers NXDOMAIN for adult
+		 * domains, so it is a family-level policy and this is not a copy of
+		 * it. The NXDOMAIN here carries the RPZ SOA cleanbrowsing.rpz.noc.org,
+		 * so it is a filter block and not a missing domain. */
+		.slug = "cleanbrowsing-security",
+		.doh_url = "https://doh.cleanbrowsing.org/doh/security-filter/",
+		.label = "cleanbrowsing-security-doh",
+		.block_on_nxdomain = 1,
 		.block_ips = NULL,
 		.block_ip_count = 0,
 	},

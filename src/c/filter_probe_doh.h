@@ -47,8 +47,9 @@ int holt_fp_doh_eval_pkt(const holt_doh_probe_cfg *cfg, const uint8_t *resp, siz
 int holt_fp_doh_register_one(holt_filter_engine *eng, const holt_doh_probe_cfg *cfg);
 
 /*
- * Register all 7 verified DoH-only filtered resolvers:
- * switch, dnsbunker, dnsforge, openbld, decloudus, libredns, tiarapp.
+ * Register all verified DoH-only filtered resolvers:
+ * switch, dnsbunker, dnsforge, openbld, decloudus, libredns, tiarapp,
+ * adguard-default, cleanbrowsing-security.
  * Returns the number of registered probes, or -1 if eng is NULL.
  */
 int holt_fp_doh_register_all(holt_filter_engine *eng);

@@ -122,13 +122,73 @@ static void test_doh_build_and_eval(void) {
 static void test_doh_register_all(void) {
 	holt_filter_engine *eng = holt_filter_engine_new(NULL);
 	CHECK(eng != NULL, "engine new");
-	CHECK_EQ(holt_fp_doh_register_all(eng), 7);
+	CHECK_EQ(holt_fp_doh_register_all(eng), 9);
 	holt_filter_engine_free(eng);
+}
+
+/*
+ * The AdGuard default resolver sinkholes malware to 94.140.14.33 and leaves adult
+ * content alone, so NXDOMAIN is not a block signal for it: a domain that does not
+ * exist answers NXDOMAIN too. The CleanBrowsing security filter answers NXDOMAIN
+ * for malware with the RPZ SOA cleanbrowsing.rpz.noc.org in the authority section,
+ * which is what makes that NXDOMAIN a filter block.
+ */
+static void test_doh_adguard_default_and_cb_security(void) {
+	static const char *const adguard_default_block_ips[] = { "94.140.14.33" };
+	uint8_t q[512];
+	uint8_t r[512];
+	size_t qlen = 0;
+	size_t rlen = 0;
+	holt_filter_result out;
+
+	holt_doh_probe_cfg adguard_default_cfg = {
+		.slug = "adguard-default",
+		.doh_url = "https://dns.adguard-dns.com/dns-query",
+		.label = "adguard-default-doh",
+		.block_on_nxdomain = 0,
+		.block_ips = adguard_default_block_ips,
+		.block_ip_count = sizeof(adguard_default_block_ips) / sizeof(adguard_default_block_ips[0]),
+	};
+	holt_doh_probe_cfg cb_security_cfg = {
+		.slug = "cleanbrowsing-security",
+		.doh_url = "https://doh.cleanbrowsing.org/doh/security-filter/",
+		.label = "cleanbrowsing-security-doh",
+		.block_on_nxdomain = 1,
+		.block_ips = NULL,
+		.block_ip_count = 0,
+	};
+
+	qlen = holt_fp_doh_build_query("malware.wicar.org", 0x9ABCu, q, sizeof(q));
+	CHECK(qlen > 12, "valid malware.wicar.org query");
+
+	/* AdGuard default: the malware sinkhole IP is a block. */
+	CHECK_EQ(build_a_reply(q, (size_t)qlen, 94, 140, 14, 33, r, sizeof(r), &rlen), 0);
+	memset(&out, 0, sizeof(out));
+	CHECK_EQ(holt_fp_doh_eval_pkt(&adguard_default_cfg, r, rlen, 0x9ABCu, "malware.wicar.org", &out), 0);
+	CHECK_EQ(out.verdict, HOLT_VERDICT_BLOCK);
+	CHECK(strstr(out.category, "94.140.14.33") != NULL, "adguard sinkhole ip in category");
+
+	/* AdGuard default: a plain NXDOMAIN is a block too, but without the filter
+	 * block wording, because this resolver does not prove the NXDOMAIN came
+	 * from a policy. That matches what the UDP row already reports. */
+	CHECK_EQ(build_nxdomain_empty(q, (size_t)qlen, r, sizeof(r), &rlen), 0);
+	memset(&out, 0, sizeof(out));
+	CHECK_EQ(holt_fp_doh_eval_pkt(&adguard_default_cfg, r, rlen, 0x9ABCu, "nosuchdomain.invalid", &out), 0);
+	CHECK_EQ(out.verdict, HOLT_VERDICT_BLOCK);
+	CHECK_STR(out.category, "NXDOMAIN");
+
+	/* CleanBrowsing security: NXDOMAIN with the RPZ SOA is a filter block. */
+	CHECK_EQ(build_nxdomain_empty(q, (size_t)qlen, r, sizeof(r), &rlen), 0);
+	memset(&out, 0, sizeof(out));
+	CHECK_EQ(holt_fp_doh_eval_pkt(&cb_security_cfg, r, rlen, 0x9ABCu, "malware.wicar.org", &out), 0);
+	CHECK_EQ(out.verdict, HOLT_VERDICT_BLOCK);
+	CHECK_STR(out.category, "DNS NXDOMAIN block");
 }
 
 int main(void) {
 	RUN_CASE(test_doh_build_and_eval);
 	RUN_CASE(test_doh_register_all);
+	RUN_CASE(test_doh_adguard_default_and_cb_security);
 	printf("ALL %d CHECKS PASSED\n", g_checks);
 	return 0;
 }
