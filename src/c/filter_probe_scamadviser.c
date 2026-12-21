@@ -189,8 +189,11 @@ int holt_fp_scamadviser_check(void *ud, const holt_filter_vendor_info *vendor,
 	curl_easy_setopt(curl, CURLOPT_USERAGENT, "Mozilla/5.0");
 	curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, sa_write_cb);
 	curl_easy_setopt(curl, CURLOPT_WRITEDATA, &rb);
-	curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, 1000L);
-	curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, 1800L);
+	// The check page is a full Inertia render of the site's shell: measured from the
+	// edge it takes 2.1s to 5.7s, so a shorter budget turned every run into a timeout
+	// and ScamAdviser was the only vendor that reported an error on a clean host.
+	curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, 2000L);
+	curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, 8000L);
 	curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
 	curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
 	curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 3L);
