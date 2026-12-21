@@ -738,7 +738,13 @@ int holt_fp_ck_decrypt_container(const char *b64, char *out, size_t out_cap) {
 #define PROBE_CONNECT_TIMEOUT_MS 900L
 #define PROBE_HTTP_TIMEOUT_MS    1200L
 #define PROBE_WS_CONNECT_MS      1000L
-#define PROBE_WS_TIMEOUT_MS      1600L
+// The whole handle's budget. It has to be above the reply deadline below, because with
+// CURLOPT_CONNECT_ONLY the same timeout bounds the tunnel the reply is read from.
+#define PROBE_WS_TIMEOUT_MS      10000L
+// How long a websocket probe waits for the reply frame. It has to be well above the
+// 5ms poll interval and above the worst reply seen from the edge (1633ms), or a slow
+// relay looks like a dead vendor.
+#define PROBE_WS_REPLY_MS        5000u
 #define PROBE_WS_POLL_NS         5000000L /* 5 ms */
 #define PROBE_RESP_CAP           16384u
 
@@ -2225,7 +2231,11 @@ int holt_fp_lightspeed_check_tenant(const char *customer_id, const char *agent_i
 	char buf[4096];
 	size_t rlen = 0;
 	const struct curl_ws_frame *meta = NULL;
-	uint64_t deadline = probe_mono_ms() + 1200u;
+	// The reply deadline has to cover a slow relay, not just a slow network. Measured
+	// from the edge, the same lookup came back in 41ms to 66ms on a good day and in
+	// 1633ms on another, and a 1200ms deadline turned that into a probe error on a
+	// host with nothing blocking it.
+	uint64_t deadline = probe_mono_ms() + PROBE_WS_REPLY_MS;
 	int got_reply = 0;
 
 	while (probe_mono_ms() < deadline) {
@@ -2833,7 +2843,7 @@ int holt_fp_aristotle_check_tenant(const char *api_host, const char *secret,
 		return -1;
 	}
 
-	uint64_t deadline = probe_mono_ms() + 1400u;
+	uint64_t deadline = probe_mono_ms() + PROBE_WS_REPLY_MS;
 
 	/* Both tenants require binary MessagePack auth frames; some tenants
 	 * (including hamiltoncstn.aristotleinsight.com) ignore JSON auth frames
