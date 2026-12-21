@@ -15,7 +15,7 @@ It is registered in `/home/dev/.gemini/config/mcp_config.json` under `"holt-mcp"
 
 ### Health and filter checks
 - `holt_health`: check `https://fracit.al/_holt/health` and edge `.so` status.
-- `holt_filter_vendors`: list all 43 supported vendors and role weights.
+- `holt_filter_vendors`: list all 44 supported vendors and role weights.
 - `holt_filter_check`: check one URL against one vendor or `all` (`json` or `discord` format).
 - `holt_filter_bulkcheck`: paginated bulk check for comma or newline separated URLs.
 

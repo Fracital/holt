@@ -7,7 +7,20 @@ import path from "node:path";
 import readline from "node:readline";
 import test from "node:test";
 import { sanitizeSnowflake, discordEdgeRequest } from "./lib/discord_edge.mjs";
-import { byodSet, banAdd, byodAskCheck, edgeExtAdmin } from "./lib/edge_admin.mjs";
+import {
+  byodSet,
+  banAdd,
+  byodAskCheck,
+  edgeExtAdmin,
+  getHoltLogs,
+  parseRsyncOutput,
+  syncExtensions,
+  validateExtFolderName,
+  validateExtInstallDir,
+  validateLogsGrep,
+  validateRemoteExtRoot,
+  validateTarget,
+} from "./lib/edge_admin.mjs";
 import {
   announceGiveaway,
   buildAdvertUrl,
@@ -185,6 +198,7 @@ test("holt-mcp initialize, ping, tools/list, and JSON-RPC error handling", async
       "holt_filter_bulkcheck",
       "holt_ext_list",
       "holt_ext_install",
+      "holt_ext_sync",
       "holt_byod_list",
       "holt_bans_list",
       "holt_cache_flush",
@@ -246,6 +260,9 @@ test("holt-mcp tool input validation rejects malformed inputs before SSH", async
       },
       { name: "holt_byod_check", arguments: { domain: "foo.com'$(id)" }, match: /Invalid domain/i },
       { name: "holt_ban_add", arguments: { ip: "not-an-ip" }, match: /Invalid IP/i },
+      { name: "holt_ext_sync", arguments: { vendor: "../escape" }, match: /Invalid extension vendor folder name/i },
+      { name: "holt_ext_sync", arguments: { vendor: ".bundle-hidden" }, match: /Invalid extension vendor folder name/i },
+      { name: "holt_ext_sync", arguments: { vendor: "foo;id" }, match: /Invalid extension vendor folder name/i },
       { name: "holt_nonexistent", arguments: {}, match: /Unknown tool/i },
     ];
     for (const tc of cases) {
@@ -417,6 +434,144 @@ test("install.ps1 includes Windows safety guards", () => {
   assert.match(ps1, /-TimeoutSec 30/);
 });
 
+test("holt_ext_sync uploads bundles idempotently, skips unchanged files, and respects prune", async () => {
+  assert.throws(() => validateExtFolderName("../evil"), /Invalid extension vendor folder name/i);
+  assert.throws(() => validateExtFolderName(".bundle-123"), /Invalid extension vendor folder name/i);
+  assert.throws(() => validateExtFolderName("a/b"), /Invalid extension vendor folder name/i);
+  assert.throws(() => validateRemoteExtRoot("relative/dir"), /Invalid remote extension root/i);
+  assert.throws(() => validateRemoteExtRoot("/opt/holt/../etc"), /Invalid remote extension root/i);
+  assert.throws(() => validateRemoteExtRoot("/"), /Invalid remote extension root/i);
+
+  const sampleOut = [
+    ">f+++++++++ manifest.json",
+    ">f..t...... data/list.json",
+    "cd+++++++++ data/",
+    "*deleting   stale.txt",
+    "Total file size: 1,234 bytes",
+    "Total transferred file size: 567 bytes",
+  ].join("\n");
+  const parsed = parseRsyncOutput(sampleOut);
+  assert.deepEqual(parsed.copied, ["manifest.json", "data/list.json"]);
+  assert.deepEqual(parsed.deleted, ["stale.txt"]);
+  assert.equal(parsed.bytesTransferred, 567);
+  assert.equal(parsed.totalFileSize, 1234);
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "holt-ext-sync-test-"));
+  const stagingRoot = path.join(tmpRoot, "staging");
+  const remoteRoot = path.join(tmpRoot, "remote");
+  try {
+    // Hidden scratch directory must be ignored when syncing all.
+    fs.mkdirSync(path.join(stagingRoot, ".bundle-tmp"), { recursive: true });
+    fs.writeFileSync(path.join(stagingRoot, ".bundle-tmp", "ignore.txt"), "skip");
+
+    // Two fake vendor bundles (fake manifest/data, no real credentials).
+    fs.mkdirSync(path.join(stagingRoot, "imtlazarus", "data"), { recursive: true });
+    fs.writeFileSync(
+      path.join(stagingRoot, "imtlazarus", "manifest.json"),
+      JSON.stringify({ manifest_version: 3, name: "FakeImt", version: "1.0.0" }),
+    );
+    fs.writeFileSync(path.join(stagingRoot, "imtlazarus", "data", "list.txt"), "fake.example\n");
+
+    fs.mkdirSync(path.join(stagingRoot, "fakevendor"), { recursive: true });
+    fs.writeFileSync(
+      path.join(stagingRoot, "fakevendor", "manifest.json"),
+      JSON.stringify({ manifest_version: 3, name: "FakeVendor", version: "0.1.0" }),
+    );
+
+    // Pre-existing extra file on destination must survive when prune is false.
+    fs.mkdirSync(path.join(remoteRoot, "imtlazarus"), { recursive: true });
+    fs.writeFileSync(path.join(remoteRoot, "imtlazarus", "keep-me.txt"), "operator-file");
+    fs.mkdirSync(path.join(remoteRoot, "untouched-vendor"), { recursive: true });
+    fs.writeFileSync(path.join(remoteRoot, "untouched-vendor", "stay.txt"), "stay");
+
+    // 1. Single-vendor sync
+    const first = await syncExtensions({
+      vendor: "imtlazarus",
+      stagingRoot,
+      remoteRoot,
+      localTransport: true,
+    });
+    assert.equal(first.ok, true);
+    assert.equal(first.vendorCount, 1);
+    assert.equal(first.vendors[0].vendor, "imtlazarus");
+    assert.equal(first.vendors[0].copiedCount, 2);
+    assert.ok(first.totalBytesTransferred > 0);
+    assert.equal(first.totalDeletedFiles, 0);
+    assert.ok(fs.existsSync(path.join(remoteRoot, "imtlazarus", "manifest.json")));
+    assert.ok(fs.existsSync(path.join(remoteRoot, "imtlazarus", "data", "list.txt")));
+    assert.ok(fs.existsSync(path.join(remoteRoot, "imtlazarus", "keep-me.txt")));
+    assert.ok(!fs.existsSync(path.join(remoteRoot, "fakevendor")));
+
+    // 2. Idempotent re-run skips unchanged files by size + mtime
+    const second = await syncExtensions({
+      vendor: "imtlazarus",
+      stagingRoot,
+      remoteRoot,
+      localTransport: true,
+    });
+    assert.equal(second.ok, true);
+    assert.equal(second.totalCopiedFiles, 0);
+    assert.equal(second.totalBytesTransferred, 0);
+    assert.deepEqual(second.vendors[0].copied, []);
+
+    // 3. All-vendor sync copies only missing fakevendor, ignores hidden .bundle-tmp, preserves untouched-vendor
+    const allRes = await syncExtensions({
+      vendor: "all",
+      stagingRoot,
+      remoteRoot,
+      localTransport: true,
+    });
+    assert.equal(allRes.ok, true);
+    assert.equal(allRes.vendorCount, 2);
+    assert.deepEqual(
+      allRes.vendors.map((v) => v.vendor),
+      ["fakevendor", "imtlazarus"],
+    );
+    assert.equal(allRes.vendors.find((v) => v.vendor === "imtlazarus").copiedCount, 0);
+    assert.equal(allRes.vendors.find((v) => v.vendor === "fakevendor").copiedCount, 1);
+    assert.ok(!fs.existsSync(path.join(remoteRoot, ".bundle-tmp")));
+    assert.ok(fs.existsSync(path.join(remoteRoot, "untouched-vendor", "stay.txt")));
+    assert.ok(fs.existsSync(path.join(remoteRoot, "imtlazarus", "keep-me.txt")));
+
+    // 4. Explicit prune=true deletes extraneous file inside synced vendor dir, still preserves untouched-vendor
+    const pruned = await syncExtensions({
+      vendor: "imtlazarus",
+      prune: true,
+      stagingRoot,
+      remoteRoot,
+      localTransport: true,
+    });
+    assert.equal(pruned.ok, true);
+    assert.equal(pruned.totalDeletedFiles, 1);
+    assert.deepEqual(pruned.vendors[0].deleted, ["keep-me.txt"]);
+    assert.ok(!fs.existsSync(path.join(remoteRoot, "imtlazarus", "keep-me.txt")));
+    assert.ok(fs.existsSync(path.join(remoteRoot, "untouched-vendor", "stay.txt")));
+
+    // 5. MCP stdio invocation using env overrides for local transport
+    const c = startClient({
+      HOLT_EXT_STAGING_DIR: stagingRoot,
+      HOLT_EXT_REMOTE_DIR: remoteRoot,
+      HOLT_EXT_SYNC_LOCAL: "1",
+    });
+    try {
+      const mcpRes = await c.call("tools/call", {
+        name: "holt_ext_sync",
+        arguments: { vendor: "imtlazarus" },
+      });
+      assert.equal(mcpRes.result.isError, false);
+      const body = JSON.parse(mcpRes.result.content[0].text);
+      assert.equal(body.ok, true);
+      assert.equal(body.vendorCount, 1);
+      assert.equal(body.totalCopiedFiles, 0);
+      assert.equal(body.totalBytesTransferred, 0);
+    } finally {
+      c.close();
+    }
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
 test("holt-mcp live holt_discord_app never leaks bot token", async () => {
   const c = startClient();
   try {
@@ -430,6 +585,194 @@ test("holt-mcp live holt_discord_app never leaks bot token", async () => {
     assert.equal(parsed.data.id, "1557636591579828304");
     assert.equal(parsed.data.bot_public, true);
     assert.ok(!text.includes("Bot "), "must never leak bot token header");
+  } finally {
+    c.close();
+  }
+});
+
+function createMockSshBin() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "holt-mock-ssh-"));
+  const sshPath = path.join(dir, "ssh");
+  const script = `#!/usr/bin/env node
+import fs from "node:fs";
+const stdin = fs.readFileSync(0, "utf8");
+const m = stdin.match(/base64\\.b64decode\\("([^"]+)"\\)/);
+const payload = m ? JSON.parse(Buffer.from(m[1], "base64").toString("utf8")) : null;
+process.stdout.write(JSON.stringify({ ok: true, captured: payload }) + "\\n");
+`;
+  fs.writeFileSync(sshPath, script, { mode: 0o755 });
+  return {
+    env: { PATH: `${dir}:${process.env.PATH || ""}`, HOLT_SSH_MULTIPLEX: "0" },
+    cleanup: () => fs.rmSync(dir, { recursive: true, force: true }),
+  };
+}
+
+test("holt_ext_install sends dir (not dirPath) and accepts normal paths under /opt/holt/extensions", async () => {
+  assert.equal(validateExtInstallDir("/opt/holt/extensions/imtlazarus"), "/opt/holt/extensions/imtlazarus");
+  assert.equal(validateExtInstallDir("/opt/holt/extensions/imtlazarus/"), "/opt/holt/extensions/imtlazarus");
+  assert.equal(validateExtInstallDir("/opt/holt/extensions/./imtlazarus/v2"), "/opt/holt/extensions/imtlazarus/v2");
+
+  const mockSsh = createMockSshBin();
+  const c = startClient(mockSsh.env);
+  try {
+    const extId = "a".repeat(32);
+    const res = await c.call("tools/call", {
+      name: "holt_ext_install",
+      arguments: { dirPath: "/opt/holt/extensions/imtlazarus/", id: extId },
+    });
+    assert.equal(res.result.isError, false);
+    const parsed = JSON.parse(res.result.content[0].text);
+    assert.equal(parsed.ok, true);
+    assert.equal(parsed.captured.path, "/_hw/ext/install");
+    assert.equal(parsed.captured.body.dir, "/opt/holt/extensions/imtlazarus");
+    assert.equal(parsed.captured.body.id, extId);
+    assert.equal("dirPath" in parsed.captured.body, false);
+  } finally {
+    c.close();
+    mockSsh.cleanup();
+  }
+});
+
+test("holt_ext_policy sends value (not valueJson) to /_hw/ext/policy", async () => {
+  const mockSsh = createMockSshBin();
+  const c = startClient(mockSsh.env);
+  try {
+    const extId = "b".repeat(32);
+    const res = await c.call("tools/call", {
+      name: "holt_ext_policy",
+      arguments: { id: extId, key: "PolicyKey", valueJson: '{"enabled":true}' },
+    });
+    assert.equal(res.result.isError, false);
+    const parsed = JSON.parse(res.result.content[0].text);
+    assert.equal(parsed.ok, true);
+    assert.equal(parsed.captured.path, "/_hw/ext/policy");
+    assert.deepEqual(parsed.captured.body, {
+      id: extId,
+      key: "PolicyKey",
+      value: '{"enabled":true}',
+    });
+    assert.equal("valueJson" in parsed.captured.body, false);
+  } finally {
+    c.close();
+    mockSsh.cleanup();
+  }
+});
+
+test("holt_ext_install rejects traversal, paths outside /opt/holt/extensions, NUL, and control chars", async () => {
+  const badPaths = [
+    { dirPath: "/opt/holt/extensions/../etc/passwd", match: /traversal|\.\./i },
+    { dirPath: "/opt/holt/extensions/imtlazarus/..", match: /traversal|\.\./i },
+    { dirPath: "/etc/passwd", match: /\/opt\/holt\/extensions/i },
+    { dirPath: "/opt/holt/extensions", match: /\/opt\/holt\/extensions/i },
+    { dirPath: "/opt/holt/extensions-evil/foo", match: /\/opt\/holt\/extensions/i },
+    { dirPath: "/opt/holt/extensions/foo\0bar", match: /control/i },
+    { dirPath: "/opt/holt/extensions/foo\nbar", match: /control/i },
+    { dirPath: "/opt/holt/extensions/foo\x1fbar", match: /control/i },
+  ];
+  for (const tc of badPaths) {
+    assert.throws(() => validateExtInstallDir(tc.dirPath), tc.match);
+  }
+
+  const c = startClient();
+  try {
+    for (const tc of badPaths) {
+      const res = await c.call("tools/call", {
+        name: "holt_ext_install",
+        arguments: { dirPath: tc.dirPath },
+      });
+      assert.equal(res.result.isError, true, `expected error for ${JSON.stringify(tc.dirPath)}`);
+      assert.match(res.result.content[0].text, tc.match);
+    }
+  } finally {
+    c.close();
+  }
+});
+
+test("holt_logs rejects over-long grep and nested-quantifier patterns", async () => {
+  assert.equal(validateLogsGrep("holt|fracital_bot"), "holt|fracital_bot");
+  assert.equal(validateLogsGrep("(holt|fracital_bot).*error"), "(holt|fracital_bot).*error");
+  assert.equal(validateLogsGrep("(?:error|warn)"), "(?:error|warn)");
+  assert.equal(validateLogsGrep(""), "");
+
+  const badPatterns = [
+    { grep: "a".repeat(257), match: /exceeds max/i },
+    { grep: "(a+)+", match: /nested quantifiers/i },
+    { grep: "(a*)+", match: /nested quantifiers/i },
+    { grep: "([a-zA-Z]+)*", match: /nested quantifiers/i },
+    { grep: "((a+))+", match: /nested quantifiers/i },
+    { grep: "(a{1,5}){2,}", match: /nested quantifiers/i },
+    { grep: "(a?)+", match: /nested quantifiers/i },
+    { grep: "(a|aa)+", match: /quantified alternation/i },
+    { grep: "a++", match: /chained quantifiers/i },
+    { grep: "(a)\\1", match: /backreferences/i },
+    { grep: "holt\0bad", match: /control characters/i },
+  ];
+  for (const tc of badPatterns) {
+    assert.throws(() => validateLogsGrep(tc.grep), tc.match, `expected reject for ${tc.grep}`);
+    assert.throws(() => getHoltLogs({ grep: tc.grep }), tc.match);
+  }
+
+  const c = startClient();
+  try {
+    for (const tc of [
+      { grep: "a".repeat(300), match: /exceeds max/i },
+      { grep: "(a+)+$", match: /nested quantifiers/i },
+    ]) {
+      const res = await c.call("tools/call", {
+        name: "holt_logs",
+        arguments: { grep: tc.grep },
+      });
+      assert.equal(res.result.isError, true);
+      assert.match(res.result.content[0].text, tc.match);
+    }
+  } finally {
+    c.close();
+  }
+});
+
+test("vendor count is 44 in MCP tool descriptions and CLI completions", async () => {
+  const c = startClient();
+  try {
+    const list = await c.call("tools/list");
+    const tools = list.result.tools;
+    const vendorsTool = tools.find((t) => t.name === "holt_filter_vendors");
+    const checkTool = tools.find((t) => t.name === "holt_filter_check");
+    assert.match(vendorsTool.description, /\b44\b/);
+    assert.match(checkTool.description, /\b44\b/);
+    for (const t of tools) {
+      assert.ok(!/\b43\b/.test(t.description), `stale 43 in ${t.name}: ${t.description}`);
+    }
+  } finally {
+    c.close();
+  }
+
+  const zsh = await runCli(["completion", "zsh"]);
+  assert.equal(zsh.code, 0);
+  assert.match(zsh.stdout, /44 supported vendors/);
+  assert.ok(!/\b43\b/.test(zsh.stdout));
+
+  const bash = await runCli(["completion", "bash"]);
+  assert.equal(bash.code, 0);
+  assert.ok(bash.stdout.includes("barracuda"), "bash completion should include barracuda");
+});
+
+test("holt_byod_set enforces target enum and filter_check validates format", async () => {
+  for (const okTarget of ["abstract", "fracital", "stomp", "holy", "krunk", "splash"]) {
+    assert.equal(validateTarget(okTarget), okTarget);
+  }
+  assert.throws(() => validateTarget("arbitrary-site"), /Invalid BYOD target/i);
+  assert.throws(() => validateTarget(""), /Invalid BYOD target/i);
+  assert.throws(() => checkFilter({ url: "example.org", format: "xml" }), /Invalid format/i);
+  assert.throws(() => bulkCheckFilter({ urls: "example.org", format: "yaml" }), /Invalid format/i);
+
+  const c = startClient();
+  try {
+    const res = await c.call("tools/call", {
+      name: "holt_byod_set",
+      arguments: { domain: "example.org", target: "unknown-site" },
+    });
+    assert.equal(res.result.isError, true);
+    assert.match(res.result.content[0].text, /Invalid BYOD target/i);
   } finally {
     c.close();
   }

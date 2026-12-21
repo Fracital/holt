@@ -24,6 +24,8 @@ import {
   flushFilterCache,
   getEdgeModuleStatus,
   getHoltLogs,
+  syncExtensions,
+  validateExtInstallDir,
 } from "./lib/edge_admin.mjs";
 import {
   announceGiveaway,
@@ -54,12 +56,12 @@ const TOOLS = [
   },
   {
     name: "holt_filter_vendors",
-    description: "List all 43 supported web filter vendors and role weights.",
+    description: "List all 44 supported web filter vendors and role weights.",
     inputSchema: { type: "object", properties: {} },
   },
   {
     name: "holt_filter_check",
-    description: "Check a URL against one or all 43 web filter vendors via Holt's public REST API.",
+    description: "Check a URL against one or all 44 web filter vendors via Holt's public REST API.",
     inputSchema: {
       type: "object",
       required: ["url"],
@@ -104,7 +106,7 @@ const TOOLS = [
       type: "object",
       required: ["dirPath"],
       properties: {
-        dirPath: { type: "string", description: "Absolute directory path on edge." },
+        dirPath: { type: "string", description: "Absolute directory path under /opt/holt/extensions on edge." },
         id: { type: "string", description: "Optional 32-char Chrome extension ID override." },
       },
     },
@@ -133,6 +135,28 @@ const TOOLS = [
       },
     },
   },
+  {
+    name: "holt_ext_sync",
+    description:
+      "Upload staged Chrome extension bundles from /home/dev/.local/share/holt/extensions-staging/<folder>/ to /opt/holt/extensions/<folder>/ on edge over SSH using rsync (idempotent by size and mtime, non-destructive unless prune is true).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        vendor: {
+          type: "string",
+          description: "Single staged folder name (for example 'imtlazarus') or 'all' (default 'all').",
+        },
+        prune: {
+          type: "boolean",
+          description: "Delete extraneous files inside the synced destination folder(s) on edge (default false).",
+        },
+        dryRun: {
+          type: "boolean",
+          description: "Preview what would be copied or deleted without modifying edge (default false).",
+        },
+      },
+    },
+  },
   // ---- BYOD, bans, cache, logs ----
   {
     name: "holt_byod_list",
@@ -147,7 +171,11 @@ const TOOLS = [
       required: ["domain", "target"],
       properties: {
         domain: { type: "string" },
-        target: { type: "string", description: "Target site (abstract, fracital, stomp, holy, krunk, splash)." },
+        target: {
+          type: "string",
+          enum: ["abstract", "fracital", "stomp", "holy", "krunk", "splash"],
+          description: "Target site (abstract, fracital, stomp, holy, krunk, splash).",
+        },
       },
     },
   },
@@ -442,10 +470,8 @@ async function runTool(name, args = {}) {
     case "holt_ext_list":
       return listExtensions();
     case "holt_ext_install": {
-      if (typeof a.dirPath !== "string" || !a.dirPath.startsWith("/")) {
-        throw new Error("holt_ext_install requires an absolute dirPath starting with '/'");
-      }
-      const body = { dirPath: a.dirPath };
+      const dir = validateExtInstallDir(a.dirPath);
+      const body = { dir };
       if (a.id !== undefined && a.id !== null && String(a.id).trim() !== "") {
         body.id = validateExtId(a.id);
       }
@@ -466,9 +492,15 @@ async function runTool(name, args = {}) {
       return edgeExtAdmin("/_hw/ext/policy", {
         id,
         key: a.key,
-        valueJson: a.valueJson,
+        value: a.valueJson,
       });
     }
+    case "holt_ext_sync":
+      return syncExtensions({
+        vendor: a.vendor,
+        prune: Boolean(a.prune),
+        dryRun: Boolean(a.dryRun),
+      });
     case "holt_byod_list":
       return byodList();
     case "holt_byod_set":

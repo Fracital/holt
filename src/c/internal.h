@@ -131,6 +131,10 @@ int holt_filter_cdp_has_vendor(const char *vendor_slug);
 // Returns 1 if blocked (cat_out filled), 0 if allowed, -1 if blocklist unavailable.
 int holt_smoothwall_lookup(const char *host, char *cat_out, size_t cat_cap);
 
+// Offline IMTLazarus category lookup (filter_vendor_probes.c).
+// Returns 1 if blocked (cat_out filled), 0 if allowed, -1 if the list is unavailable.
+int holt_imtlazarus_lookup(const char *host, char *cat_out, size_t cat_cap);
+
 // Guard HTTP routes (guard_routes.c): returns 1 when the route was handled.
 int holt_guard_handle_http(holt_ctx *h, const holt_http_req *req, holt_http_resp *resp);
 

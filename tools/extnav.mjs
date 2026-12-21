@@ -96,7 +96,17 @@ const FOLDER_TO_VENDOR = {
 };
 
 /** Civil's five catalog additions (misc/filterProbe/extensionCatalog.ts), which
- *  upstream Filter-Sources has not adopted yet. */
+ *  upstream Filter-Sources has not adopted yet.
+ *
+ *  Known catalog vs derived ID notes:
+ *  - dyknowCloud: the bundle's manifest.key hashes to kmpjlilnemjciohjckjadmgmicoldglf,
+ *    while Securly's update-manifest.xml advertises it under fetchId
+ *    ehldjdeaoebgafllfobddbfbfpmammmc.
+ *  - impero (jjpmjccpemllnmgiaojaocgnakpmfgjg -> jnnejhhnkmjfggogngajkbcckjnionla),
+ *    netsupport (gcjpefhffmcgplgklffgbebganmhffje -> nfblomkellpmloemdpbifkagfndpmljf),
+ *    and classlinkAnalyticsPlus (ihidolefpgnimlmgfljonacidpkmbhcl ->
+ *    mjbokmgfdmggdiiledcgfcpfehdgfmgi) ship without manifest.key, so Chrome and
+ *    extnav derive a path-based ID from the unpacked staging directory. */
 const CIVIL_ADDITIONS = [
   {
     folder: "prismaBrowser",
@@ -107,7 +117,8 @@ const CIVIL_ADDITIONS = [
   },
   {
     folder: "dyknowCloud",
-    id: "ehldjdeaoebgafllfobddbfbfpmammmc",
+    id: "kmpjlilnemjciohjckjadmgmicoldglf",
+    fetchId: "ehldjdeaoebgafllfobddbfbfpmammmc",
     updateUrl:
       "https://crextnaut.securly.com/subscribers/defaultfrommanifest@securly.com/update-manifest.xml",
     source: "manifest",
@@ -926,10 +937,11 @@ function downloadPackage(entry, proxy) {
   if (entry.source === "crx") {
     return { bytes: curlGet(entry.updateUrl, proxy), advertisedVersion: undefined };
   }
-  const url = entry.source === "manifest" ? entry.updateUrl : buildOmahaUrl(entry.updateUrl, entry.id);
+  const fetchId = entry.fetchId || entry.id;
+  const url = entry.source === "manifest" ? entry.updateUrl : buildOmahaUrl(entry.updateUrl, fetchId);
   const xml = curlGet(url, proxy, { asText: true });
-  const update = updateForApp(xml, entry.id);
-  if (!update) throw new Error(`no <updatecheck codebase> for ${entry.id} at ${url}`);
+  const update = updateForApp(xml, fetchId);
+  if (!update) throw new Error(`no <updatecheck codebase> for ${fetchId} at ${url}`);
   if (!/^https:\/\//.test(update.codebase)) throw new Error(`non-HTTPS codebase ${update.codebase}`);
   return { bytes: curlGet(update.codebase, proxy), advertisedVersion: update.advertisedVersion };
 }

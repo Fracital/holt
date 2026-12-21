@@ -1,7 +1,7 @@
 /*
- * src/c/filter_check.c - Solar-aligned 43-vendor web filter checking engine in pure C11.
+ * src/c/filter_check.c - Solar-aligned 44-vendor web filter checking engine in pure C11.
  *
- * Layers a thread-safe 4096-entry in-process L1 cache (pthread_rwlock_t, 60s TTL, 4-way
+ * Layers a thread-safe 65536-entry in-process L1 cache (pthread_rwlock_t, 300s TTL, 4-way
  * set-associative) in front of the shared L2 Redis cache (holt:fcheck:v1:<slug>:<host>, 300s TTL).
  * Both caches are bypassed when nocache=1, and HOLT_VERDICT_WARN and HOLT_VERDICT_ERROR are never cached.
  *
@@ -12,6 +12,8 @@
  */
 #include "holt/client_guard.h"
 #include "holt/filter_check.h"
+#include "filter_probe_secondtenant.h"
+#include "filter_probe_urlguard.h"
 #include "internal.h"
 
 #include <ctype.h>
@@ -27,10 +29,13 @@
 #define HOLT_FILTER_SF_SLOTS      256u
 #define HOLT_FILTER_RL_SLOTS      4096u
 #define HOLT_FILTER_MAX_UNCACHED_INFLIGHT 24u
-#define HOLT_FILTER_RL_STD_BURST  120
-#define HOLT_FILTER_RL_STD_RATE   5.0   // 300 req/min
-#define HOLT_FILTER_RL_NC_BURST   40
-#define HOLT_FILTER_RL_NC_RATE    2.0   // 120 req/min
+#define HOLT_FILTER_RL_STD_BURST       120
+#define HOLT_FILTER_RL_STD_RATE        5.0   // 300 url-checks/min
+#define HOLT_FILTER_RL_NC_BURST        40
+#define HOLT_FILTER_RL_NC_RATE         0.5   // 30 url-checks/min
+#define HOLT_FILTER_MAX_BULK_PAGE_SIZE 10
+#define HOLT_FILTER_MAX_UNBLOCKED_URLS 50
+#define HOLT_FILTER_MAX_UNBLOCKED_NC_URLS 5
 
 static const unsigned char g_lower[256] = {
 	0x00,0x01,0x02,0x03,0x04,0x05,0x06,0x07,0x08,0x09,0x0a,0x0b,0x0c,0x0d,0x0e,0x0f,
@@ -64,7 +69,7 @@ static const holt_filter_vendor_info g_vendors[HOLT_FILTER_VENDOR_COUNT] = {
 	{ HOLT_FV_SECURLY,            "securly",            "Securly",            "Check against Securly",             97, 1 },
 	{ HOLT_FV_CONTENTKEEPER,      "contentkeeper",      "ContentKeeper",      "Check against ContentKeeper",        0, 1 },
 	{ HOLT_FV_LINEWIZE,           "linewize",           "Linewize",           "Check against Linewize",            70, 1 },
-	{ HOLT_FV_CISCO,              "cisco",              "Cisco Umbrella",     "Check against Cisco Umbrella",      26, 1 },
+	{ HOLT_FV_CISCO,              "cisco",              "OpenDNS FamilyShield","Check against OpenDNS FamilyShield",26, 1 },
 	{ HOLT_FV_IBOSS,              "iboss",              "iBoss",              "Check against iBoss",                0, 1 },
 	{ HOLT_FV_FORTIGUARD,         "fortiguard",         "FortiGuard",         "Check against FortiGuard",           0, 1 },
 	{ HOLT_FV_LANSCHOOL,          "lanschool",          "LanSchool",          "Check against LanSchool",           18, 1 },
@@ -101,7 +106,19 @@ static const holt_filter_vendor_info g_vendors[HOLT_FILTER_VENDOR_COUNT] = {
 	{ HOLT_FV_CIRA,               "cira",               "CIRA Canadian Shield", "Check against CIRA Canadian Shield",  20, 1 },
 	{ HOLT_FV_YANDEX,             "yandex",             "Yandex Family DNS",    "Check against Yandex Family DNS",     15, 1 },
 	{ HOLT_FV_SAFESURFER,         "safesurfer",         "Safe Surfer DNS",      "Check against Safe Surfer DNS",       15, 1 },
-	{ HOLT_FV_DNSFORFAMILY,       "dnsforfamily",       "DNS for Family",       "Check against DNS for Family",        15, 1 }
+	{ HOLT_FV_DNSFORFAMILY,       "dnsforfamily",       "DNS for Family",       "Check against DNS for Family",        15, 1 },
+	{ HOLT_FV_BARRACUDA,          "barracuda",          "Barracuda Central",   "Check against Barracuda Central",      0, 1 },
+	{ HOLT_FV_BITDEFENDER,        "bitdefender",        "Bitdefender",         "Check against Bitdefender",            0, 1 },
+	{ HOLT_FV_BLOCKP,             "blockp",             "BlockP",              "Check against BlockP",                 0, 1 },
+	{ HOLT_FV_VIONIKA,            "vionika",            "Vionika",             "Check against Vionika",                0, 1 },
+	{ HOLT_FV_KIDDOWARE,          "kiddoware",          "Kiddoware",           "Check against Kiddoware",              0, 1 },
+	{ HOLT_FV_AVAST,              "avast",              "Avast URLite",        "Check against Avast URLite",           0, 1 },
+	{ HOLT_FV_EMSISOFT,           "emsisoft",           "Emsisoft",            "Check against Emsisoft",               0, 1 },
+	{ HOLT_FV_SMARTSCREEN,        "smartscreen",        "SmartScreen",         "Check against Microsoft SmartScreen",  0, 1 },
+	{ HOLT_FV_WOT,                "wot",                "Web of Trust",        "Check against Web of Trust",           0, 1 },
+	{ HOLT_FV_TALOS,              "talos",              "Cisco Talos",         "Check against Cisco Talos",            0, 1 },
+	{ HOLT_FV_TRENDMICRO,         "trendmicro",         "Trend Micro",         "Check against Trend Micro",            0, 1 },
+	{ HOLT_FV_NETCRAFT,           "netcraft",           "Netcraft",            "Check against Netcraft",               0, 1 }
 };
 
 typedef struct vendor_meta {
@@ -115,7 +132,7 @@ static const vendor_meta g_vendor_meta[HOLT_FILTER_VENDOR_COUNT] = {
 	{  7,  7 }, // securly / Securly
 	{ 13, 13 }, // contentkeeper / ContentKeeper
 	{  8,  8 }, // linewize / Linewize
-	{  5, 14 }, // cisco / Cisco Umbrella
+	{  5, 20 }, // cisco / OpenDNS FamilyShield
 	{  5,  5 }, // iboss / iBoss
 	{ 10, 10 }, // fortiguard / FortiGuard
 	{  9,  9 }, // lanschool / LanSchool
@@ -152,7 +169,19 @@ static const vendor_meta g_vendor_meta[HOLT_FILTER_VENDOR_COUNT] = {
 	{  4, 20 }, // cira / CIRA Canadian Shield
 	{  6, 17 }, // yandex / Yandex Family DNS
 	{ 10, 15 }, // safesurfer / Safe Surfer DNS
-	{ 12, 14 }  // dnsforfamily / DNS for Family
+	{ 12, 14 }, // dnsforfamily / DNS for Family
+	{  9, 17 }, // barracuda / Barracuda Central
+	{ 11, 11 }, // bitdefender / Bitdefender
+	{  6,  6 }, // blockp / BlockP
+	{  7,  7 }, // vionika / Vionika
+	{  9,  9 }, // kiddoware / Kiddoware
+	{  5, 12 }, // avast / Avast URLite
+	{  8,  8 }, // emsisoft / Emsisoft
+	{ 11, 11 }, // smartscreen / SmartScreen
+	{  3, 12 }, // wot / Web of Trust
+	{  5, 11 }, // talos / Cisco Talos
+	{ 10, 11 }, // trendmicro / Trend Micro
+	{  8,  8 }  // netcraft / Netcraft
 };
 
 typedef struct provider_slot {
@@ -208,6 +237,7 @@ struct holt_filter_engine {
 	void *ext_ud;
 	int has_ext;
 	int parallel;
+	int crosscheck;
 
 	pthread_rwlock_t l1_rw;
 	l1_entry *l1;
@@ -559,7 +589,7 @@ size_t holt_filter_normalize_category(const char *raw, const char *out[], size_t
 	return count;
 }
 
-// ---- In-process L1 cache (4096 entries, 4-way set-associative, 60s TTL) -----------------------
+// ---- In-process L1 cache (65536 entries, 4-way set-associative, 300s TTL) ----------------------
 
 static uint64_t l1_hash_key(enum holt_filter_vendor vendor, const char *host) {
 	uint64_t h = 14695981039346656037ULL;
@@ -674,6 +704,7 @@ holt_filter_engine *holt_filter_engine_new(holt_ctx *parent) {
 	pthread_cond_init(&eng->sf_cv, NULL);
 	pthread_mutex_init(&eng->rl_mu, NULL);
 	eng->parent = parent;
+	eng->crosscheck = 1;
 	return eng;
 }
 
@@ -757,6 +788,13 @@ void holt_filter_set_parallel(holt_filter_engine *eng, int enabled) {
 	pthread_mutex_unlock(&eng->mu);
 }
 
+void holt_filter_set_crosscheck(holt_filter_engine *eng, int enabled) {
+	if (!eng) return;
+	pthread_mutex_lock(&eng->mu);
+	eng->crosscheck = enabled ? 1 : 0;
+	pthread_mutex_unlock(&eng->mu);
+}
+
 void holt_filter_set_ext_bridge(holt_filter_engine *eng, const holt_ext_bridge_ops *ops, void *ud) {
 	if (!eng) return;
 	pthread_mutex_lock(&eng->mu);
@@ -803,6 +841,9 @@ int holt_filter_canonicalize_url(const char *input, char *url_out, size_t url_ca
 
 	char tmp[512];
 	if (has_scheme) {
+		int is_http = (scheme_end == 4u && strncasecmp(input, "http", 4u) == 0);
+		int is_https = (scheme_end == 5u && strncasecmp(input, "https", 5u) == 0);
+		if (!is_http && !is_https) return -1;
 		if (len + 1u > sizeof(tmp)) return -1;
 		for (size_t i = 0; i < scheme_end; i++) {
 			tmp[i] = (char)g_lower[(unsigned char)input[i]];
@@ -817,14 +858,17 @@ int holt_filter_canonicalize_url(const char *input, char *url_out, size_t url_ca
 		scheme_end = 5u;
 	}
 
+	// Enforce http/https scheme, port range, control-char/userinfo rejection, and
+	// private/loopback/link-local/metadata IP and hostname blocking via shared urlguard.
+	if (!holt_fp_urlguard_check_url_scheme_impl(tmp, "https://", 8u) &&
+	    !holt_fp_urlguard_check_url_scheme_impl(tmp, "http://", 7u)) {
+		return -1;
+	}
+
 	char *hstart = tmp + scheme_end + 3u;
 	char *hend = strpbrk(hstart, "/?#");
 	size_t auth_len = hend ? (size_t)(hend - hstart) : strlen(hstart);
-	char *at = memchr(hstart, '@', auth_len);
-	if (at) {
-		hstart = at + 1;
-		auth_len = hend ? (size_t)(hend - hstart) : strlen(hstart);
-	}
+	if (memchr(hstart, '@', auth_len) != NULL) return -1;
 
 	size_t hlen = 0;
 	if (hstart[0] == '[') {
@@ -1035,6 +1079,11 @@ static void cache_write_all_bundle(holt_ctx *h, const char *host,
 
 // ---- Classification ---------------------------------------------------------------------------
 
+static int is_uncategorized_label(const char *cat) {
+	if (!cat || !cat[0]) return 1;
+	return ci_eq(cat, "Uncategorized") || ci_eq(cat, "Unrated") || ci_eq(cat, "Not Rated");
+}
+
 void holt_filter_classify_report(holt_filter_report *report) {
 	if (!report) return;
 	static const kw_entry HARD_KW[] = {
@@ -1055,7 +1104,8 @@ void holt_filter_classify_report(holt_filter_report *report) {
 	static const kw_entry PARKED_KW[] = { { "park", 4 } };
 
 	int hard_hit = 0;
-	int block_hits = 0;
+	int substantive_blocks = 0;
+	int kw_risk_hits = 0;
 	int newreg_hit = 0;
 	int parked_hits = 0;
 	int risk_parked = 0;
@@ -1074,7 +1124,9 @@ void holt_filter_classify_report(holt_filter_report *report) {
 		int is_unconfigured = (r->verdict == HOLT_VERDICT_UNKNOWN &&
 		                       strcmp(r->category, "Unconfigured") == 0);
 		if (!is_unconfigured) evaluated_count++;
-		if (info->role_weight > 0) {
+		/* UNKNOWN verdicts (including Unconfigured) must not inflate max_role_score or
+		 * count against the fleet score when a vendor returns UNKNOWN for most of the web. */
+		if (info->role_weight > 0 && r->verdict != HOLT_VERDICT_UNKNOWN) {
 			report->max_role_score += info->role_weight;
 			if (r->verdict == HOLT_VERDICT_ALLOW) {
 				report->role_score += info->role_weight;
@@ -1085,10 +1137,7 @@ void holt_filter_classify_report(holt_filter_report *report) {
 		}
 
 		// Once classification is already BLOCKED, skip remaining expensive keyword scans.
-		if (hard_hit || block_hits >= 2) continue;
-
-		size_t clen = strnlen(r->category, sizeof(r->category) - 1u);
-		if (clen == 0) continue;
+		if (hard_hit || report->blocked_count >= 2) continue;
 
 		int is_hard_vendor = (r->vendor == HOLT_FV_FORTIGUARD || r->vendor == HOLT_FV_PALO ||
 		                      r->vendor == HOLT_FV_CISCO || r->vendor == HOLT_FV_SECURLY ||
@@ -1099,19 +1148,35 @@ void holt_filter_classify_report(holt_filter_report *report) {
 		                      r->vendor == HOLT_FV_CISCO || r->vendor == HOLT_FV_SECURLY ||
 		                      r->vendor == HOLT_FV_SOPHOS || r->vendor == HOLT_FV_DNSFILTER);
 
-		if (is_hard_vendor && contains_any_kw(r->category, clen, HARD_KW, sizeof(HARD_KW) / sizeof(HARD_KW[0]))) {
-			hard_hit = 1;
-			continue;
-		}
-		if (contains_any_kw(r->category, clen, BLOCK_KW, sizeof(BLOCK_KW) / sizeof(BLOCK_KW[0]))) {
-			block_hits++;
-		}
-		if (!newreg_hit && contains_any_kw(r->category, clen, NEWREG_KW, sizeof(NEWREG_KW) / sizeof(NEWREG_KW[0]))) {
-			newreg_hit = 1;
-		}
-		if (contains_any_kw(r->category, clen, PARKED_KW, 1u)) {
+		size_t clen = strnlen(r->category, sizeof(r->category) - 1u);
+		int is_hard_kw = (clen > 0) &&
+		                 contains_any_kw(r->category, clen, HARD_KW, sizeof(HARD_KW) / sizeof(HARD_KW[0]));
+		int is_block_kw = (clen > 0) &&
+		                  contains_any_kw(r->category, clen, BLOCK_KW, sizeof(BLOCK_KW) / sizeof(BLOCK_KW[0]));
+		int is_newreg_kw = (clen > 0) &&
+		                   contains_any_kw(r->category, clen, NEWREG_KW, sizeof(NEWREG_KW) / sizeof(NEWREG_KW[0]));
+		int is_parked_kw = (clen > 0) &&
+		                   contains_any_kw(r->category, clen, PARKED_KW, 1u);
+
+		if (is_newreg_kw) newreg_hit = 1;
+		if (is_parked_kw) {
 			parked_hits++;
 			if (is_risk_vendor) risk_parked++;
+		}
+
+		if (r->verdict == HOLT_VERDICT_BLOCK) {
+			if (is_hard_kw) {
+				hard_hit = 1;
+			} else if (!is_newreg_kw && !is_uncategorized_label(r->category)) {
+				substantive_blocks++;
+				if (is_hard_vendor) hard_hit = 1;
+			}
+		} else {
+			if (is_hard_vendor && is_hard_kw) {
+				hard_hit = 1;
+			} else if (is_block_kw) {
+				kw_risk_hits++;
+			}
 		}
 	}
 	if (report->result_count > 1) {
@@ -1123,16 +1188,27 @@ void holt_filter_classify_report(holt_filter_report *report) {
 		                          : report->result_count;
 	}
 
-	if (hard_hit || block_hits >= 2) report->classification = HOLT_FCLASS_BLOCKED;
-	else if (block_hits == 1) report->classification = HOLT_FCLASS_YELLOW;
-	else if (newreg_hit) report->classification = HOLT_FCLASS_AVOID_NEWREG;
-	else if (risk_parked >= 1 && parked_hits >= 2) report->classification = HOLT_FCLASS_YELLOW;
-	else report->classification = HOLT_FCLASS_GREEN;
+	if (hard_hit || report->blocked_count >= 2) {
+		report->classification = HOLT_FCLASS_BLOCKED;
+	} else if (substantive_blocks >= 1) {
+		report->classification = HOLT_FCLASS_YELLOW;
+	} else if (newreg_hit) {
+		report->classification = HOLT_FCLASS_AVOID_NEWREG;
+	} else if (report->blocked_count >= 1 && evaluated_count <= 1) {
+		report->classification = HOLT_FCLASS_YELLOW;
+	} else if (kw_risk_hits >= 1) {
+		report->classification = HOLT_FCLASS_YELLOW;
+	} else if (risk_parked >= 1 && parked_hits >= 2) {
+		report->classification = HOLT_FCLASS_YELLOW;
+	} else {
+		report->classification = HOLT_FCLASS_GREEN;
+	}
 }
 
 // ---- Vendor evaluation & bounded parallel fan-out ---------------------------------------------
 
 typedef struct engine_snapshot {
+	holt_filter_engine *eng;
 	holt_ctx *parent;
 	provider_slot per_vendor[HOLT_FILTER_VENDOR_COUNT];
 	provider_slot fallback;
@@ -1140,7 +1216,59 @@ typedef struct engine_snapshot {
 	void *ext_ud;
 	int has_ext;
 	int parallel;
+	int crosscheck;
 } engine_snapshot;
+
+static _Thread_local int g_in_crosscheck = 0;
+
+static void apply_crosscheck_result(const holt_fp_crosscheck_result *xc, holt_filter_result *out) {
+	const char *psrc = xc->primary.source[0] ? xc->primary.source : xc->vendor_slug;
+	const char *ssrc = xc->second.source[0] ? xc->second.source : xc->second_slug;
+	const char *pcat = xc->primary.category[0] ? xc->primary.category : "Unknown";
+	const char *cat_out = pcat;
+	const char *tag = "ERROR";
+
+	snprintf(out->source, sizeof(out->source), "%s", psrc);
+	if (xc->primary.tenant[0]) {
+		snprintf(out->tenant, sizeof(out->tenant), "%s", xc->primary.tenant);
+	}
+
+	if (xc->agreement == HOLT_CROSSCHECK_AGREE) {
+		out->verdict = xc->primary.verdict;
+		tag = "AGREE";
+	} else if (xc->agreement == HOLT_CROSSCHECK_DISAGREE) {
+		tag = "DISAGREE";
+		if (xc->primary_rc != 0 || xc->second_rc != 0 ||
+		    xc->primary.verdict == HOLT_VERDICT_ERROR ||
+		    xc->second.verdict == HOLT_VERDICT_ERROR) {
+			/* A failed cross-check must never become ALLOW. */
+			out->verdict = HOLT_VERDICT_ERROR;
+		} else {
+			/* A cross-tenant policy disagreement (e.g. one district allows, another
+			 * blocks) is not proof of a hard block. Surface WARN with a neutral
+			 * category so no misleading "Allowed (...)" string attaches to a block. */
+			out->verdict = HOLT_VERDICT_WARN;
+			cat_out = "Tenant disagreement";
+		}
+	} else {
+		/* HOLT_CROSSCHECK_ERROR: both failed; never become ALLOW. */
+		out->verdict = HOLT_VERDICT_ERROR;
+		tag = "ERROR";
+	}
+
+	char suffix[96];
+	int sn = snprintf(suffix, sizeof(suffix), " [%s: %s vs %s]", tag, psrc, ssrc);
+	size_t slen = (sn > 0 && (size_t)sn < sizeof(suffix)) ? (size_t)sn : strlen(suffix);
+	size_t max_cat = (sizeof(out->category) - 1u > slen) ? (sizeof(out->category) - 1u - slen) : 0u;
+	if (out->verdict == HOLT_VERDICT_ERROR && strncmp(cat_out, "Probe error:", 12) != 0) {
+		static const char pfx[] = "Probe error: ";
+		size_t pfx_len = sizeof(pfx) - 1u;
+		size_t rem = max_cat > pfx_len ? max_cat - pfx_len : 0u;
+		snprintf(out->category, sizeof(out->category), "%s%.*s%s", pfx, (int)rem, cat_out, suffix);
+	} else {
+		snprintf(out->category, sizeof(out->category), "%.*s%s", (int)max_cat, cat_out, suffix);
+	}
+}
 
 static int eval_one_vendor(const engine_snapshot *snap, const holt_filter_vendor_info *info,
                            const char *canonical_url, const char *host,
@@ -1151,7 +1279,29 @@ static int eval_one_vendor(const engine_snapshot *snap, const holt_filter_vendor
 	int resolved = 0;
 
 	if (slot->active && slot->ops.check) {
-		if (slot->ops.check(slot->ud, info, canonical_url, host, out) == 0) {
+		const holt_fp_secondtenant_entry *st =
+		    (snap->crosscheck && !g_in_crosscheck && snap->eng)
+		        ? holt_fp_secondtenant_find_for_primary(info->slug)
+		        : NULL;
+		if (st) {
+			holt_fp_crosscheck_result xc;
+			g_in_crosscheck = 1;
+			int xrc = holt_fp_secondtenant_crosscheck(snap->eng, info->slug, st->slug,
+			                                          canonical_url, host, &xc);
+			g_in_crosscheck = 0;
+			if (xrc == 0) {
+				apply_crosscheck_result(&xc, out);
+			} else {
+				out->verdict = HOLT_VERDICT_ERROR;
+				snprintf(out->category, sizeof(out->category),
+				         "Probe error: crosscheck failed [ERROR: %s vs %s]",
+				         slot->ops.name ? slot->ops.name : info->slug,
+				         st->ops.name ? st->ops.name : st->slug);
+				snprintf(out->source, sizeof(out->source), "%s",
+				         slot->ops.name ? slot->ops.name : "provider");
+			}
+			resolved = 1;
+		} else if (slot->ops.check(slot->ud, info, canonical_url, host, out) == 0) {
 			if (!out->source[0]) {
 				snprintf(out->source, sizeof(out->source), "%s",
 				         slot->ops.name ? slot->ops.name : "provider");
@@ -1350,6 +1500,7 @@ static inline void init_result_header(holt_filter_result *res, const holt_filter
 	res->elapsed_ms = 0;
 	res->from_cache = 0;
 	res->source[0] = '\0';
+	res->tenant[0] = '\0';
 }
 
 static uint64_t sf_hash_key(int vendor_scope, const char *host, size_t host_len) {
@@ -1508,6 +1659,7 @@ int holt_filter_check(holt_filter_engine *eng, const holt_filter_req *req,
 	if (nprobe > 0) {
 		engine_snapshot snap;
 		memset(&snap, 0, sizeof(snap));
+		snap.eng = eng;
 		snap.parent = eng->parent;
 		pthread_mutex_lock(&eng->mu);
 		memcpy(snap.per_vendor, eng->per_vendor, sizeof(snap.per_vendor));
@@ -1516,6 +1668,7 @@ int holt_filter_check(holt_filter_engine *eng, const holt_filter_req *req,
 		snap.ext_ud = eng->ext_ud;
 		snap.has_ext = eng->has_ext;
 		snap.parallel = eng->parallel;
+		snap.crosscheck = eng->crosscheck;
 		pthread_mutex_unlock(&eng->mu);
 
 		int has_provider = (snap.fallback.active && snap.fallback.ops.check != NULL);
@@ -1680,8 +1833,11 @@ int holt_filter_bulk_check(holt_filter_engine *eng, const char *comma_urls,
 			.expanded = expanded,
 			.hidden = 0
 		};
-		if (holt_filter_check(eng, &req, &out->items[out->item_count]) == 0) {
+		int rc = holt_filter_check(eng, &req, &out->items[out->item_count]);
+		if (rc == 0) {
 			out->item_count++;
+		} else if (rc == -2) {
+			return -2;
 		}
 	}
 	if (out->item_count == 0) return -1;
@@ -1750,18 +1906,26 @@ int holt_filter_vendors_to_json_for_engine(const holt_filter_engine *eng, char *
 	for (size_t i = 0; i < HOLT_FILTER_VENDOR_COUNT; i++) {
 		const holt_filter_vendor_info *v = &g_vendors[i];
 		const char *reason = configured[i] ? "" : unconfigured_reason_for_slug(v->slug);
+		char slug_esc[64];
+		char disp_esc[96];
+		char desc_esc[256];
 		char reason_esc[256];
 		char probe_esc[96];
+		char auth_esc[64];
+		holt_json_escape(v->slug, slug_esc, sizeof(slug_esc));
+		holt_json_escape(v->display_name, disp_esc, sizeof(disp_esc));
+		holt_json_escape(v->description, desc_esc, sizeof(desc_esc));
 		holt_json_escape(reason, reason_esc, sizeof(reason_esc));
 		holt_json_escape(probes[i], probe_esc, sizeof(probe_esc));
+		holt_json_escape(auths[i], auth_esc, sizeof(auth_esc));
 		if (json_append(out, cap, &pos,
 		                "%s{\"slug\":\"%s\",\"displayName\":\"%s\",\"description\":\"%s\","
 		                "\"roleWeight\":%d,\"defaultEnabled\":%s,\"configured\":%s,"
 		                "\"reason\":\"%s\",\"probe\":\"%s\",\"auth\":\"%s\"}",
-		                i ? "," : "", v->slug, v->display_name, v->description,
+		                i ? "," : "", slug_esc, disp_esc, desc_esc,
 		                v->role_weight, v->default_enabled ? "true" : "false",
 		                configured[i] ? "true" : "false",
-		                reason_esc, probe_esc, auths[i]) != 0) {
+		                reason_esc, probe_esc, auth_esc) != 0) {
 			return -1;
 		}
 	}
@@ -1775,7 +1939,7 @@ int holt_filter_vendors_to_json(char *out, size_t cap) {
 static int result_is_unconfigured(const holt_filter_result *it);
 
 static int report_to_json_at(const holt_filter_report *r, char *out, size_t cap, size_t *pos) {
-	char url_esc[640], host_esc[320], in_esc[640];
+	char url_esc[1536], host_esc[640], in_esc[1536];
 	holt_json_escape(r->canonical_url, url_esc, sizeof(url_esc));
 	holt_json_escape(r->host, host_esc, sizeof(host_esc));
 	holt_json_escape(r->input_url, in_esc, sizeof(in_esc));
@@ -1796,12 +1960,15 @@ static int report_to_json_at(const holt_filter_report *r, char *out, size_t cap,
 	for (size_t i = 0; i < r->result_count; i++) {
 		const holt_filter_result *it = &r->results[i];
 		if (r->result_count > 1 && result_is_unconfigured(it)) continue;
-		char cat_esc[260];
+		char slug_esc[96], disp_esc[128], cat_esc[512], tenant_esc[160];
+		holt_json_escape(it->slug, slug_esc, sizeof(slug_esc));
+		holt_json_escape(it->display_name, disp_esc, sizeof(disp_esc));
 		holt_json_escape(it->category, cat_esc, sizeof(cat_esc));
+		holt_json_escape(it->tenant, tenant_esc, sizeof(tenant_esc));
 		if (json_append(out, cap, pos,
 		                "%s{\"vendor\":\"%s\",\"displayName\":\"%s\",\"verdict\":\"%s\","
 		                "\"category\":\"%s\",\"categories\":[",
-		                emitted ? "," : "", it->slug, it->display_name,
+		                emitted ? "," : "", slug_esc, disp_esc,
 		                holt_filter_verdict_name(it->verdict), cat_esc) != 0) {
 			return -1;
 		}
@@ -1818,11 +1985,17 @@ static int report_to_json_at(const holt_filter_report *r, char *out, size_t cap,
 		                it->from_cache ? "true" : "false") != 0) {
 			return -1;
 		}
+		/* The tenant field is only emitted when a per-tenant vendor set one. */
+		if (it->tenant[0]) {
+			if (json_append(out, cap, pos, ",\"tenant\":\"%s\"", tenant_esc) != 0) {
+				return -1;
+			}
+		}
 		emitted++;
 		if (r->showms) {
 			if (json_append(out, cap, pos, ",\"elapsedMs\":%u", it->elapsed_ms) != 0) return -1;
 		}
-		char src_esc[64];
+		char src_esc[128];
 		holt_json_escape(it->source, src_esc, sizeof(src_esc));
 		if (json_append(out, cap, pos, ",\"source\":\"%s\"", src_esc) != 0) return -1;
 		if (r->expanded) {
@@ -1879,13 +2052,13 @@ static uint32_t discord_embed_color(enum holt_filter_class c) {
 static const char *unconfigured_reason_for_slug(const char *slug) {
 	if (!slug || !*slug) return "No public API";
 	if (strcmp(slug, "palo") == 0) {
-		return "Needs HOLT_PALO_API_URL and HOLT_PALO_API_KEY (NGFW or Panorama XML API)";
+		return "Needs HOLT_PALO_API_URL (NGFW or Panorama base URL) and HOLT_PALO_API_KEY (PAN-OS XML API key, e.g. LUFRPT1...); no public URL lookup, the web page is captcha gated";
 	}
 	if (strcmp(slug, "zscaler") == 0) {
 		return "Needs HOLT_ZSCALER_TENANT, HOLT_ZSCALER_CLIENT_ID, HOLT_ZSCALER_CLIENT_SECRET (ZIA API)";
 	}
 	if (strcmp(slug, "dnsfilter") == 0) {
-		return "Needs HOLT_WEBSHRINKER_KEY and HOLT_WEBSHRINKER_SECRET (Webshrinker v3), or HOLT_DNSFILTER_TOKEN (guest lookup)";
+		return "Needs HOLT_DNSFILTER_TOKEN (guest lookup, current token expires 2027-01-24) or HOLT_WEBSHRINKER_KEY and HOLT_WEBSHRINKER_SECRET (Webshrinker v3)";
 	}
 	if (strcmp(slug, "contentkeeper") == 0) {
 		return "Needs OpenSSL crypto in the build for the ContentKeeper sync responder";
@@ -1897,13 +2070,13 @@ static const char *unconfigured_reason_for_slug(const char *slug) {
 		return "Needs the Gaggle guest category API to be reachable";
 	}
 	if (strcmp(slug, "drewcotech-horizon") == 0) {
-		return "No public API or extension";
+		return "Uses the DrewcoTech Horizon hrzn.php endpoint with no credential; needs libcurl in the build";
 	}
 	if (strcmp(slug, "hapara") == 0) {
 		return "No public categorization API; the extension evaluates teacher-pushed Focus Session lists";
 	}
 	if (strcmp(slug, "prisma") == 0) {
-		return "Needs a Prisma Access Browser tenant; the talon classifier rejects an inactive credential";
+		return "Needs HOLT_PRISMA_AUF_JWT or HOLT_PRISMA_AUF_KEY (Prisma Access Browser PANW AUF); legacy talon classifier credential is inactive";
 	}
 	if (strcmp(slug, "dyknow") == 0) {
 		return "No public categorization API; the extension evaluates teacher-pushed local lists";
@@ -1912,22 +2085,22 @@ static const char *unconfigured_reason_for_slug(const char *slug) {
 		return "No public categorization API; the extension posts SSO telemetry only";
 	}
 	if (strcmp(slug, "gopherbuddy") == 0) {
-		return "Needs a GoGuardian Admin tenant; the categories API rejects an unauthenticated request";
+		return "No public categorization API; Gopher Buddy is a CDW Chromebook fleet and session telemetry extension, not a web filter";
 	}
 	if (strcmp(slug, "impero") == 0) {
 		return "No public categorization API; the extension evaluates tutor-pushed lists locally";
 	}
 	if (strcmp(slug, "imtlazarus") == 0) {
-		return "Needs an IMTLazarus district tenant; the endpoint needs a tenant subdomain and device code";
+		return "Uses the IMTLazarus extension's offline category list; needs the bundle on disk (no adult categories)";
 	}
 	if (strcmp(slug, "interclass") == 0) {
-		return "Needs an InterCLASS Filtering Service tenant; the endpoint rejects an unauthenticated request";
+		return "Uses the InterCLASS url_check/v3 endpoint with no credential; the DNR guard in the bundle fails closed until tenant policy loads";
 	}
 	if (strcmp(slug, "mobileguardian") == 0) {
-		return "Needs a Mobile Guardian managed school tenant; no public URL categorization API";
+		return "Needs HOLT_MOBILEGUARDIAN_DEVICE_SIG (enrolled Mobile Guardian device signature; optional HOLT_MOBILEGUARDIAN_API_BASE)";
 	}
 	if (strcmp(slug, "netsupport") == 0) {
-		return "No public categorization API; the extension filters tabs against tutor-pushed lists";
+		return "Needs HOLT_NETSUPPORT_ACCOUNT_ID and HOLT_NETSUPPORT_DEVICE_ID (classroom.cloud getInternetRestrictionsConfig; optional HOLT_NETSUPPORT_REGION); NetSupport School Student filters tabs locally against tutor-pushed lists";
 	}
 	return "No public API";
 }
@@ -2024,12 +2197,14 @@ int holt_filter_report_to_discord_embed_json(const holt_filter_report *report,
 	if (append_discord_description(report, out, cap, &pos) != 0) return -1;
 
 	if (report->result_count == 1 && report->results[0].slug[0]) {
+		char slug_esc[96];
+		holt_json_escape(report->results[0].slug, slug_esc, sizeof(slug_esc));
 		return json_append(out, cap, &pos,
 		                   "\",\"fields\":[{\"name\":\"Public API\",\"value\":\"```sh\\ncurl \\\"https://fracit.al/_holt/api/filter/check?url=%s&vendor=%s\\\"\\n```\"},"
 		                   "{\"name\":\"AI Agent Prompt\",\"value\":\"```\\nInstall the holt MCP from github.com/Fracital/holt and pull up results for %s\\n```\"}],"
 		                   "\"footer\":{\"text\":\"%sFilters use default settings \xC2\xB7 %zu/%zu blocked\"}}],"
 		                   "\"components\":[]}",
-		                   host_esc, report->results[0].slug, host_esc,
+		                   host_esc, slug_esc, host_esc,
 		                   report->cached ? "Cached \xC2\xB7 " : "",
 		                   report->blocked_count, report->total_count);
 	}
@@ -2142,11 +2317,14 @@ static void emit_ratelimit_headers(holt_http_resp *resp, int limit, int remainin
 	(void)holt_http_resp_set_header(resp, "RateLimit-Reset", buf);
 }
 
-// Per-IP token-bucket check. Returns 1 if allowed, 0 if rate-limited (429 already written).
+// Per-IP token-bucket check with variable token cost (1 token per URL checked).
+// Returns 1 if allowed, 0 if rate-limited (429 already written).
 static int filter_ratelimit_check(holt_filter_engine *eng, const char *client_ip,
-                                  int is_nocache, holt_http_resp *resp) {
+                                  int is_nocache, int cost, holt_http_resp *resp) {
 	const int burst = is_nocache ? HOLT_FILTER_RL_NC_BURST : HOLT_FILTER_RL_STD_BURST;
 	const double rate = is_nocache ? HOLT_FILTER_RL_NC_RATE : HOLT_FILTER_RL_STD_RATE;
+	if (cost < 1) cost = 1;
+	const double dcost = (double)cost;
 
 	if (is_rl_exempt_ip(client_ip)) {
 		emit_ratelimit_headers(resp, burst, burst, 0);
@@ -2192,8 +2370,8 @@ static int filter_ratelimit_check(holt_filter_engine *eng, const char *client_ip
 		b->last_ms = now_ms;
 	}
 
-	if (b->tokens >= 1.0) {
-		b->tokens -= 1.0;
+	if (b->tokens >= dcost) {
+		b->tokens -= dcost;
 		int remaining = (int)b->tokens;
 		double deficit = (double)burst - b->tokens;
 		int reset_s = (deficit > 0.0) ? (int)((deficit + rate - 1e-9) / rate) : 0;
@@ -2202,15 +2380,16 @@ static int filter_ratelimit_check(holt_filter_engine *eng, const char *client_ip
 		return 1;
 	}
 
-	double need = 1.0 - b->tokens;
+	double need = dcost - b->tokens;
 	int retry_s = (int)((need + rate - 1e-9) / rate);
 	if (retry_s < 1) retry_s = 1;
 	double deficit = (double)burst - b->tokens;
-	int reset_s = (int)((deficit + rate - 1e-9) / rate);
+	int reset_s = (deficit > 0.0) ? (int)((deficit + rate - 1e-9) / rate) : 1;
 	if (reset_s < 1) reset_s = 1;
+	int rem_now = b->tokens > 0.0 ? (int)b->tokens : 0;
 	pthread_mutex_unlock(&eng->rl_mu);
 
-	emit_ratelimit_headers(resp, burst, 0, reset_s);
+	emit_ratelimit_headers(resp, burst, rem_now, reset_s);
 	char retry_buf[32];
 	snprintf(retry_buf, sizeof(retry_buf), "%d", retry_s);
 	(void)holt_http_resp_set_header(resp, "Retry-After", retry_buf);
@@ -2220,6 +2399,25 @@ static int filter_ratelimit_check(holt_filter_engine *eng, const char *client_ip
 	         retry_s, retry_s);
 	holt_http_resp_set_json(resp, 429, json);
 	return 0;
+}
+
+static size_t count_bulk_urls(const char *comma_urls, size_t limit) {
+	if (!comma_urls) return 0;
+	size_t nurls = 0;
+	const char *p = comma_urls;
+	while (*p && nurls < limit) {
+		while (*p && (isspace((unsigned char)*p) || *p == ',' || *p == '\n' || *p == '\r')) p++;
+		if (!*p) break;
+		const char *end = p;
+		while (*end && *end != ',' && *end != '\n' && *end != '\r') end++;
+		size_t ulen = (size_t)(end - p);
+		while (ulen > 0 && isspace((unsigned char)p[ulen - 1])) ulen--;
+		if (ulen > 0 && ulen < 512u) {
+			nurls++;
+		}
+		p = end;
+	}
+	return nurls;
 }
 
 static void add_filter_cors(holt_http_resp *resp) {
@@ -2288,12 +2486,12 @@ int holt_parse_bool_str(const char *s, int *out) {
 static const char *const g_filter_openapi_parts[] = {
 	"{\"openapi\":\"3.1.0\","
 	"\"info\":{\"title\":\"Holt Filter Check API\",\"version\":\"1.0.0\","
-	"\"description\":\"Public REST API for checking URLs against 43 web filter vendors with L1+Redis caching and optional extension runtime evaluation. Read/check routes are public with CORS *; extension mutations require X-BYOD-Token and X-Holt-License.\"},"
+	"\"description\":\"Public REST API for checking URLs against 44 web filter vendors with L1+Redis caching and optional extension runtime evaluation. Read/check routes are public with CORS *; extension mutations require X-BYOD-Token and X-Holt-License.\"},"
 	"\"servers\":[{\"url\":\"https://fracit.al\"}],"
 	"\"paths\":{"
 	"\"/_holt/health\":{\"get\":{\"summary\":\"Health check\",\"responses\":{\"200\":{\"description\":\"OK\"}}}},"
 	"\"/_holt/api/filter/openapi.json\":{\"get\":{\"summary\":\"OpenAPI 3.1 spec\",\"responses\":{\"200\":{\"description\":\"OpenAPI JSON\"}}}},"
-	"\"/_holt/api/filter/vendors\":{\"get\":{\"summary\":\"List 43 filter vendors\",\"responses\":{\"200\":{\"description\":\"Vendor list\"}}}},"
+	"\"/_holt/api/filter/vendors\":{\"get\":{\"summary\":\"List 44 filter vendors\",\"responses\":{\"200\":{\"description\":\"Vendor list\"}}}},"
 	"\"/_holt/api/filter/extensions\":{\"get\":{\"summary\":\"List loaded extensions\",\"responses\":{\"200\":{\"description\":\"Extension list\"}}}},"
 	"\"/_holt/api/filter/check\":{"
 	"\"get\":{\"summary\":\"Check URL (query)\","
@@ -2386,11 +2584,40 @@ int holt_json_get_str_array(const char *json, const char *key,
 		p++;
 		size_t o = 0;
 		while (*p && *p != '"') {
-			if (*p == '\\' && p[1]) {
-				p++;
+			char ch = *p++;
+			if (ch == '\\' && *p) {
+				char esc = *p++;
+				switch (esc) {
+				case '"':  ch = '"'; break;
+				case '\\': ch = '\\'; break;
+				case '/':  ch = '/'; break;
+				case 'b':  ch = '\b'; break;
+				case 'f':  ch = '\f'; break;
+				case 'n':  ch = '\n'; break;
+				case 'r':  ch = '\r'; break;
+				case 't':  ch = '\t'; break;
+				case 'u': {
+					int h0 = hex_val(p[0]);
+					int h1 = h0 >= 0 ? hex_val(p[1]) : -1;
+					int h2 = h1 >= 0 ? hex_val(p[2]) : -1;
+					int h3 = h2 >= 0 ? hex_val(p[3]) : -1;
+					if (h3 >= 0) {
+						unsigned code = (unsigned)((h0 << 12) | (h1 << 8) | (h2 << 4) | h3);
+						p += 4;
+						if (code > 0u && code <= 0x7fu) {
+							ch = (char)code;
+						} else {
+							continue;
+						}
+					} else {
+						ch = esc;
+					}
+					break;
+				}
+				default: ch = esc; break;
+				}
 			}
-			if (o + 1u < 512) out[n][o++] = *p;
-			p++;
+			if (o + 1u < 512) out[n][o++] = ch;
 		}
 		out[n][o] = '\0';
 		if (*p == '"') p++;
@@ -2445,7 +2672,7 @@ static int filter_handle_unblocked_route(holt_ctx *h, const holt_http_req *req,
 
 		char (*ext_buf)[512] = calloc(32, sizeof(*ext_buf));
 		char (*vendor_buf)[512] = calloc(24, sizeof(*vendor_buf));
-		char (*url_buf)[512] = calloc(50, sizeof(*url_buf));
+		char (*url_buf)[512] = calloc(HOLT_FILTER_MAX_UNBLOCKED_URLS + 1, sizeof(*url_buf));
 		if (!ext_buf || !vendor_buf || !url_buf) {
 			free(ext_buf);
 			free(vendor_buf);
@@ -2456,7 +2683,8 @@ static int filter_handle_unblocked_route(holt_ctx *h, const holt_http_req *req,
 		}
 		int ext_n = holt_json_get_str_array(body_str, "extensions", ext_buf, 32);
 		int v_n = holt_json_get_str_array(body_str, "vendors", vendor_buf, 24);
-		int url_n = holt_json_get_str_array(body_str, "urls", url_buf, 50);
+		int url_n = holt_json_get_str_array(body_str, "urls", url_buf,
+		                                    HOLT_FILTER_MAX_UNBLOCKED_URLS + 1);
 		int nocache = 0;
 		int64_t max_results = 20;
 		(void)holt_json_get_bool(body_str, "nocache", &nocache);
@@ -2470,7 +2698,22 @@ static int filter_handle_unblocked_route(holt_ctx *h, const holt_http_req *req,
 			holt_http_resp_set_json(resp, 400, "{\"error\":\"missing urls\"}");
 			return 1;
 		}
-		if (!filter_ratelimit_check(h->filters, req->client_ip, nocache, resp)) {
+		if (url_n > HOLT_FILTER_MAX_UNBLOCKED_URLS) {
+			free(ext_buf);
+			free(vendor_buf);
+			free(url_buf);
+			holt_http_resp_set_json(resp, 400, "{\"error\":\"too many urls (max 50)\"}");
+			return 1;
+		}
+		if (nocache && url_n > HOLT_FILTER_MAX_UNBLOCKED_NC_URLS) {
+			free(ext_buf);
+			free(vendor_buf);
+			free(url_buf);
+			holt_http_resp_set_json(
+				resp, 400, "{\"error\":\"too many urls for nocache request (max 5)\"}");
+			return 1;
+		}
+		if (!filter_ratelimit_check(h->filters, req->client_ip, nocache, url_n, resp)) {
 			free(ext_buf);
 			free(vendor_buf);
 			free(url_buf);
@@ -2548,52 +2791,75 @@ static int filter_handle_unblocked_route(holt_ctx *h, const holt_http_req *req,
 		}
 		if (max_results < 1) max_results = 20;
 
-		char *json = malloc(65536);
+		const size_t json_cap = 65536;
+		char *json = malloc(json_cap);
 		if (!json) {
 			free(cands);
 			holt_http_resp_set_json(resp, 500, "{\"error\":\"out of memory\"}");
 			return 1;
 		}
 		size_t pos = 0;
-		pos += (size_t)snprintf(json + pos, 65536 - pos, "{\"targetVendors\":[");
-		for (size_t i = 0; i < tv_n && pos < 65000; i++) {
-			pos += (size_t)snprintf(json + pos, 65536 - pos, "%s\"%s\"",
-			                        i == 0 ? "" : ",", target_vendors[i]);
+		int ser_err = 0;
+		if (json_append(json, json_cap, &pos, "{\"targetVendors\":[") != 0) ser_err = 1;
+		for (size_t i = 0; !ser_err && i < tv_n && pos < 64000; i++) {
+			char tv_esc[256];
+			holt_json_escape(target_vendors[i], tv_esc, sizeof(tv_esc));
+			if (json_append(json, json_cap, &pos, "%s\"%s\"",
+			                i == 0 ? "" : ",", tv_esc) != 0) {
+				ser_err = 1;
+			}
 		}
-		pos += (size_t)snprintf(json + pos, 65536 - pos,
-		                        "],\"teacherDetected\":%s,\"decoyRecommended\":%s,"
-		                        "\"totalCandidates\":%zu,\"unblockedCount\":%zu,"
-		                        "\"bestUrl\":\"%s\",\"unblocked\":[",
-		                        teacher ? "true" : "false",
-		                        teacher ? "true" : "false",
-		                        valid_n, unblocked_total, best_url);
+		char best_esc[2048];
+		holt_json_escape(best_url, best_esc, sizeof(best_esc));
+		if (!ser_err && json_append(json, json_cap, &pos,
+		                            "],\"teacherDetected\":%s,\"decoyRecommended\":%s,"
+		                            "\"totalCandidates\":%zu,\"unblockedCount\":%zu,"
+		                            "\"bestUrl\":\"%s\",\"unblocked\":[",
+		                            teacher ? "true" : "false",
+		                            teacher ? "true" : "false",
+		                            valid_n, unblocked_total, best_esc) != 0) {
+			ser_err = 1;
+		}
 		size_t emitted = 0;
-		for (size_t i = 0; i < valid_n && emitted < (size_t)max_results && pos < 65000; i++) {
+		for (size_t i = 0; !ser_err && i < valid_n && emitted < (size_t)max_results && pos < 63000; i++) {
 			if (cands[i].blocked_by_target) continue;
-			pos += (size_t)snprintf(
-				json + pos, 65536 - pos,
-				"%s{\"url\":\"%s\",\"host\":\"%s\",\"blockedByTarget\":false,"
-				"\"totalBlocked\":%zu,\"totalChecked\":%zu,\"roleScore\":%d}",
-				emitted == 0 ? "" : ",",
-				cands[i].url, cands[i].host,
-				cands[i].total_blocked, cands[i].total_checked, cands[i].role_score);
+			char url_esc[2048], host_esc[640];
+			holt_json_escape(cands[i].url, url_esc, sizeof(url_esc));
+			holt_json_escape(cands[i].host, host_esc, sizeof(host_esc));
+			if (json_append(json, json_cap, &pos,
+			                "%s{\"url\":\"%s\",\"host\":\"%s\",\"blockedByTarget\":false,"
+			                "\"totalBlocked\":%zu,\"totalChecked\":%zu,\"roleScore\":%d}",
+			                emitted == 0 ? "" : ",",
+			                url_esc, host_esc,
+			                cands[i].total_blocked, cands[i].total_checked, cands[i].role_score) != 0) {
+				ser_err = 1;
+			}
 			emitted++;
 		}
-		pos += (size_t)snprintf(json + pos, 65536 - pos, "],\"blocked\":[");
+		if (!ser_err && json_append(json, json_cap, &pos, "],\"blocked\":[") != 0) ser_err = 1;
 		size_t bemitted = 0;
-		for (size_t i = 0; i < valid_n && pos < 65000; i++) {
+		for (size_t i = 0; !ser_err && i < valid_n && pos < 63000; i++) {
 			if (!cands[i].blocked_by_target) continue;
-			pos += (size_t)snprintf(
-				json + pos, 65536 - pos,
-				"%s{\"url\":\"%s\",\"host\":\"%s\",\"blockedByTarget\":true,"
-				"\"totalBlocked\":%zu,\"totalChecked\":%zu,\"roleScore\":%d}",
-				bemitted == 0 ? "" : ",",
-				cands[i].url, cands[i].host,
-				cands[i].total_blocked, cands[i].total_checked, cands[i].role_score);
+			char url_esc[2048], host_esc[640];
+			holt_json_escape(cands[i].url, url_esc, sizeof(url_esc));
+			holt_json_escape(cands[i].host, host_esc, sizeof(host_esc));
+			if (json_append(json, json_cap, &pos,
+			                "%s{\"url\":\"%s\",\"host\":\"%s\",\"blockedByTarget\":true,"
+			                "\"totalBlocked\":%zu,\"totalChecked\":%zu,\"roleScore\":%d}",
+			                bemitted == 0 ? "" : ",",
+			                url_esc, host_esc,
+			                cands[i].total_blocked, cands[i].total_checked, cands[i].role_score) != 0) {
+				ser_err = 1;
+			}
 			bemitted++;
 		}
-		snprintf(json + pos, 65536 - pos, "]}");
+		if (!ser_err && json_append(json, json_cap, &pos, "]}") != 0) ser_err = 1;
 		free(cands);
+		if (ser_err) {
+			free(json);
+			holt_http_resp_set_json(resp, 500, "{\"error\":\"serialize failed\"}");
+			return 1;
+		}
 		holt_http_resp_set_json(resp, 200, json);
 		free(json);
 		return 1;
@@ -2865,7 +3131,7 @@ static int filter_handle_http_inner(holt_ctx *h, const holt_http_req *req, holt_
 			return 1;
 		}
 
-		if (!filter_ratelimit_check(h->filters, req->client_ip, nocache, resp)) {
+		if (!filter_ratelimit_check(h->filters, req->client_ip, nocache, 1, resp)) {
 			return 1;
 		}
 
@@ -2930,7 +3196,30 @@ static int filter_handle_http_inner(holt_ctx *h, const holt_http_req *req, holt_
 		(void)holt_json_get_bool(body_str, "showms", &showms);
 		(void)holt_json_get_bool(body_str, "expanded", &expanded);
 
-		if (!filter_ratelimit_check(h->filters, req->client_ip, nocache, resp)) {
+		if (page_size > HOLT_FILTER_MAX_BULK_PAGE_SIZE) {
+			holt_http_resp_set_json(resp, 400, "{\"error\":\"pageSize exceeds maximum of 10\"}");
+			return 1;
+		}
+		size_t nurls = count_bulk_urls(urls, HOLT_FILTER_MAX_BULK_URLS + 1u);
+		if (nurls == 0) {
+			holt_http_resp_set_json(resp, 400, "{\"error\":\"no valid urls\"}");
+			return 1;
+		}
+		if (nurls > HOLT_FILTER_MAX_BULK_URLS) {
+			holt_http_resp_set_json(resp, 400, "{\"error\":\"too many urls (max 32)\"}");
+			return 1;
+		}
+		size_t eff_page_size = page_size > 0 ? (size_t)page_size : 1u;
+		size_t total_pages = (nurls + eff_page_size - 1u) / eff_page_size;
+		size_t eff_page = page > 0 ? (size_t)page : 1u;
+		if (eff_page > total_pages) eff_page = total_pages;
+		size_t page_start = (eff_page - 1u) * eff_page_size;
+		size_t page_end = page_start + eff_page_size;
+		if (page_end > nurls) page_end = nurls;
+		int rl_cost = (int)(page_end - page_start);
+		if (rl_cost < 1) rl_cost = 1;
+
+		if (!filter_ratelimit_check(h->filters, req->client_ip, nocache, rl_cost, resp)) {
 			return 1;
 		}
 
@@ -2939,9 +3228,16 @@ static int filter_handle_http_inner(holt_ctx *h, const holt_http_req *req, holt_
 			holt_http_resp_set_json(resp, 500, "{\"error\":\"out of memory\"}");
 			return 1;
 		}
-		if (holt_filter_bulk_check(h->filters, urls, page > 0 ? (size_t)page : 1,
-		                           page_size > 0 ? (size_t)page_size : 1,
-		                           nocache, showms, expanded, bulk) != 0) {
+		int bulk_rc = holt_filter_bulk_check(h->filters, urls, page > 0 ? (size_t)page : 1,
+		                                     page_size > 0 ? (size_t)page_size : 1,
+		                                     nocache, showms, expanded, bulk);
+		if (bulk_rc == -2) {
+			free(bulk);
+			(void)holt_http_resp_set_header(resp, "Retry-After", "1");
+			holt_http_resp_set_json(resp, 503, "{\"error\":\"server busy, retry shortly\"}");
+			return 1;
+		}
+		if (bulk_rc != 0) {
 			free(bulk);
 			holt_http_resp_set_json(resp, 400, "{\"error\":\"no valid urls\"}");
 			return 1;

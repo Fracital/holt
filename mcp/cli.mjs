@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * holt CLI: check URLs against Holt's public 43-vendor filter REST API,
+ * holt CLI: check URLs against Holt's public 44-vendor filter REST API,
  * inspect health/extensions, generate shell completions, self-update,
  * or launch the holt-mcp stdio server.
  */
@@ -74,6 +74,7 @@ const VENDORS = [
   "yandex",
   "safesurfer",
   "dnsforfamily",
+  "barracuda",
 ];
 
 function useColor(flags) {
@@ -246,7 +247,7 @@ _holt() {
   cmds=(
     'check:Check a URL against web filters'
     'bulkcheck:Check multiple URLs with pagination'
-    'vendors:List all 43 supported vendors'
+    'vendors:List all 44 supported vendors'
     'extensions:List loaded backend Chrome extensions'
     'health:Check Holt API health'
     'giveaway:Manage roblox.in.net giveaways'

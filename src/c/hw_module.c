@@ -1496,3 +1496,54 @@ HOLT_EXPORT const hw_app_module *hw_app_module_v1(void);
 HOLT_EXPORT const hw_app_module *hw_app_module_v1(void) {
 	return &HOLT_MODULE;
 }
+
+/*
+ * Optional in-process URL/host content filter check for holyWisp's `holt_filter on;` gate.
+ * Uses holt_filter_engine's 65536-entry / 300s L1 cache, single-flight coalescing, and Redis L2.
+ * Returns 1 = BLOCK, 0 = ALLOW, -1 = ERROR/UNAVAILABLE (caller must fail open).
+ */
+HOLT_EXPORT int hw_app_filter_check_v1(void *state, const char *url, const char *vendor_slug,
+                                       char *category_out, size_t category_cap);
+
+HOLT_EXPORT int hw_app_filter_check_v1(void *state, const char *url, const char *vendor_slug,
+                                       char *category_out, size_t category_cap) {
+	if (category_out && category_cap > 0) category_out[0] = '\0';
+	holt_mod_state *st = (holt_mod_state *)state;
+	if (!st || !st->holt || !url || !*url) return -1;
+	holt_filter_engine *eng = holt_get_filter_engine(st->holt);
+	if (!eng) return -1;
+
+	holt_filter_req freq;
+	memset(&freq, 0, sizeof(freq));
+	freq.url = url;
+	freq.vendor_slug = (vendor_slug && *vendor_slug) ? vendor_slug : "cloudflare";
+	freq.nocache = 0;
+
+	holt_filter_report report;
+	memset(&report, 0, sizeof(report));
+	if (holt_filter_check(eng, &freq, &report) != 0) return -1;
+	if (report.blocked_count > 0 || report.classification == HOLT_FCLASS_BLOCKED) {
+		if (category_out && category_cap > 0) {
+			const char *vname = NULL;
+			const char *cat = NULL;
+			for (size_t i = 0; i < report.result_count; i++) {
+				if (report.results[i].verdict == HOLT_VERDICT_BLOCK) {
+					vname = report.results[i].display_name[0] ? report.results[i].display_name
+					                                          : report.results[i].slug;
+					cat = report.results[i].category;
+					break;
+				}
+			}
+			if (vname && cat && *cat) {
+				snprintf(category_out, category_cap, "%s: %s", vname, cat);
+			} else if (vname) {
+				snprintf(category_out, category_cap, "%s", vname);
+			} else {
+				snprintf(category_out, category_cap, "blocked");
+			}
+		}
+		return 1;
+	}
+	if (report.total_count == 0) return -1;
+	return 0;
+}

@@ -11,6 +11,7 @@
  * HOLT_VERDICT_ERROR without populating L1/L2 caches.
  */
 #include "holt/filter_check.h"
+#include "filter_probe_dns.h"
 #include "internal.h"
 
 #include <arpa/inet.h>
@@ -85,6 +86,11 @@ int holt_dns_build_a_query(const char *host, uint16_t txid, uint8_t *out, size_t
 
 	// Reject IPv4/bracketed IPv6 literals or illegal DNS label characters.
 	if (host[0] == '[') return -1;
+	char hbuf[256];
+	memcpy(hbuf, host, hlen);
+	hbuf[hlen] = '\0';
+	struct in_addr ina;
+	if (inet_pton(AF_INET, hbuf, &ina) == 1) return -1;
 	if (cap < DNS_HEADER_LEN + hlen + 6u) return -1;
 
 	memset(out, 0, DNS_HEADER_LEN);
@@ -289,6 +295,51 @@ static int ip_in_blocklist(const dns_probe_state *st, uint32_t ip_host) {
 	return 0;
 }
 
+static int ip_is_loopback_v4(uint32_t ip_host) {
+	return ((ip_host >> 24) & 0xFFu) == 127u;
+}
+
+static int host_has_suffix_ci(const char *host, const char *suffix) {
+	size_t hlen = strlen(host);
+	size_t slen = strlen(suffix);
+	if (hlen < slen) return 0;
+	const char *p = host + (hlen - slen);
+	for (size_t i = 0; i < slen; i++) {
+		if (tolower((unsigned char)p[i]) != tolower((unsigned char)suffix[i])) return 0;
+	}
+	return 1;
+}
+
+/*
+ * Exempt known loopback hostnames from the 127.0.0.0/8 sinkhole rule so
+ * legitimate loopback DNS answers return ALLOW without a second resolver lookup.
+ * localtest.me and lvh.me (and their subdomains) pass holt_filter_canonicalize_url()
+ * and still hit this check on the public path. localhost, *.localhost, ::1, and
+ * 127.0.0.0/8 are rejected upstream by canonicalization on the public path, and
+ * stay here as defense in depth for any direct caller of the DNS probe.
+ */
+static int host_is_loopback_name(const char *host) {
+	if (!host || !host[0]) return 0;
+	if (strcasecmp(host, "localhost") == 0 || host_has_suffix_ci(host, ".localhost")) return 1;
+	if (strcasecmp(host, "localtest.me") == 0 || host_has_suffix_ci(host, ".localtest.me")) return 1;
+	if (strcasecmp(host, "lvh.me") == 0 || host_has_suffix_ci(host, ".lvh.me")) return 1;
+	if (strcmp(host, "::1") == 0 || strcmp(host, "[::1]") == 0) return 1;
+	// Loopback IPv4 literal (127.x.x.x)
+	struct in_addr ina;
+	if (inet_pton(AF_INET, host, &ina) == 1 && ip_is_loopback_v4(ntohl(ina.s_addr))) {
+		return 1;
+	}
+	return 0;
+}
+
+static uint16_t next_txid(void) {
+	uint32_t seq = atomic_fetch_add_explicit(&g_txid_seq, 1u, memory_order_relaxed);
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	uint16_t txid = (uint16_t)((seq ^ (uint32_t)ts.tv_nsec ^ ((uint32_t)ts.tv_nsec >> 16)) & 0xFFFFu);
+	return txid ? txid : 1u;
+}
+
 static int dns_probe_check(void *ud, const holt_filter_vendor_info *info,
                            const char *canonical_url, const char *host,
                            holt_filter_result *out) {
@@ -297,11 +348,7 @@ static int dns_probe_check(void *ud, const holt_filter_vendor_info *info,
 	const dns_probe_state *st = (const dns_probe_state *)ud;
 	if (!st || !host || !out) return -1;
 
-	uint32_t seq = atomic_fetch_add_explicit(&g_txid_seq, 1u, memory_order_relaxed);
-	struct timespec ts;
-	clock_gettime(CLOCK_MONOTONIC, &ts);
-	uint16_t txid = (uint16_t)((seq ^ (uint32_t)ts.tv_nsec ^ ((uint32_t)ts.tv_nsec >> 16)) & 0xFFFFu);
-	if (txid == 0) txid = 1u;
+	uint16_t txid = next_txid();
 
 	snprintf(out->source, sizeof(out->source), "%s", st->label);
 
@@ -330,11 +377,12 @@ static int dns_probe_check(void *ud, const holt_filter_vendor_info *info,
 	}
 
 	if (rcode == 3u) { // NXDOMAIN
-		if (st->block_on_nxdomain) {
+		if (st->block_on_nxdomain &&
+		    holt_fp_dns_nxdomain_is_filter_block(resp, rlen, txid) == 1) {
 			out->verdict = HOLT_VERDICT_BLOCK;
 			snprintf(out->category, sizeof(out->category), "DNS NXDOMAIN block");
 		} else {
-			out->verdict = HOLT_VERDICT_UNKNOWN;
+			out->verdict = HOLT_VERDICT_BLOCK;
 			snprintf(out->category, sizeof(out->category), "NXDOMAIN");
 		}
 		return 0;
@@ -344,8 +392,8 @@ static int dns_probe_check(void *ud, const holt_filter_vendor_info *info,
 			out->verdict = HOLT_VERDICT_BLOCK;
 			snprintf(out->category, sizeof(out->category), "DNS REFUSED block");
 		} else {
-			out->verdict = HOLT_VERDICT_WARN;
-			snprintf(out->category, sizeof(out->category), "DNS REFUSED");
+			out->verdict = HOLT_VERDICT_ERROR;
+			snprintf(out->category, sizeof(out->category), "Probe error: DNS REFUSED");
 		}
 		return 0;
 	}
@@ -354,7 +402,7 @@ static int dns_probe_check(void *ud, const holt_filter_vendor_info *info,
 		return -1; // Transient SERVFAIL/FORMERR -> caller marks ERROR and skips cache
 	}
 
-	int is_localhost = (strcmp(host, "localhost") == 0);
+	int is_loopback_host = host_is_loopback_name(host);
 	for (size_t i = 0; i < nip; i++) {
 		char ip_str[16];
 		format_ipv4(ips[i], ip_str);
@@ -363,10 +411,14 @@ static int dns_probe_check(void *ud, const holt_filter_vendor_info *info,
 			snprintf(out->category, sizeof(out->category), "DNS sinkhole (0.0.0.0)");
 			return 0;
 		}
-		if (ips[i] == 0x7F000001u && !is_localhost) {
-			out->verdict = HOLT_VERDICT_BLOCK;
-			snprintf(out->category, sizeof(out->category), "DNS sinkhole (127.0.0.1)");
-			return 0;
+		if (ip_is_loopback_v4(ips[i])) {
+			// Exempt loopback names (localhost, *.localhost, localtest.me, lvh.me,
+			// ::1, 127.0.0.0/8) so legitimate loopback answers return ALLOW.
+			if (!is_loopback_host) {
+				out->verdict = HOLT_VERDICT_BLOCK;
+				snprintf(out->category, sizeof(out->category), "DNS sinkhole (%s)", ip_str);
+				return 0;
+			}
 		}
 		if (ip_in_blocklist(st, ips[i])) {
 			out->verdict = HOLT_VERDICT_BLOCK;

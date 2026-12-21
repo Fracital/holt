@@ -6,6 +6,10 @@
 #include "holt/filter_check.h"
 #include "holt/filter_probe_parsers.h"
 #include "holt/filter_block_detect.h"
+#include "filter_probe_loilo.h"
+#include "filter_probe_netsupport.h"
+#include "filter_probe_secondtenant.h"
+#include "filter_probe_zeroroute.h"
 #include "internal.h"
 #include "test.h"
 
@@ -188,7 +192,7 @@ static void test_vendors_and_canonicalize(void) {
 	size_t n = 0;
 	const holt_filter_vendor_info *vs = holt_filter_vendors(&n);
 	CHECK(vs != NULL, "vendors null");
-	CHECK_EQ(n, 43);
+	CHECK_EQ(n, HOLT_FILTER_VENDOR_COUNT);
 	CHECK(holt_filter_find_vendor("blocksi") != NULL, "blocksi missing");
 	CHECK(holt_filter_find_vendor("aristotlek12") != NULL, "aristotlek12 missing");
 	CHECK(holt_filter_find_vendor("drewcotech-horizon") != NULL, "drewcotech-horizon missing");
@@ -225,9 +229,18 @@ static void test_vendors_and_canonicalize(void) {
 	CHECK_STR(url, "http://EXAMPLE.ORG/");
 	CHECK_STR(host, "example.org");
 
-	// IPv6 literal with port strips :port cleanly
-	CHECK_EQ(holt_filter_canonicalize_url("http://[::1]:8080/test", url, sizeof(url), host, sizeof(host)), 0);
-	CHECK_STR(host, "[::1]");
+	// Public IPv6 literal with port strips :port cleanly
+	CHECK_EQ(holt_filter_canonicalize_url("http://[2606:4700:4700::1111]:8080/test", url, sizeof(url), host, sizeof(host)), 0);
+	CHECK_STR(host, "[2606:4700:4700::1111]");
+
+	// Reject loopback, unspecified, link-local, unique-local, multicast, and IPv4-mapped private IPv6 literals
+	CHECK_EQ(holt_filter_canonicalize_url("http://[::1]:8080/test", url, sizeof(url), host, sizeof(host)), -1);
+	CHECK_EQ(holt_filter_canonicalize_url("http://[::]/test", url, sizeof(url), host, sizeof(host)), -1);
+	CHECK_EQ(holt_filter_canonicalize_url("http://[fe80::1]/test", url, sizeof(url), host, sizeof(host)), -1);
+	CHECK_EQ(holt_filter_canonicalize_url("http://[fc00::1]/test", url, sizeof(url), host, sizeof(host)), -1);
+	CHECK_EQ(holt_filter_canonicalize_url("http://[ff02::1]/test", url, sizeof(url), host, sizeof(host)), -1);
+	CHECK_EQ(holt_filter_canonicalize_url("http://[::ffff:127.0.0.1]/test", url, sizeof(url), host, sizeof(host)), -1);
+	CHECK_EQ(holt_filter_canonicalize_url("http://[::ffff:10.0.0.1]/test", url, sizeof(url), host, sizeof(host)), -1);
 
 	// Reject malformed leading/consecutive dots
 	CHECK_EQ(holt_filter_canonicalize_url(".example.org", url, sizeof(url), host, sizeof(host)), -1);
@@ -273,13 +286,13 @@ static void test_check_cache_ext_and_bulk(void) {
 	holt_filter_req req = { .url = "example.org", .vendor_slug = "all", .nocache = 0, .showms = 1, .expanded = 1 };
 	holt_filter_report rep;
 	CHECK_EQ(holt_filter_check(eng, &req, &rep), 0);
-	CHECK_EQ(rep.total_count, 43);
+	CHECK_EQ(rep.total_count, HOLT_FILTER_VENDOR_COUNT);
 	CHECK_EQ(rep.blocked_count, 1);
 	CHECK_EQ(rep.cached, 0);
 	CHECK_EQ(rep.max_role_score, 189 + 159 + 97 + 70 + 26 + 18 + 30 + 40 + 25 + 20 + 20 + 20 + 20 + 15 + 15 + 15);
 	CHECK_EQ(rep.role_score, 159 + 97 + 70 + 26 + 18 + 30 + 40 + 25 + 20 + 20 + 20 + 20 + 15 + 15 + 15);
 	CHECK_EQ(rep.classification, HOLT_FCLASS_GREEN);
-	CHECK_EQ(atomic_load(&pst.calls), 43);
+	CHECK_EQ(atomic_load(&pst.calls), HOLT_FILTER_VENDOR_COUNT);
 	int gets_after_miss = fr.get_calls;
 	// Batched L2 Redis lookup collapses GETs into 1 bundle GET (and SETs into 1 bundle SET).
 	CHECK_EQ(gets_after_miss, 1);
@@ -288,14 +301,14 @@ static void test_check_cache_ext_and_bulk(void) {
 	// 2. Second check hits L1 cache directly (zero probe calls AND zero Redis GETs)
 	CHECK_EQ(holt_filter_check(eng, &req, &rep), 0);
 	CHECK_EQ(rep.cached, 1);
-	CHECK_EQ(atomic_load(&pst.calls), 43);
+	CHECK_EQ(atomic_load(&pst.calls), HOLT_FILTER_VENDOR_COUNT);
 	CHECK_EQ(fr.get_calls, gets_after_miss);
 
 	// 3. Clearing L1 falls back to L2 Redis bundle (1 GET) and re-warms L1
 	holt_filter_l1_clear(eng);
 	CHECK_EQ(holt_filter_check(eng, &req, &rep), 0);
 	CHECK_EQ(rep.cached, 1);
-	CHECK_EQ(atomic_load(&pst.calls), 43);
+	CHECK_EQ(atomic_load(&pst.calls), HOLT_FILTER_VENDOR_COUNT);
 	CHECK_EQ(fr.get_calls, gets_after_miss + 1);
 	CHECK_EQ(holt_filter_check(eng, &req, &rep), 0);
 	CHECK_EQ(fr.get_calls, gets_after_miss + 1); // Back on L1
@@ -310,16 +323,16 @@ static void test_check_cache_ext_and_bulk(void) {
 	req.nocache = 1;
 	CHECK_EQ(holt_filter_check(eng, &req, &rep), 0);
 	CHECK_EQ(rep.cached, 0);
-	CHECK_EQ(atomic_load(&pst.calls), 86);
+	CHECK_EQ(atomic_load(&pst.calls), 2 * HOLT_FILTER_VENDOR_COUNT);
 
-	// 6. Parallel mode evaluates all 43 uncached vendors cleanly
+	// 6. Parallel mode evaluates all uncached vendors cleanly
 	holt_filter_set_parallel(eng, 1);
 	pst.sleep_us = 1000;
 	holt_filter_req par_req = { .url = "parallel.test", .vendor_slug = "all", .nocache = 1 };
 	CHECK_EQ(holt_filter_check(eng, &par_req, &rep), 0);
-	CHECK_EQ(rep.total_count, 43);
+	CHECK_EQ(rep.total_count, HOLT_FILTER_VENDOR_COUNT);
 	CHECK_EQ(rep.blocked_count, 0);
-	CHECK_EQ(atomic_load(&pst.calls), 129);
+	CHECK_EQ(atomic_load(&pst.calls), 3 * HOLT_FILTER_VENDOR_COUNT);
 	pst.sleep_us = 0;
 	holt_filter_set_parallel(eng, 0);
 
@@ -334,7 +347,7 @@ static void test_check_cache_ext_and_bulk(void) {
 	CHECK_EQ(fr.set_calls, sets_before_err);
 	CHECK_EQ(holt_filter_check(eng, &err_req, &rep), 0);
 	CHECK_EQ(rep.cached, 0);
-	CHECK_EQ(atomic_load(&pst.calls), 131);
+	CHECK_EQ(atomic_load(&pst.calls), 3 * HOLT_FILTER_VENDOR_COUNT + 2);
 
 	// 8. Hard proxy block and new domain classifications
 	holt_filter_req bad_req = { .url = "bad.test", .vendor_slug = "all", .nocache = 1 };
@@ -372,13 +385,13 @@ static void test_check_cache_ext_and_bulk(void) {
 	CHECK(strstr(embed, "**Filters**") == NULL, "must not include redundant Filters header");
 	CHECK(strstr(embed, "\xE2\x9D\x8C `GoGuardian        ` Uncategorized") != NULL, "missing aligned block row");
 	CHECK(strstr(embed, "\xE2\x9C\x85 `Lightspeed        ` Education") != NULL, "missing aligned allow row");
-	CHECK(strstr(embed, "Cached \xC2\xB7 Filters use default settings \xC2\xB7 1/43 blocked") != NULL,
+	CHECK(strstr(embed, "Cached \xC2\xB7 Filters use default settings \xC2\xB7 1/55 blocked") != NULL,
 	      "missing cached footer");
 
 	CHECK_EQ(holt_filter_bulk_to_discord_embed_json(bulk, "987654321", embed, sizeof(embed)), 0);
 	CHECK(strstr(embed, "\"author\":{\"name\":\"Holt Bulk Check\"}") != NULL, "missing bulk author");
 	CHECK(strstr(embed, "\"title\":\"https://example.org/\"") != NULL, "bad bulk title");
-	CHECK(strstr(embed, "Cached \xC2\xB7 Filters use default settings \xC2\xB7 1/43 blocked \xC2\xB7 Page 1/2") != NULL,
+	CHECK(strstr(embed, "Cached \xC2\xB7 Filters use default settings \xC2\xB7 1/55 blocked \xC2\xB7 Page 1/2") != NULL,
 	      "missing bulk p1 footer");
 	CHECK(strstr(embed, "\"custom_id\":\"bp:987654321\"") != NULL, "missing bp button");
 	CHECK(strstr(embed, "\"custom_id\":\"bn:987654321\"") != NULL, "missing bn button");
@@ -388,7 +401,7 @@ static void test_check_cache_ext_and_bulk(void) {
 	CHECK_EQ(holt_filter_bulk_check(eng, "example.org,iana.org", 2, 1, 0, 0, 0, bulk), 0);
 	CHECK_STR(bulk->items[0].host, "iana.org");
 	CHECK_EQ(holt_filter_bulk_to_discord_embed_json(bulk, "987654321", embed, sizeof(embed)), 0);
-	CHECK(strstr(embed, "Filters use default settings \xC2\xB7 0/43 blocked \xC2\xB7 Page 2/2") != NULL,
+	CHECK(strstr(embed, "Filters use default settings \xC2\xB7 0/55 blocked \xC2\xB7 Page 2/2") != NULL,
 	      "missing bulk p2 footer");
 	CHECK(strstr(embed, "Cached \xC2\xB7") == NULL, "page 2 should not be cached");
 	CHECK(strstr(embed, "\"custom_id\":\"bn:987654321\",\"emoji\":{\"name\":\"\xE2\x9E\xA1\xEF\xB8\x8F\"},\"disabled\":true") != NULL,
@@ -431,7 +444,7 @@ static void test_check_cache_ext_and_bulk(void) {
 	CHECK_EQ(holt_on_http(h, &hreq, &hresp), 1);
 	CHECK_EQ(hresp.status, 200);
 	CHECK(strstr((const char *)hresp.body, "\"drewcotech-horizon\"") != NULL, "missing drewcotech-horizon");
-	CHECK(strstr((const char *)hresp.body, "\"configuredCount\":43") != NULL, "missing configuredCount");
+	CHECK(strstr((const char *)hresp.body, "\"configuredCount\":55") != NULL, "missing configuredCount");
 	CHECK(strstr((const char *)hresp.body, "\"configured\":true") != NULL, "missing configured field");
 	CHECK(strstr((const char *)hresp.body, "\"probe\":\"mock\"") != NULL, "missing probe field");
 	CHECK(strstr((const char *)hresp.body, "\"auth\":\"none\"") != NULL, "missing auth field");
@@ -594,14 +607,69 @@ typedef struct mock_dns_ctx {
 	const char *mode;
 } mock_dns_ctx;
 
+static size_t encode_dns_labels(const char *name, uint8_t *out, size_t cap) {
+	size_t pos = 0;
+	const char *p = name;
+	while (*p) {
+		const char *dot = strchr(p, '.');
+		size_t llen = dot ? (size_t)(dot - p) : strlen(p);
+		if (llen == 0 || llen > 63u || pos + 1u + llen + 1u > cap) return 0;
+		out[pos++] = (uint8_t)llen;
+		memcpy(out + pos, p, llen);
+		pos += llen;
+		if (!dot) break;
+		p = dot + 1;
+	}
+	if (pos >= cap) return 0;
+	out[pos++] = 0x00;
+	return pos;
+}
+
+static int build_nxdomain_with_soa(const uint8_t *query, size_t query_len, const char *mname,
+                                   uint8_t *resp_out, size_t resp_cap, size_t *resp_len_out) {
+	uint8_t mname_wire[128];
+	size_t mlen = encode_dns_labels(mname, mname_wire, sizeof(mname_wire));
+	static const uint8_t rname_wire[] = { 5, 'a', 'd', 'm', 'i', 'n', 3, 'c', 'o', 'm', 0 };
+	static const uint8_t owner_wire[] = { 3, 'c', 'o', 'm', 0 };
+	size_t qsec = query_len - 12u;
+	size_t rdlen = mlen + sizeof(rname_wire) + 20u;
+	size_t total = 12u + qsec + sizeof(owner_wire) + 10u + rdlen;
+	if (mlen == 0 || total > resp_cap) return -1;
+
+	memset(resp_out, 0, total);
+	resp_out[0] = query[0];
+	resp_out[1] = query[1];
+	resp_out[2] = 0x81; // QR=1, RD=1
+	resp_out[3] = 0x83; // RA=1, RCODE=3 (NXDOMAIN)
+	resp_out[4] = 0; resp_out[5] = 1; // QDCOUNT=1
+	resp_out[8] = 0; resp_out[9] = 1; // NSCOUNT=1
+	memcpy(resp_out + 12u, query + 12u, qsec);
+	size_t a = 12u + qsec;
+	memcpy(resp_out + a, owner_wire, sizeof(owner_wire));
+	a += sizeof(owner_wire);
+	resp_out[a++] = 0x00; resp_out[a++] = 0x06; // TYPE = SOA
+	resp_out[a++] = 0x00; resp_out[a++] = 0x01; // CLASS = IN
+	resp_out[a++] = 0x00; resp_out[a++] = 0x00; resp_out[a++] = 0x03; resp_out[a++] = 0x84; // TTL=900
+	resp_out[a++] = (uint8_t)((rdlen >> 8) & 0xFFu);
+	resp_out[a++] = (uint8_t)(rdlen & 0xFFu);
+	memcpy(resp_out + a, mname_wire, mlen);
+	a += mlen;
+	memcpy(resp_out + a, rname_wire, sizeof(rname_wire));
+	a += sizeof(rname_wire);
+	// 20 zero bytes for SOA serial/refresh/retry/expire/minimum
+	a += 20u;
+	*resp_len_out = a;
+	return 0;
+}
+
 static int mock_dns_transport(void *ud, const char *resolver_ip, uint16_t resolver_port,
                               const uint8_t *query, size_t query_len,
                               uint8_t *resp_out, size_t resp_cap, size_t *resp_len_out,
                               int timeout_ms) {
-	(void)resolver_ip;
 	(void)resolver_port;
 	(void)timeout_ms;
 	mock_dns_ctx *ctx = ud;
+	if (!resolver_ip || !resolver_ip[0]) return -1;
 	if (strcmp(ctx->mode, "timeout") == 0) return -1;
 	if (query_len < 12 || resp_cap < 64) return -1;
 
@@ -610,10 +678,24 @@ static int mock_dns_transport(void *ud, const char *resolver_ip, uint16_t resolv
 	resp_out[1] = query[1];
 	resp_out[2] = 0x81; // QR=1, RD=1
 
+	// Only filtering resolvers emit synthetic NXDOMAIN filter blocks (NSCOUNT=0 or RPZ SOA).
+	int is_filter_resolver = (strcmp(resolver_ip, "208.67.222.222") == 0);
 	if (strcmp(ctx->mode, "nxdomain") == 0) {
-		resp_out[3] = 0x83; // RA=1, RCODE=3 (NXDOMAIN)
-		*resp_len_out = 12;
-		return 0;
+		if (is_filter_resolver) {
+			resp_out[3] = 0x83; // RA=1, RCODE=3 (NXDOMAIN), NSCOUNT=0 (synthetic filter block)
+			*resp_len_out = 12;
+			return 0;
+		}
+		return build_nxdomain_with_soa(query, query_len, "a.gtld-servers.net",
+		                               resp_out, resp_cap, resp_len_out);
+	}
+	if (strcmp(ctx->mode, "nxdomain_rpz") == 0 && is_filter_resolver) {
+		return build_nxdomain_with_soa(query, query_len, "cleanbrowsing.rpz.noc.org",
+		                               resp_out, resp_cap, resp_len_out);
+	}
+	if (strcmp(ctx->mode, "nxdomain_real") == 0) {
+		return build_nxdomain_with_soa(query, query_len, "a.gtld-servers.net",
+		                               resp_out, resp_cap, resp_len_out);
 	}
 	if (strcmp(ctx->mode, "servfail") == 0) {
 		resp_out[3] = 0x82; // RA=1, RCODE=2 (SERVFAIL)
@@ -707,6 +789,15 @@ static void test_dns_wire_and_probes(void) {
 	CHECK_EQ(holt_filter_check(eng, &req, &rep), 0);
 	CHECK_EQ(rep.results[0].verdict, HOLT_VERDICT_BLOCK);
 
+	dctx.mode = "nxdomain_rpz";
+	CHECK_EQ(holt_filter_check(eng, &req, &rep), 0);
+	CHECK_EQ(rep.results[0].verdict, HOLT_VERDICT_BLOCK);
+
+	dctx.mode = "nxdomain_real";
+	CHECK_EQ(holt_filter_check(eng, &req, &rep), 0);
+	CHECK_EQ(rep.results[0].verdict, HOLT_VERDICT_BLOCK);
+	CHECK_STR(rep.results[0].category, "NXDOMAIN");
+
 	dctx.mode = "servfail";
 	CHECK_EQ(holt_filter_check(eng, &req, &rep), 0);
 	CHECK_EQ(rep.results[0].verdict, HOLT_VERDICT_ERROR);
@@ -753,10 +844,10 @@ static void test_singleflight_coalescing(void) {
 	for (int i = 0; i < 6; i++) {
 		pthread_join(tids[i], NULL);
 		CHECK_EQ(args[i].rc, 0);
-		CHECK_EQ(args[i].rep.total_count, 43);
+		CHECK_EQ(args[i].rep.total_count, HOLT_FILTER_VENDOR_COUNT);
 	}
-	// All 6 concurrent threads must coalesce into a single 43-vendor probe round.
-	CHECK_EQ(atomic_load(&pst.calls), 43);
+	// All 6 concurrent threads must coalesce into a single all-vendor probe round.
+	CHECK_EQ(atomic_load(&pst.calls), HOLT_FILTER_VENDOR_COUNT);
 
 	holt_free(h);
 }
@@ -922,24 +1013,25 @@ static void test_discord_truncation_and_reasons(void) {
 static void test_vendor_unconfigured_reasons(void) {
 	char json[16384];
 	CHECK_EQ(holt_filter_vendors_to_json(json, sizeof(json)), 0);
-	CHECK(strstr(json, "\"count\":43") != NULL, "vendors count must be 43");
+	CHECK(strstr(json, "\"count\":55") != NULL, "vendors count must be 55");
 	CHECK(strstr(json, "\"configuredCount\":0") != NULL, "configuredCount must be 0");
-	CHECK(strstr(json, "Needs HOLT_PALO_API_URL and HOLT_PALO_API_KEY (NGFW or Panorama XML API)") != NULL, "palo reason");
+	CHECK(strstr(json, "Needs HOLT_PALO_API_URL (NGFW or Panorama base URL) and HOLT_PALO_API_KEY (PAN-OS XML API key, e.g. LUFRPT1...); no public URL lookup, the web page is captcha gated") != NULL, "palo reason");
 	CHECK(strstr(json, "Needs HOLT_ZSCALER_TENANT, HOLT_ZSCALER_CLIENT_ID, HOLT_ZSCALER_CLIENT_SECRET (ZIA API)") != NULL, "zscaler reason");
-	CHECK(strstr(json, "Needs HOLT_WEBSHRINKER_KEY and HOLT_WEBSHRINKER_SECRET (Webshrinker v3), or HOLT_DNSFILTER_TOKEN (guest lookup)") != NULL, "dnsfilter reason");
+	CHECK(strstr(json, "Needs HOLT_DNSFILTER_TOKEN (guest lookup, current token expires 2027-01-24) or HOLT_WEBSHRINKER_KEY and HOLT_WEBSHRINKER_SECRET (Webshrinker v3)") != NULL, "dnsfilter reason");
 	CHECK(strstr(json, "Needs OpenSSL crypto in the build for the ContentKeeper sync responder") != NULL, "contentkeeper reason");
 	CHECK(strstr(json, "Needs a managed tenant TenantId and UNCL serial") != NULL, "smoothwall reason");
 	CHECK(strstr(json, "Needs the Gaggle guest category API to be reachable") != NULL, "gaggle reason");
-	CHECK(strstr(json, "No public API or extension") != NULL, "drewcotech reason");
+	CHECK(strstr(json, "Uses the DrewcoTech Horizon hrzn.php endpoint with no credential; needs libcurl in the build") != NULL, "drewcotech reason");
 	CHECK(strstr(json, "No public categorization API; the extension evaluates teacher-pushed Focus Session lists") != NULL, "hapara reason");
-	CHECK(strstr(json, "Needs a Prisma Access Browser tenant; the talon classifier rejects an inactive credential") != NULL, "prisma reason");
+	CHECK(strstr(json, "Needs HOLT_PRISMA_AUF_JWT or HOLT_PRISMA_AUF_KEY (Prisma Access Browser PANW AUF); legacy talon classifier credential is inactive") != NULL, "prisma reason");
 	CHECK(strstr(json, "No public categorization API; the extension evaluates teacher-pushed local lists") != NULL, "dyknow reason");
 	CHECK(strstr(json, "No public categorization API; the extension posts SSO telemetry only") != NULL, "classlink reason");
-	CHECK(strstr(json, "Needs a GoGuardian Admin tenant; the categories API rejects an unauthenticated request") != NULL, "gopherbuddy reason");
+	CHECK(strstr(json, "No public categorization API; Gopher Buddy is a CDW Chromebook fleet and session telemetry extension, not a web filter") != NULL, "gopherbuddy reason");
 	CHECK(strstr(json, "No public categorization API; the extension evaluates tutor-pushed lists locally") != NULL, "impero reason");
-	CHECK(strstr(json, "Needs an IMTLazarus district tenant; the endpoint needs a tenant subdomain and device code") != NULL, "imtlazarus reason");
-	CHECK(strstr(json, "Needs an InterCLASS Filtering Service tenant; the endpoint rejects an unauthenticated request") != NULL, "interclass reason");
-	CHECK(strstr(json, "No public categorization API; the extension filters tabs against tutor-pushed lists") != NULL, "netsupport reason");
+	CHECK(strstr(json, "Uses the IMTLazarus extension's offline category list; needs the bundle on disk (no adult categories)") != NULL, "imtlazarus reason");
+	CHECK(strstr(json, "Uses the InterCLASS url_check/v3 endpoint with no credential; the DNR guard in the bundle fails closed until tenant policy loads") != NULL, "interclass reason");
+	CHECK(strstr(json, "Needs HOLT_MOBILEGUARDIAN_DEVICE_SIG (enrolled Mobile Guardian device signature; optional HOLT_MOBILEGUARDIAN_API_BASE)") != NULL, "mobileguardian reason");
+	CHECK(strstr(json, "Needs HOLT_NETSUPPORT_ACCOUNT_ID and HOLT_NETSUPPORT_DEVICE_ID (classroom.cloud getInternetRestrictionsConfig; optional HOLT_NETSUPPORT_REGION); NetSupport School Student filters tabs locally against tutor-pushed lists") != NULL, "netsupport reason");
 }
 
 static void test_category_normalization(void) {
@@ -1210,20 +1302,47 @@ static void test_probe_parsers(void) {
 	CHECK_EQ(holt_fp_contentkeeper_parse_reply(ck_junk, strlen(ck_junk), &r), 0);
 	CHECK_EQ(r.verdict, HOLT_VERDICT_UNKNOWN);
 
-	// DNSFilter guest domain lookup
+	// DNSFilter guest domain lookup. The ids are the live /v1/categories space.
 	const char *df_ok = "{\"data\":{\"id\":\"\",\"type\":\"domains\",\"attributes\":{\"name\":\"example.com\",\"host\":\"example.com\"},\"relationships\":{\"categories\":{\"data\":[{\"id\":\"19\",\"type\":\"categories\"}]},\"applications\":{\"data\":[]}}}}";
 	CHECK_EQ(holt_fp_dnsfilter_parse_lookup(df_ok, strlen(df_ok), &r), 0);
 	CHECK_EQ(r.verdict, HOLT_VERDICT_ALLOW);
-	CHECK_STR(r.category, "Engineering & Science");
+	CHECK_STR(r.category, "Information Technology");
 	const char *df_blk = "{\"data\":{\"id\":\"\",\"type\":\"domains\",\"attributes\":{\"name\":\"pornhub.com\",\"host\":\"pornhub.com\"},\"relationships\":{\"categories\":{\"data\":[{\"id\":\"2\",\"type\":\"categories\"}]},\"applications\":{\"data\":[{\"id\":377,\"name\":\"pornhub\",\"category\":\"BETA\"}]}}}}";
 	CHECK_EQ(holt_fp_dnsfilter_parse_lookup(df_blk, strlen(df_blk), &r), 0);
 	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK);
 	CHECK_STR(r.category, "Adult Content");
 	// A host in several categories lists all of them.
-	const char *df_multi = "{\"data\":{\"id\":\"\",\"type\":\"domains\",\"attributes\":{\"name\":\"github.com\",\"host\":\"github.com\"},\"relationships\":{\"categories\":{\"data\":[{\"id\":\"6\",\"type\":\"categories\"},{\"id\":\"19\",\"type\":\"categories\"}]},\"applications\":{\"data\":[]}}}}";
+	const char *df_multi = "{\"data\":{\"id\":\"\",\"type\":\"domains\",\"attributes\":{\"name\":\"facebook.com\",\"host\":\"facebook.com\"},\"relationships\":{\"categories\":{\"data\":[{\"id\":\"6\",\"type\":\"categories\"},{\"id\":\"30\",\"type\":\"categories\"}]},\"applications\":{\"data\":[]}}}}";
 	CHECK_EQ(holt_fp_dnsfilter_parse_lookup(df_multi, strlen(df_multi), &r), 0);
 	CHECK_EQ(r.verdict, HOLT_VERDICT_ALLOW);
-	CHECK_STR(r.category, "Automotive, Engineering & Science");
+	CHECK_STR(r.category, "Business, Social Networking");
+	// Gambling is id 14 in the live space. The old table called it "Cult & Occult".
+	const char *df_gamble = "{\"data\":{\"id\":\"\",\"type\":\"domains\",\"attributes\":{\"name\":\"casino.com\",\"host\":\"casino.com\"},\"relationships\":{\"categories\":{\"data\":[{\"id\":\"14\",\"type\":\"categories\"}]},\"applications\":{\"data\":[]}}}}";
+	CHECK_EQ(holt_fp_dnsfilter_parse_lookup(df_gamble, strlen(df_gamble), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK);
+	CHECK_STR(r.category, "Gambling");
+	// Weapons is id 38 in the live space.
+	const char *df_weapons = "{\"data\":{\"id\":\"\",\"type\":\"domains\",\"attributes\":{\"name\":\"guns.example\",\"host\":\"guns.example\"},\"relationships\":{\"categories\":{\"data\":[{\"id\":\"38\",\"type\":\"categories\"}]},\"applications\":{\"data\":[]}}}}";
+	CHECK_EQ(holt_fp_dnsfilter_parse_lookup(df_weapons, strlen(df_weapons), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK);
+	CHECK_STR(r.category, "Weapons");
+	// Additional default-blocked live categories: 25, 52, 66, 83.
+	const char *df_proxy = "{\"data\":{\"relationships\":{\"categories\":{\"data\":[{\"id\":\"25\",\"type\":\"categories\"}]}}}}";
+	CHECK_EQ(holt_fp_dnsfilter_parse_lookup(df_proxy, strlen(df_proxy), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK);
+	CHECK_STR(r.category, "Proxy & Filter Avoidance");
+	const char *df_phish = "{\"data\":{\"relationships\":{\"categories\":{\"data\":[{\"id\":\"52\",\"type\":\"categories\"}]}}}}";
+	CHECK_EQ(holt_fp_dnsfilter_parse_lookup(df_phish, strlen(df_phish), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK);
+	CHECK_STR(r.category, "Phishing");
+	const char *df_malware = "{\"data\":{\"relationships\":{\"categories\":{\"data\":[{\"id\":\"66\",\"type\":\"categories\"}]}}}}";
+	CHECK_EQ(holt_fp_dnsfilter_parse_lookup(df_malware, strlen(df_malware), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK);
+	CHECK_STR(r.category, "Malware");
+	const char *df_suspicious = "{\"data\":{\"relationships\":{\"categories\":{\"data\":[{\"id\":\"83\",\"type\":\"categories\"}]}}}}";
+	CHECK_EQ(holt_fp_dnsfilter_parse_lookup(df_suspicious, strlen(df_suspicious), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK);
+	CHECK_STR(r.category, "Suspicious & Deceptive");
 	// A host the filter does not classify gets a negative id, which is not a block.
 	const char *df_unknown = "{\"data\":{\"id\":\"\",\"type\":\"domains\",\"attributes\":{\"name\":\"nope.example\",\"host\":\"nope.example\"},\"relationships\":{\"categories\":{\"data\":[{\"id\":\"-2\",\"type\":\"categories\"}]},\"applications\":{\"data\":[]}}}}";
 	CHECK_EQ(holt_fp_dnsfilter_parse_lookup(df_unknown, strlen(df_unknown), &r), 0);
@@ -1240,43 +1359,44 @@ static void test_probe_parsers(void) {
 	CHECK_EQ(r.verdict, HOLT_VERDICT_UNKNOWN);
 	CHECK_STR(r.category, "Uncategorized");
 
-	// LoiLo fallback categorization. "can" is the block signal, so false means blocked.
+	// LoiLo fallback categorization (live parser holt_fp_loilo_parse_response).
+	// In student mode, can:false with only "Uncategorized" means unclassified (UNKNOWN),
+	// not a block; missing "can" or non-JSON returns -1 with HOLT_VERDICT_ERROR.
 	const char *lo_ok = "{\"url\":\"https://github.com/\",\"can\":true,\"source\":\"Categories\",\"source_type\":\"categories\",\"categorizing\":false,\"categories\":[\"Information Tech\"]}";
-	CHECK_EQ(holt_fp_loilo_parse_reply(lo_ok, strlen(lo_ok), &r), 0);
+	CHECK_EQ(holt_fp_loilo_parse_response(lo_ok, strlen(lo_ok), &r), 0);
 	CHECK_EQ(r.verdict, HOLT_VERDICT_ALLOW);
 	CHECK_STR(r.category, "Information Tech");
 	const char *lo_blk = "{\"url\":\"https://pornhub.com/\",\"can\":false,\"source\":\"Categories\",\"source_type\":\"categories\",\"categorizing\":false,\"categories\":[\"Adult\"]}";
-	CHECK_EQ(holt_fp_loilo_parse_reply(lo_blk, strlen(lo_blk), &r), 0);
+	CHECK_EQ(holt_fp_loilo_parse_response(lo_blk, strlen(lo_blk), &r), 0);
 	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK);
 	CHECK_STR(r.category, "Adult");
-	// A block with no category of its own is still a block.
+	// An uncategorized domain with can:false in student mode is UNKNOWN, never BLOCK.
 	const char *lo_uncat = "{\"url\":\"https://example.com/\",\"can\":false,\"source\":\"Categories\",\"source_type\":\"categories\",\"categorizing\":false,\"categories\":[\"Uncategorized\"]}";
-	CHECK_EQ(holt_fp_loilo_parse_reply(lo_uncat, strlen(lo_uncat), &r), 0);
-	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK);
+	CHECK_EQ(holt_fp_loilo_parse_response(lo_uncat, strlen(lo_uncat), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_UNKNOWN);
 	CHECK_STR(r.category, "Uncategorized");
 	// A judgement that had not finished carries no verdict.
 	const char *lo_pending = "{\"url\":\"https://reddit.com/\",\"can\":false,\"categorizing\":true}";
-	CHECK_EQ(holt_fp_loilo_parse_reply(lo_pending, strlen(lo_pending), &r), 0);
+	CHECK_EQ(holt_fp_loilo_parse_response(lo_pending, strlen(lo_pending), &r), 0);
 	CHECK_EQ(r.verdict, HOLT_VERDICT_UNKNOWN);
 	CHECK_STR(r.category, "Categorizing");
 	// An allow with no categories array still reads as an allow.
 	const char *lo_nocat = "{\"url\":\"https://example.com/\",\"can\":true}";
-	CHECK_EQ(holt_fp_loilo_parse_reply(lo_nocat, strlen(lo_nocat), &r), 0);
+	CHECK_EQ(holt_fp_loilo_parse_response(lo_nocat, strlen(lo_nocat), &r), 0);
 	CHECK_EQ(r.verdict, HOLT_VERDICT_ALLOW);
 	CHECK_STR(r.category, "Uncategorized");
-	// A reply with no "can" field cannot be read.
+	// A reply with no "can" field is a parse error, never a block.
 	const char *lo_nocan = "{\"url\":\"https://example.com/\",\"categories\":[\"Adult\"]}";
-	CHECK_EQ(holt_fp_loilo_parse_reply(lo_nocan, strlen(lo_nocan), &r), 0);
-	CHECK_EQ(r.verdict, HOLT_VERDICT_UNKNOWN);
-	CHECK_STR(r.category, "Uncategorized");
+	CHECK_EQ(holt_fp_loilo_parse_response(lo_nocan, strlen(lo_nocan), &r), -1);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_ERROR);
 	// Several categories are joined.
 	const char *lo_multi = "{\"url\":\"https://example.com/\",\"can\":true,\"categorizing\":false,\"categories\":[\"Adult\",\"Social Network\"]}";
-	CHECK_EQ(holt_fp_loilo_parse_reply(lo_multi, strlen(lo_multi), &r), 0);
+	CHECK_EQ(holt_fp_loilo_parse_response(lo_multi, strlen(lo_multi), &r), 0);
 	CHECK_EQ(r.verdict, HOLT_VERDICT_ALLOW);
 	CHECK_STR(r.category, "Adult, Social Network");
 	const char *lo_junk = "not json at all";
-	CHECK_EQ(holt_fp_loilo_parse_reply(lo_junk, strlen(lo_junk), &r), 0);
-	CHECK_EQ(r.verdict, HOLT_VERDICT_UNKNOWN);
+	CHECK_EQ(holt_fp_loilo_parse_response(lo_junk, strlen(lo_junk), &r), -1);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_ERROR);
 }
 
 static void test_crypto_containers(void) {
@@ -1304,19 +1424,31 @@ static void test_crypto_containers(void) {
 	CHECK(memcmp(all_bytes, all_back, 256) == 0, "b64 round trip lost bytes");
 
 #if defined(HOLT_HAVE_OPENSSL_CRYPTO)
-	// The ContentKeeper container derives its key with OpenSSL's EVP_BytesToKey, which
-	// starts from an empty digest. A round trip catches a wrong first-round digest.
-	const char *plain = "<a>test@test.com</a><i>1</i><os>1</os><c>example.com</c>";
+	// The ContentKeeper container derives its key with OpenSSL's EVP_BytesToKey from
+	// CK_PASSWORD and CK_PUBLIC_KEY by default, and supports env overrides.
+	unsetenv("HOLT_CONTENTKEEPER_PASSWORD");
+	unsetenv("HOLT_CONTENTKEEPER_PUBLIC_KEY");
+	const char *plain = "<a>probe@example.invalid</a><i>1</i><os>1</os><c>example.com</c>";
 	char container[1024];
 	CHECK_EQ(holt_fp_ck_encrypt_container(plain, container, sizeof(container)), 0);
-	CHECK(strncmp(container, "U2FsdGVkX1", 10) == 0, "container must use the Salted__ prefix");
+	CHECK(strncmp(container, "U2FsdGVkX1", 10) == 0, "default container must use the Salted__ prefix");
 
 	char decrypted[1024];
 	CHECK_EQ(holt_fp_ck_decrypt_container(container, decrypted, sizeof(decrypted)), 0);
 	CHECK_STR(decrypted, plain);
 
+	// Env override still works when both vars are set.
+	setenv("HOLT_CONTENTKEEPER_PASSWORD", "synthetic-test-pass", 1);
+	setenv("HOLT_CONTENTKEEPER_PUBLIC_KEY", "testkey", 1);
+	CHECK_EQ(holt_fp_ck_encrypt_container(plain, container, sizeof(container)), 0);
+	CHECK(strncmp(container, "U2FsdGVkX1", 10) == 0, "override container must use the Salted__ prefix");
+	CHECK_EQ(holt_fp_ck_decrypt_container(container, decrypted, sizeof(decrypted)), 0);
+	CHECK_STR(decrypted, plain);
+
 	// Decoding something that is not a container must fail rather than return garbage.
 	CHECK_EQ(holt_fp_ck_decrypt_container("not-a-container", decrypted, sizeof(decrypted)), -1);
+	unsetenv("HOLT_CONTENTKEEPER_PASSWORD");
+	unsetenv("HOLT_CONTENTKEEPER_PUBLIC_KEY");
 #endif
 }
 
@@ -1548,6 +1680,490 @@ static void test_block_detect_civil_corpus(void) {
 	         HOLT_BLOCK_DETECT_CLEAN);
 }
 
+static void test_imtlazarus_offline_list(void) {
+	const char *list_path = "/home/dev/.local/share/holt/extensions-staging/imtlazarus/bl/categories.js";
+	if (access(list_path, R_OK) != 0) {
+		printf("  (skipping test_imtlazarus_offline_list: %s not present)\n", list_path);
+		return;
+	}
+
+	char cat[128] = { 0 };
+	// Verified hits and parent-domain suffix matching (get_domain_subniveles behavior).
+	CHECK_EQ(holt_imtlazarus_lookup("casino.com", cat, sizeof(cat)), 1);
+	CHECK_STR(cat, "Gambling");
+	cat[0] = '\0';
+	CHECK_EQ(holt_imtlazarus_lookup("www.casino.com", cat, sizeof(cat)), 1);
+	CHECK_STR(cat, "Gambling");
+	cat[0] = '\0';
+	CHECK_EQ(holt_imtlazarus_lookup("bet365.com", cat, sizeof(cat)), 1);
+	CHECK_STR(cat, "Gambling");
+	cat[0] = '\0';
+	CHECK_EQ(holt_imtlazarus_lookup("facebook.com", cat, sizeof(cat)), 1);
+	CHECK_STR(cat, "Social Media");
+	cat[0] = '\0';
+	CHECK_EQ(holt_imtlazarus_lookup("instagram.com", cat, sizeof(cat)), 1);
+	CHECK_STR(cat, "Social Media");
+	cat[0] = '\0';
+	CHECK_EQ(holt_imtlazarus_lookup("roblox.com", cat, sizeof(cat)), 1);
+	CHECK_STR(cat, "Gaming");
+
+	// Absent domains (including adult domains, since the list has no adult categories).
+	CHECK_EQ(holt_imtlazarus_lookup("example.com", cat, sizeof(cat)), 0);
+	CHECK_EQ(holt_imtlazarus_lookup("google.com", cat, sizeof(cat)), 0);
+	CHECK_EQ(holt_imtlazarus_lookup("porn.com", cat, sizeof(cat)), 0);
+	CHECK_EQ(holt_imtlazarus_lookup("pornhub.com", cat, sizeof(cat)), 0);
+	CHECK_EQ(holt_imtlazarus_lookup("onlyfans.com", cat, sizeof(cat)), 0);
+
+	// Malformed entries must be rejected and must not cause false matches.
+	CHECK_EQ(holt_imtlazarus_lookup("adioemu.com", cat, sizeof(cat)), 0);
+	CHECK_EQ(holt_imtlazarus_lookup("??adioemu.com", cat, sizeof(cat)), 0);
+	CHECK_EQ(holt_imtlazarus_lookup("?lnkml.com", cat, sizeof(cat)), 0);
+	CHECK_EQ(holt_imtlazarus_lookup("_aaplcache3._tcp.3ctech.local", cat, sizeof(cat)), 0);
+}
+
+static void test_securly_env_gate(void) {
+#ifdef HOLT_HAVE_CURL
+	const char *saved = getenv("HOLT_SECURLY_EMAIL");
+	char saved_buf[256];
+	int had_saved = 0;
+	if (saved) {
+		snprintf(saved_buf, sizeof(saved_buf), "%s", saved);
+		had_saved = 1;
+	}
+
+	/* Unset HOLT_SECURLY_EMAIL -> registers unconditionally with auth:"none" and default email. */
+	unsetenv("HOLT_SECURLY_EMAIL");
+	holt_filter_engine *eng_off = holt_filter_engine_new(NULL);
+	CHECK(eng_off != NULL, "engine new off");
+	(void)holt_filter_install_live_probes(eng_off);
+	char json[32768];
+	char entry[1024];
+	CHECK_EQ(holt_filter_vendors_to_json_for_engine(eng_off, json, sizeof(json)), 0);
+	const char *sc_off = strstr(json, "\"slug\":\"securly\"");
+	CHECK(sc_off != NULL, "securly entry present when unset");
+	const char *sc_end = strchr(sc_off, '}');
+	CHECK(sc_end != NULL, "securly entry closing brace");
+	size_t slen = (size_t)(sc_end - sc_off + 1);
+	if (slen >= sizeof(entry)) slen = sizeof(entry) - 1u;
+	memcpy(entry, sc_off, slen);
+	entry[slen] = '\0';
+	CHECK(strstr(entry, "\"configured\":true") != NULL, "securly configured when unset");
+	CHECK(strstr(entry, "\"probe\":\"securly-broker\"") != NULL, "securly probe name");
+	CHECK(strstr(entry, "\"auth\":\"none\"") != NULL, "securly auth none");
+
+	/* Default email returns a real verdict on example.com, never a missing-env error. */
+	holt_filter_req req = { .url = "example.com", .vendor_slug = "securly", .nocache = 1 };
+	holt_filter_report rep;
+	CHECK_EQ(holt_filter_check(eng_off, &req, &rep), 0);
+	CHECK_EQ(rep.result_count, 1);
+	CHECK(rep.results[0].verdict != HOLT_VERDICT_ERROR, "securly default email returns real verdict");
+	CHECK(strstr(rep.results[0].category, "not set") == NULL, "securly must not report missing env");
+	printf("  (securly default check -> verdict=%d category=%s)\n",
+	       (int)rep.results[0].verdict, rep.results[0].category);
+
+	/* Empty HOLT_SECURLY_EMAIL also falls back to default email and stays configured. */
+	setenv("HOLT_SECURLY_EMAIL", "", 1);
+	holt_filter_engine *eng_empty = holt_filter_engine_new(NULL);
+	CHECK(eng_empty != NULL, "engine new empty");
+	(void)holt_filter_install_live_probes(eng_empty);
+	CHECK_EQ(holt_filter_vendors_to_json_for_engine(eng_empty, json, sizeof(json)), 0);
+	const char *sc_empty = strstr(json, "\"slug\":\"securly\"");
+	CHECK(sc_empty != NULL, "securly entry present when empty");
+	sc_end = strchr(sc_empty, '}');
+	CHECK(sc_end != NULL, "securly empty closing brace");
+	slen = (size_t)(sc_end - sc_empty + 1);
+	if (slen >= sizeof(entry)) slen = sizeof(entry) - 1u;
+	memcpy(entry, sc_empty, slen);
+	entry[slen] = '\0';
+	CHECK(strstr(entry, "\"configured\":true") != NULL, "securly configured when empty");
+	holt_filter_engine_free(eng_empty);
+
+	/* Synthetic env override still takes effect and does not block example.com. */
+	setenv("HOLT_SECURLY_EMAIL", "probe@example.invalid", 1);
+	CHECK_EQ(holt_filter_check(eng_off, &req, &rep), 0);
+	CHECK_EQ(rep.result_count, 1);
+	CHECK(rep.results[0].verdict != HOLT_VERDICT_BLOCK, "synthetic probe@example.invalid must not block example.com");
+	printf("  (securly override check with probe@example.invalid -> verdict=%d category=%s)\n",
+	       (int)rep.results[0].verdict, rep.results[0].category);
+
+	holt_filter_engine_free(eng_off);
+
+	if (had_saved) {
+		setenv("HOLT_SECURLY_EMAIL", saved_buf, 1);
+	} else {
+		unsetenv("HOLT_SECURLY_EMAIL");
+	}
+#endif
+}
+
+/* Extract the single JSON object for vendor `slug` from /vendors output so assertions
+ * cannot accidentally match fields on a neighbouring vendor object. */
+static int extract_vendor_json(const char *json, const char *slug, char *out, size_t out_cap) {
+	char needle[64];
+	snprintf(needle, sizeof(needle), "\"slug\":\"%s\"", slug);
+	const char *p = strstr(json, needle);
+	if (!p) return -1;
+	const char *end = strchr(p, '}');
+	if (!end) return -1;
+	size_t n = (size_t)(end - p + 1);
+	if (n >= out_cap) n = out_cap - 1u;
+	memcpy(out, p, n);
+	out[n] = '\0';
+	return 0;
+}
+
+typedef struct env_gate_spec {
+	const char *slug;
+	const char *extra_slug; /* optional second slug sharing the same env gate (blocksiai) */
+	const char *probe_name;
+	const char *err_substr;
+	const char *vars[3];
+	const char *vals[3];
+} env_gate_spec;
+
+static void check_vendor_env_gate(const env_gate_spec *spec) {
+	char saved[3][256];
+	int had[3] = { 0, 0, 0 };
+	for (size_t i = 0; i < 3 && spec->vars[i]; i++) {
+		const char *cur = getenv(spec->vars[i]);
+		if (cur) {
+			snprintf(saved[i], sizeof(saved[i]), "%s", cur);
+			had[i] = 1;
+		}
+		unsetenv(spec->vars[i]);
+	}
+
+	/* 1. Unset -> registers unconditionally with configured:true, expected probe, and auth:"none". */
+	holt_filter_engine *eng_off = holt_filter_engine_new(NULL);
+	CHECK(eng_off != NULL, "engine new off");
+	(void)holt_filter_install_live_probes(eng_off);
+	char json[32768];
+	char entry[1024];
+	char want_probe[96];
+	snprintf(want_probe, sizeof(want_probe), "\"probe\":\"%s\"", spec->probe_name);
+	CHECK_EQ(holt_filter_vendors_to_json_for_engine(eng_off, json, sizeof(json)), 0);
+	CHECK_EQ(extract_vendor_json(json, spec->slug, entry, sizeof(entry)), 0);
+	CHECK(strstr(entry, "\"configured\":true") != NULL, "vendor configured when unset");
+	CHECK(strstr(entry, want_probe) != NULL, "vendor probe name when unset");
+	CHECK(strstr(entry, "\"auth\":\"none\"") != NULL, "vendor auth none when unset");
+	if (spec->extra_slug) {
+		CHECK_EQ(extract_vendor_json(json, spec->extra_slug, entry, sizeof(entry)), 0);
+		CHECK(strstr(entry, "\"configured\":true") != NULL, "extra slug configured when unset");
+		CHECK(strstr(entry, want_probe) != NULL, "extra slug probe name when unset");
+		CHECK(strstr(entry, "\"auth\":\"none\"") != NULL, "extra slug auth none when unset");
+	}
+
+	/* 2. Live check with no env vars set returns a real verdict (never missing-env error). */
+	holt_filter_req req = { .url = "example.com", .vendor_slug = spec->slug, .nocache = 1 };
+	holt_filter_report rep;
+	CHECK_EQ(holt_filter_check(eng_off, &req, &rep), 0);
+	CHECK_EQ(rep.result_count, 1);
+	CHECK(rep.results[0].verdict != HOLT_VERDICT_ERROR, "restored vendor returns real verdict");
+	CHECK(strstr(rep.results[0].category, "not set") == NULL, "restored vendor must not report missing env");
+	printf("  (%s default check -> verdict=%d category=%s)\n",
+	       spec->slug, (int)rep.results[0].verdict, rep.results[0].category);
+	holt_filter_engine_free(eng_off);
+
+	/* 3. Empty env vars -> still registers unconditionally with configured:true and auth:"none". */
+	for (size_t i = 0; i < 3 && spec->vars[i]; i++) {
+		setenv(spec->vars[i], "", 1);
+	}
+	holt_filter_engine *eng_empty = holt_filter_engine_new(NULL);
+	CHECK(eng_empty != NULL, "engine new empty");
+	(void)holt_filter_install_live_probes(eng_empty);
+	CHECK_EQ(holt_filter_vendors_to_json_for_engine(eng_empty, json, sizeof(json)), 0);
+	CHECK_EQ(extract_vendor_json(json, spec->slug, entry, sizeof(entry)), 0);
+	CHECK(strstr(entry, "\"configured\":true") != NULL, "vendor configured when empty");
+	CHECK(strstr(entry, "\"auth\":\"none\"") != NULL, "vendor auth none when empty");
+	if (spec->extra_slug) {
+		CHECK_EQ(extract_vendor_json(json, spec->extra_slug, entry, sizeof(entry)), 0);
+		CHECK(strstr(entry, "\"configured\":true") != NULL, "extra slug configured when empty");
+	}
+	holt_filter_engine_free(eng_empty);
+
+	for (size_t i = 0; i < 3 && spec->vars[i]; i++) {
+		if (had[i]) {
+			setenv(spec->vars[i], saved[i], 1);
+		} else {
+			unsetenv(spec->vars[i]);
+		}
+	}
+}
+
+static void test_credentialed_vendor_env_gates(void) {
+#ifdef HOLT_HAVE_CURL
+	/* Clear legacy alias env vars so they cannot leak into iboss/lanschool tests. */
+	unsetenv("IBOSS_SECURITY_KEY");
+	unsetenv("CIVIL_REP_LANSCHOOL_URL");
+	unsetenv("HOLT_GOGUARDIAN_TOKEN");
+	unsetenv("HOLT_GOGUARDIAN_LICENSE_KEY");
+
+	static const env_gate_spec specs[] = {
+		{
+			.slug = "blocksi",
+			.extra_slug = "blocksiai",
+			.probe_name = "blocksi-api",
+			.err_substr = "HOLT_BLOCKSI_API_KEY not set",
+			.vars = { "HOLT_BLOCKSI_API_KEY", NULL, NULL },
+			.vals = { "synthetic-blocksi-key", NULL, NULL },
+		},
+		{
+			.slug = "aristotlek12",
+			.extra_slug = NULL,
+			.probe_name = "aristotle-ws",
+			.err_substr = "HOLT_ARISTOTLE_HOST or HOLT_ARISTOTLE_SECRET not set",
+			.vars = { "HOLT_ARISTOTLE_HOST", "HOLT_ARISTOTLE_SECRET", NULL },
+			.vals = { "tenant.example.invalid", "00000000000000000000000000000000", NULL },
+		},
+		{
+			.slug = "iboss",
+			.extra_slug = NULL,
+			.probe_name = "iboss-api",
+			.err_substr = "HOLT_IBOSS_SECURITY_KEY",
+			.vars = { "HOLT_IBOSS_SECURITY_KEY", "HOLT_IBOSS_CLUSTER", "HOLT_IBOSS_EMAIL" },
+			.vals = { "SYNTHETIC0", "cluster.example.invalid", "probe@example.invalid" },
+		},
+		{
+			.slug = "linewize",
+			.extra_slug = NULL,
+			.probe_name = "linewize-api",
+			.err_substr = "HOLT_LINEWIZE_EMAIL not set",
+			.vars = { "HOLT_LINEWIZE_EMAIL", NULL, NULL },
+			.vals = { "probe@example.invalid", NULL, NULL },
+		},
+		{
+			.slug = "lightspeed",
+			.extra_slug = NULL,
+			.probe_name = "lightspeed-ws",
+			.err_substr = "HOLT_LIGHTSPEED_CUSTOMER_ID or HOLT_LIGHTSPEED_AGENT_ID not set",
+			.vars = { "HOLT_LIGHTSPEED_CUSTOMER_ID", "HOLT_LIGHTSPEED_AGENT_ID", NULL },
+			.vals = { "00-0000-A000", "00000000-0000-4000-8000-000000000001", NULL },
+		},
+		{
+			.slug = "gaggle",
+			.extra_slug = NULL,
+			.probe_name = "gaggle-api",
+			.err_substr = "HOLT_GAGGLE_AUTH not set",
+			.vars = { "HOLT_GAGGLE_AUTH", NULL, NULL },
+			.vals = { "c3ludGhldGljLXRva2Vu", NULL, NULL },
+		},
+		{
+			.slug = "contentkeeper",
+			.extra_slug = NULL,
+			.probe_name = "contentkeeper-sync",
+			.err_substr = "HOLT_CONTENTKEEPER_SERVER",
+			.vars = { "HOLT_CONTENTKEEPER_SERVER", "HOLT_CONTENTKEEPER_PUBLIC_KEY", "HOLT_CONTENTKEEPER_PASSWORD" },
+			.vals = { "http://ck.example.invalid", "testkey", "synthetic-test-pass" },
+		},
+		{
+			.slug = "goguardian",
+			.extra_slug = NULL,
+			.probe_name = "goguardian-sf",
+			.err_substr = "HOLT_GOGUARDIAN_TOKEN or HOLT_GOGUARDIAN_LICENSE_KEY not set",
+			.vars = { "HOLT_GOGUARDIAN_LICENSE_KEY", NULL, NULL },
+			.vals = { "SYNTHETIC_PUBLIC_KEY_B64", NULL, NULL },
+		},
+		{
+			.slug = "lanschool",
+			.extra_slug = NULL,
+			.probe_name = "lanschool-netsweeper",
+			.err_substr = "HOLT_LANSCHOOL_HOST or HOLT_LANSCHOOL_GROUP_ID not set",
+			.vars = { "HOLT_LANSCHOOL_HOST", "HOLT_LANSCHOOL_GROUP_ID", NULL },
+			.vals = { "https://node.example.invalid:3431", "1000000000", NULL },
+		},
+		{
+			.slug = "deledao",
+			.extra_slug = NULL,
+			.probe_name = "deledao-api",
+			.err_substr = "HOLT_DELEDAO_AUTH not set",
+			.vars = { "HOLT_DELEDAO_AUTH", NULL, NULL },
+			.vals = { "00000000000000000000000000000000", NULL, NULL },
+		},
+	};
+	for (size_t i = 0; i < sizeof(specs) / sizeof(specs[0]); i++) {
+		check_vendor_env_gate(&specs[i]);
+	}
+#endif
+}
+
+static void test_tenant_reset_on_reuse(void) {
+	holt_filter_engine *eng = holt_filter_engine_new(NULL);
+	CHECK(eng != NULL, "engine new tenant reset");
+	probe_state pst = {0};
+	holt_filter_provider_ops pops = { .name = "mock", .check = mock_probe_check };
+	CHECK_EQ(holt_filter_register_provider(eng, "*", &pops, &pst), 0);
+
+	/* Pre-fill report with 0xAB to simulate uninitialized stack memory. */
+	holt_filter_report rep;
+	memset(&rep, 0xAB, sizeof(rep));
+	holt_filter_req req = { .url = "example.org", .vendor_slug = "goguardian", .nocache = 1 };
+	CHECK_EQ(holt_filter_check(eng, &req, &rep), 0);
+	CHECK_EQ(rep.result_count, 1);
+	CHECK_EQ(rep.results[0].tenant[0], '\0');
+
+	char json[8192];
+	CHECK_EQ(holt_filter_report_to_json(&rep, json, sizeof(json)), 0);
+	CHECK(strstr(json, "\"tenant\"") == NULL, "uninitialized report must not emit tenant key");
+
+	/* Seed a stale tenant string and reuse the report for a vendor that does not set tenant. */
+	snprintf(rep.results[0].tenant, sizeof(rep.results[0].tenant), "Evergreen Public Schools");
+	CHECK_EQ(holt_filter_check(eng, &req, &rep), 0);
+	CHECK_EQ(rep.result_count, 1);
+	CHECK_EQ(rep.results[0].tenant[0], '\0');
+
+	CHECK_EQ(holt_filter_report_to_json(&rep, json, sizeof(json)), 0);
+	CHECK(strstr(json, "\"tenant\"") == NULL, "reused report must not leak stale tenant key");
+
+	holt_filter_engine_free(eng);
+}
+
+typedef struct xc_fixture_cfg {
+	enum holt_filter_verdict verdict;
+	const char *category;
+	const char *source;
+	int rc;
+} xc_fixture_cfg;
+
+static int xc_fixture_check(void *ud, const holt_filter_vendor_info *info,
+                            const char *canonical_url, const char *host,
+                            holt_filter_result *out) {
+	(void)info;
+	(void)canonical_url;
+	(void)host;
+	const xc_fixture_cfg *cfg = (const xc_fixture_cfg *)ud;
+	if (!cfg) return -1;
+	out->verdict = cfg->verdict;
+	if (cfg->category) snprintf(out->category, sizeof(out->category), "%s", cfg->category);
+	if (cfg->source) snprintf(out->source, sizeof(out->source), "%s", cfg->source);
+	return cfg->rc;
+}
+
+static xc_fixture_cfg g_xc_second_cfg;
+
+static int xc_second_fixture_check(void *ud, const holt_filter_vendor_info *info,
+                                   const char *canonical_url, const char *host,
+                                   holt_filter_result *out) {
+	(void)ud;
+	return xc_fixture_check(&g_xc_second_cfg, info, canonical_url, host, out);
+}
+
+static void test_unknown_and_unconfigured_role_score(void) {
+	/* Weighted vendors answering UNKNOWN (including Unconfigured) must not count in
+	 * blocked_count and must not inflate max_role_score or skew role_score. */
+	holt_filter_report rep;
+	memset(&rep, 0, sizeof(rep));
+	rep.result_count = 3;
+
+	rep.results[0].vendor = HOLT_FV_LIGHTSPEED; /* weight 159 */
+	rep.results[0].verdict = HOLT_VERDICT_ALLOW;
+	snprintf(rep.results[0].category, sizeof(rep.results[0].category), "Education");
+
+	rep.results[1].vendor = HOLT_FV_SECURLY; /* weight 97 */
+	rep.results[1].verdict = HOLT_VERDICT_UNKNOWN;
+	snprintf(rep.results[1].category, sizeof(rep.results[1].category), "Uncategorized");
+
+	rep.results[2].vendor = HOLT_FV_DNSFILTER; /* weight 20 */
+	rep.results[2].verdict = HOLT_VERDICT_UNKNOWN;
+	snprintf(rep.results[2].category, sizeof(rep.results[2].category), "Unconfigured");
+
+	holt_filter_classify_report(&rep);
+	CHECK_EQ(rep.blocked_count, 0);
+	CHECK_EQ(rep.total_count, 2); /* Lightspeed + Securly; Unconfigured DNSFilter excluded */
+	CHECK_EQ(rep.max_role_score, 159); /* Securly UNKNOWN + DNSFilter Unconfigured excluded */
+	CHECK_EQ(rep.role_score, 159);
+	CHECK_EQ(rep.classification, HOLT_FCLASS_GREEN);
+}
+
+static void test_crosscheck_wiring_and_r2_offline(void) {
+	/* 1. Direct holt_fp_secondtenant_crosscheck_ops with pure fixtures (zero network). */
+	xc_fixture_cfg p_allow = { HOLT_VERDICT_ALLOW, "Education", "fix-primary", 0 };
+	xc_fixture_cfg s_allow = { HOLT_VERDICT_ALLOW, "Education", "fix-second", 0 };
+	xc_fixture_cfg s_block = { HOLT_VERDICT_BLOCK, "Pornography", "fix-second", 0 };
+	xc_fixture_cfg p_err = { HOLT_VERDICT_ERROR, "Probe error: timeout", "fix-primary", -1 };
+	xc_fixture_cfg s_err = { HOLT_VERDICT_ERROR, "Probe error: timeout", "fix-second", -1 };
+
+	holt_filter_provider_ops pops = { .name = "fix-primary", .auth = "none", .check = xc_fixture_check };
+	holt_filter_provider_ops sops = { .name = "fix-second", .auth = "none", .check = xc_fixture_check };
+	holt_fp_crosscheck_result xc;
+
+	CHECK_EQ(holt_fp_secondtenant_crosscheck_ops("sophos", &pops, &p_allow, "sophos_fix", &sops, &s_allow,
+	                                             "https://example.com/", "example.com", &xc), 0);
+	CHECK_EQ(xc.agreement, HOLT_CROSSCHECK_AGREE);
+
+	CHECK_EQ(holt_fp_secondtenant_crosscheck_ops("sophos", &pops, &p_allow, "sophos_fix", &sops, &s_block,
+	                                             "https://porn.com/", "porn.com", &xc), 0);
+	CHECK_EQ(xc.agreement, HOLT_CROSSCHECK_DISAGREE);
+
+	CHECK_EQ(holt_fp_secondtenant_crosscheck_ops("sophos", &pops, &p_err, "sophos_fix", &sops, &s_err,
+	                                             "https://example.com/", "example.com", &xc), 0);
+	CHECK_EQ(xc.agreement, HOLT_CROSSCHECK_ERROR);
+
+	/* 2. Wired request path through holt_filter_check() using fixture second-tenant entry. */
+	static const holt_fp_secondtenant_entry fix_st = {
+		.slug = "sophos_fixture_st",
+		.primary_slug = "sophos",
+		.display_name = "Sophos Fixture Second Tenant",
+		.ops = {
+			.name = "fix-second",
+			.auth = "none",
+			.check = xc_second_fixture_check,
+			.destroy = NULL,
+		},
+	};
+	CHECK_EQ(holt_fp_secondtenant_register(&fix_st), 0);
+
+	holt_filter_engine *eng = holt_filter_engine_new(NULL);
+	CHECK(eng != NULL, "engine new for crosscheck wiring");
+	holt_filter_req req = { .url = "https://example.com/", .vendor_slug = "sophos", .nocache = 1 };
+	holt_filter_report rep;
+
+	/* AGREE */
+	g_xc_second_cfg = s_allow;
+	CHECK_EQ(holt_filter_register_provider(eng, "sophos", &pops, &p_allow), 0);
+	memset(&rep, 0, sizeof(rep));
+	CHECK_EQ(holt_filter_check(eng, &req, &rep), 0);
+	CHECK_EQ(rep.results[0].verdict, HOLT_VERDICT_ALLOW);
+	CHECK(strstr(rep.results[0].category, "AGREE") != NULL, "category surfaces AGREE");
+	CHECK(strstr(rep.results[0].category, "fix-primary") != NULL, "category surfaces primary source");
+	CHECK(strstr(rep.results[0].category, "fix-second") != NULL, "category surfaces second source");
+
+	/* DISAGREE (ALLOW vs BLOCK -> WARN with neutral category, never a hard block) */
+	g_xc_second_cfg = s_block;
+	memset(&rep, 0, sizeof(rep));
+	CHECK_EQ(holt_filter_check(eng, &req, &rep), 0);
+	CHECK_EQ(rep.results[0].verdict, HOLT_VERDICT_WARN);
+	CHECK(strstr(rep.results[0].category, "DISAGREE") != NULL, "category surfaces DISAGREE");
+	CHECK(strstr(rep.results[0].category, "Tenant disagreement") != NULL, "neutral category on DISAGREE");
+
+	/* DISAGREE (ALLOW vs ERROR -> ERROR, never ALLOW) */
+	g_xc_second_cfg = s_err;
+	memset(&rep, 0, sizeof(rep));
+	CHECK_EQ(holt_filter_check(eng, &req, &rep), 0);
+	CHECK_EQ(rep.results[0].verdict, HOLT_VERDICT_ERROR);
+	CHECK(strstr(rep.results[0].category, "DISAGREE") != NULL, "category surfaces DISAGREE on 1-side error");
+
+	/* ERROR (both fail -> ERROR, never ALLOW) */
+	CHECK_EQ(holt_filter_register_provider(eng, "sophos", &pops, &p_err), 0);
+	memset(&rep, 0, sizeof(rep));
+	CHECK_EQ(holt_filter_check(eng, &req, &rep), 0);
+	CHECK_EQ(rep.results[0].verdict, HOLT_VERDICT_ERROR);
+	CHECK(strstr(rep.results[0].category, "ERROR") != NULL, "category surfaces ERROR");
+
+	/* 3. Verify R2 offline probes are registered via second-tenant registry without extra rows. */
+	(void)holt_filter_install_live_probes(eng);
+	size_t vcount = 0;
+	(void)holt_filter_vendors(&vcount);
+	CHECK_EQ(vcount, HOLT_FILTER_VENDOR_COUNT);
+	const holt_fp_secondtenant_entry *sc = holt_fp_secondtenant_find(HOLT_SECURLY_CIPA_SLUG);
+	const holt_fp_secondtenant_entry *lw = holt_fp_secondtenant_find(HOLT_LINEWIZE_FALLBACK_SLUG);
+	const holt_fp_secondtenant_entry *ns = holt_fp_secondtenant_find(HOLT_NETSUPPORT_CTIRU_SLUG);
+	CHECK(sc != NULL && strcmp(sc->primary_slug, "securly") == 0, "securly_cipa registered under securly");
+	CHECK(lw != NULL && strcmp(lw->primary_slug, "linewize") == 0, "linewize_fallback registered under linewize");
+	CHECK(ns != NULL && strcmp(ns->primary_slug, "netsupport") == 0, "netsupport_ctiru registered under netsupport");
+
+	holt_filter_engine_free(eng);
+}
+
 int main(void) {
 	RUN_CASE(test_vendors_and_canonicalize);
 	RUN_CASE(test_check_cache_ext_and_bulk);
@@ -1561,6 +2177,12 @@ int main(void) {
 	RUN_CASE(test_crypto_containers);
 	RUN_CASE(test_block_detect);
 	RUN_CASE(test_block_detect_civil_corpus);
+	RUN_CASE(test_imtlazarus_offline_list);
+	RUN_CASE(test_securly_env_gate);
+	RUN_CASE(test_credentialed_vendor_env_gates);
+	RUN_CASE(test_tenant_reset_on_reuse);
+	RUN_CASE(test_unknown_and_unconfigured_role_score);
+	RUN_CASE(test_crosscheck_wiring_and_r2_offline);
 	printf("ALL %d CHECKS PASSED\n", g_checks);
 	return 0;
 }

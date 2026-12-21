@@ -51,10 +51,14 @@ function validateDomain(domain) {
   return s;
 }
 
-function validateTarget(target) {
+const ALLOWED_BYOD_TARGETS = new Set(["abstract", "fracital", "stomp", "holy", "krunk", "splash"]);
+
+export function validateTarget(target) {
   const s = String(target ?? "").trim();
-  if (!s || /[\r\n\0]/.test(s)) {
-    throw new Error("Target must be a non-empty string without control characters");
+  if (!ALLOWED_BYOD_TARGETS.has(s)) {
+    throw new Error(
+      `Invalid BYOD target: ${s || "(empty)"} (expected one of: ${[...ALLOWED_BYOD_TARGETS].join(", ")})`,
+    );
   }
   return s;
 }
@@ -428,9 +432,164 @@ except Exception as e:
     print(json.dumps({"ok": False, "error": str(e)}))
 `;
 
+const MAX_LOGS_GREP_LEN = 256;
+const MAX_LOGS_GREP_DEPTH = 8;
+const MAX_LOGS_GREP_REPEAT = 100;
+
+export function validateLogsGrep(grep) {
+  if (grep === undefined || grep === null) return "holt|fracital_bot";
+  if (typeof grep !== "string") {
+    throw new Error("holt_logs grep must be a string");
+  }
+  if (grep === "") return "";
+  if (grep.length > MAX_LOGS_GREP_LEN) {
+    throw new Error(`Invalid grep pattern: length ${grep.length} exceeds max ${MAX_LOGS_GREP_LEN}`);
+  }
+  if (/[\x00-\x1f\x7f]/.test(grep)) {
+    throw new Error("Invalid grep pattern: control characters are not allowed");
+  }
+
+  // Scan the regex to reject nested quantifiers, quantified alternations,
+  // backreferences, and excessive repetition bounds before sending to Python re.
+  const stack = [{ hasQuantifier: false, hasAlternation: false }];
+  let inCharClass = false;
+  let lastToken = null; // "atom" | "group" | "quantifier" | null
+  let lastClosedGroup = null;
+
+  for (let i = 0; i < grep.length; i++) {
+    const ch = grep[i];
+
+    if (ch === "\\") {
+      if (i + 1 >= grep.length) {
+        throw new Error("Invalid grep pattern: trailing backslash");
+      }
+      const next = grep[++i];
+      if (!inCharClass && next >= "1" && next <= "9") {
+        throw new Error("Invalid grep pattern: backreferences are not allowed");
+      }
+      if (!inCharClass) {
+        lastToken = "atom";
+        lastClosedGroup = null;
+      }
+      continue;
+    }
+
+    if (inCharClass) {
+      if (ch === "]") {
+        inCharClass = false;
+        lastToken = "atom";
+        lastClosedGroup = null;
+      }
+      continue;
+    }
+
+    if (ch === "[") {
+      inCharClass = true;
+      if (grep[i + 1] === "^") i++;
+      if (grep[i + 1] === "]") i++;
+      continue;
+    }
+
+    if (ch === "(") {
+      if (stack.length > MAX_LOGS_GREP_DEPTH) {
+        throw new Error(`Invalid grep pattern: group nesting exceeds max depth ${MAX_LOGS_GREP_DEPTH}`);
+      }
+      stack.push({ hasQuantifier: false, hasAlternation: false });
+      if (grep[i + 1] === "?") i++;
+      lastToken = null;
+      lastClosedGroup = null;
+      continue;
+    }
+
+    if (ch === ")") {
+      if (stack.length <= 1) {
+        throw new Error("Invalid grep pattern: unmatched ')'");
+      }
+      lastClosedGroup = stack.pop();
+      if (lastClosedGroup.hasQuantifier) {
+        stack[stack.length - 1].hasQuantifier = true;
+      }
+      lastToken = "group";
+      continue;
+    }
+
+    if (ch === "|") {
+      stack[stack.length - 1].hasAlternation = true;
+      lastToken = null;
+      lastClosedGroup = null;
+      continue;
+    }
+
+    const isStarOrPlus = ch === "+" || ch === "*";
+    const isBraceQuant = ch === "{";
+    if (isStarOrPlus || isBraceQuant) {
+      let isRepeating = isStarOrPlus;
+      if (isBraceQuant) {
+        const closeIdx = grep.indexOf("}", i + 1);
+        const body = closeIdx !== -1 ? grep.slice(i + 1, closeIdx) : "";
+        const m = /^(\d+)(?:,(\d*))?$/.exec(body);
+        if (!m) {
+          // Literal '{'
+          lastToken = "atom";
+          lastClosedGroup = null;
+          continue;
+        }
+        const minRep = Number(m[1]);
+        const maxRep = m[2] === undefined ? minRep : m[2] === "" ? Infinity : Number(m[2]);
+        if (minRep > MAX_LOGS_GREP_REPEAT || (Number.isFinite(maxRep) && maxRep > MAX_LOGS_GREP_REPEAT)) {
+          throw new Error(`Invalid grep pattern: repetition bound exceeds max ${MAX_LOGS_GREP_REPEAT}`);
+        }
+        isRepeating = maxRep > 1;
+        i = closeIdx;
+      }
+
+      if (lastToken === "quantifier") {
+        throw new Error("Invalid grep pattern: chained quantifiers are not allowed");
+      }
+      if (isRepeating && lastToken === "group" && lastClosedGroup) {
+        if (lastClosedGroup.hasQuantifier) {
+          throw new Error("Invalid grep pattern: nested quantifiers are not allowed");
+        }
+        if (lastClosedGroup.hasAlternation) {
+          throw new Error("Invalid grep pattern: quantified alternation groups are not allowed");
+        }
+      }
+      if (isRepeating) {
+        stack[stack.length - 1].hasQuantifier = true;
+      }
+      // Allow optional lazy modifier '?' after a quantifier.
+      if (grep[i + 1] === "?") i++;
+      lastToken = "quantifier";
+      lastClosedGroup = null;
+      continue;
+    }
+
+    if (ch === "?") {
+      if (lastToken === "quantifier") {
+        throw new Error("Invalid grep pattern: chained quantifiers are not allowed");
+      }
+      stack[stack.length - 1].hasQuantifier = true;
+      lastToken = "quantifier";
+      lastClosedGroup = null;
+      continue;
+    }
+
+    lastToken = "atom";
+    lastClosedGroup = null;
+  }
+
+  if (inCharClass) {
+    throw new Error("Invalid grep pattern: unclosed character class");
+  }
+  if (stack.length !== 1) {
+    throw new Error("Invalid grep pattern: unclosed group");
+  }
+  return grep;
+}
+
 export function getHoltLogs({ lines = 60, grep = "holt|fracital_bot" } = {}) {
   const safeLines = Math.max(1, Math.min(500, Math.floor(Number(lines) || 60)));
-  const safeGrep = typeof grep === "string" ? grep : "holt|fracital_bot";
+  const safeGrep = validateLogsGrep(grep);
   return sshPython(REMOTE_LOGS_PY, { lines: safeLines, grep: safeGrep }, 18000);
 }
 
@@ -446,4 +605,310 @@ export async function getEdgeModuleStatus() {
     { timeout: 10000 },
   );
   return { ok: true, status: stdout.trim() };
+}
+
+const DEFAULT_EXT_STAGING_ROOT = path.join(os.homedir(), ".local", "share", "holt", "extensions-staging");
+const DEFAULT_EXT_REMOTE_ROOT = "/opt/holt/extensions";
+
+export function validateExtInstallDir(dirPath) {
+  if (typeof dirPath !== "string" || !dirPath) {
+    throw new Error("holt_ext_install requires an absolute dirPath under /opt/holt/extensions");
+  }
+  if (/[\x00-\x1f\x7f]/.test(dirPath)) {
+    throw new Error("Invalid dirPath: NUL and control characters are not allowed");
+  }
+  if (!dirPath.startsWith("/")) {
+    throw new Error("holt_ext_install requires an absolute dirPath starting with '/' under /opt/holt/extensions");
+  }
+  if (dirPath.split("/").includes("..")) {
+    throw new Error("Invalid dirPath: path traversal ('..') is not allowed");
+  }
+  const normalized = path.posix.normalize(dirPath).replace(/\/+$/, "");
+  if (
+    !normalized.startsWith(`${DEFAULT_EXT_REMOTE_ROOT}/`) ||
+    normalized.length <= DEFAULT_EXT_REMOTE_ROOT.length + 1 ||
+    normalized.split("/").includes("..")
+  ) {
+    throw new Error(`Invalid dirPath: path must be under ${DEFAULT_EXT_REMOTE_ROOT}`);
+  }
+  return normalized;
+}
+
+export function validateExtFolderName(name) {
+  const s = String(name ?? "").trim();
+  if (!s || s === "." || s === ".." || s.startsWith(".") || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(s)) {
+    throw new Error(`Invalid extension vendor folder name: ${s || "(empty)"}`);
+  }
+  return s;
+}
+
+export function validateRemoteExtRoot(remoteRoot) {
+  const s = String(remoteRoot ?? "").trim();
+  if (!s || !s.startsWith("/") || s.includes("..") || /[\s\r\n\0'"\\$`;&|<>]/.test(s)) {
+    throw new Error(`Invalid remote extension root: ${s || "(empty)"}`);
+  }
+  const normalized = path.posix.normalize(s).replace(/\/+$/, "");
+  if (!normalized || normalized === "/") {
+    throw new Error(`Invalid remote extension root: ${s}`);
+  }
+  return normalized;
+}
+
+function shellSingleQuote(s) {
+  return `'${String(s).replace(/'/g, `'\\''`)}'`;
+}
+
+function resolveStagingRoot(stagingRoot) {
+  const raw = stagingRoot ?? process.env.HOLT_EXT_STAGING_DIR ?? DEFAULT_EXT_STAGING_ROOT;
+  const resolved = path.resolve(String(raw));
+  let stat;
+  try {
+    stat = fs.statSync(resolved);
+  } catch {
+    throw new Error(`Extension staging directory does not exist: ${resolved}`);
+  }
+  if (!stat.isDirectory()) {
+    throw new Error(`Extension staging path is not a directory: ${resolved}`);
+  }
+  return resolved;
+}
+
+function resolveSyncTargets(stagingRoot, vendor) {
+  if (vendor !== undefined && vendor !== null && String(vendor).trim() !== "" && String(vendor).trim() !== "all") {
+    const folder = validateExtFolderName(vendor);
+    const full = path.join(stagingRoot, folder);
+    let st;
+    try {
+      st = fs.lstatSync(full);
+    } catch {
+      throw new Error(`Extension bundle not found in staging: ${folder}`);
+    }
+    if (!st.isDirectory()) {
+      throw new Error(`Staging entry is not a directory: ${folder}`);
+    }
+    return [folder];
+  }
+
+  const entries = fs.readdirSync(stagingRoot, { withFileTypes: true });
+  const folders = [];
+  for (const ent of entries) {
+    if (ent.name.startsWith(".")) continue;
+    if (!ent.isDirectory()) continue;
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(ent.name)) continue;
+    folders.push(ent.name);
+  }
+  folders.sort();
+  return folders;
+}
+
+/**
+ * Parse `rsync --itemize-changes --stats` output for copied/deleted paths and
+ * transferred byte counts.
+ */
+export function parseRsyncOutput(stdout) {
+  const copied = [];
+  const deleted = [];
+  let bytesTransferred = 0;
+  let totalFileSize = 0;
+
+  for (const rawLine of String(stdout || "").split(/\r?\n/)) {
+    const line = rawLine.trimEnd();
+    if (!line) continue;
+
+    if (line.startsWith("*deleting   ")) {
+      deleted.push(line.slice("*deleting   ".length).trim());
+      continue;
+    }
+
+    const xferMatch = line.match(/^Total transferred file size:\s*([\d,]+)\s+bytes/i);
+    if (xferMatch) {
+      bytesTransferred = Number(xferMatch[1].replace(/,/g, "")) || 0;
+      continue;
+    }
+    const totalMatch = line.match(/^Total file size:\s*([\d,]+)\s+bytes/i);
+    if (totalMatch) {
+      totalFileSize = Number(totalMatch[1].replace(/,/g, "")) || 0;
+      continue;
+    }
+
+    // rsync --itemize-changes emits an 11-char code followed by a space and path.
+    // '>' or '<' at index 0 with 'f' at index 1 indicates a transferred regular file.
+    const itemMatch = line.match(/^([<>ch.*][fdLDS][.+a-zA-Z?]{9})\s+(.+)$/);
+    if (itemMatch) {
+      const flags = itemMatch[1];
+      const relPath = itemMatch[2];
+      if ((flags[0] === ">" || flags[0] === "<") && flags[1] === "f") {
+        copied.push(relPath);
+      }
+    }
+  }
+
+  return { copied, deleted, bytesTransferred, totalFileSize };
+}
+
+function buildRsyncSshCommand() {
+  const parts = ["ssh", ...getSshArgs()];
+  return parts.map(shellSingleQuote).join(" ");
+}
+
+function runCommandWithLimits(cmd, args, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(cmd, args, { stdio: ["ignore", "pipe", "pipe"] });
+    const out = [];
+    const err = [];
+    let outTotal = 0;
+    let errTotal = 0;
+    let settled = false;
+
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fn(value);
+    };
+
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      finish(reject, new Error(`${cmd} timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+
+    child.stdout.on("data", (d) => {
+      outTotal += d.length;
+      if (outTotal > MAX_STDOUT_BYTES) {
+        child.kill("SIGKILL");
+        finish(reject, new Error(`${cmd} stdout exceeded ${MAX_STDOUT_BYTES} bytes`));
+        return;
+      }
+      out.push(d);
+    });
+    child.stderr.on("data", (d) => {
+      errTotal += d.length;
+      if (errTotal <= MAX_STDERR_BYTES) err.push(d);
+    });
+    child.on("error", (e) => finish(reject, e));
+    child.on("close", (code) => {
+      const stdout = Buffer.concat(out).toString("utf8");
+      const stderr = Buffer.concat(err).toString("utf8").trim();
+      if (code !== 0) {
+        finish(reject, new Error(stderr || `${cmd} exited ${code}`));
+      } else {
+        finish(resolve, { stdout, stderr });
+      }
+    });
+  });
+}
+
+/**
+ * Sync staged Chrome extension bundles from local staging to edge
+ * (/opt/holt/extensions/<folder>/) via rsync over SSH.
+ *
+ * Options:
+ * - vendor: single folder name or "all" / omitted for all staged folders
+ * - prune: delete extraneous files inside synced destination folder(s) on edge (default false)
+ * - dryRun: pass --dry-run to rsync (default false)
+ * - timeoutMs: per-vendor rsync timeout in ms (default 120000, max 600000)
+ * - stagingRoot / remoteRoot / localTransport: overrides for testing or custom paths
+ */
+export async function syncExtensions({
+  vendor = "all",
+  prune = false,
+  dryRun = false,
+  timeoutMs = 120000,
+  stagingRoot = undefined,
+  remoteRoot = undefined,
+  localTransport = false,
+} = {}) {
+  const safeTimeout = Math.max(5000, Math.min(600000, Math.floor(Number(timeoutMs) || 120000)));
+  const resolvedStaging = resolveStagingRoot(stagingRoot);
+  const resolvedRemoteRoot = validateRemoteExtRoot(
+    remoteRoot ?? process.env.HOLT_EXT_REMOTE_DIR ?? DEFAULT_EXT_REMOTE_ROOT,
+  );
+  const folders = resolveSyncTargets(resolvedStaging, vendor);
+  const useLocal = Boolean(localTransport) || process.env.HOLT_EXT_SYNC_LOCAL === "1";
+  const host = useLocal ? null : getEdgeHost();
+
+  const results = [];
+  let totalBytesTransferred = 0;
+  let totalCopiedFiles = 0;
+  let totalDeletedFiles = 0;
+  let allOk = true;
+
+  for (const folder of folders) {
+    const srcDir = `${path.join(resolvedStaging, folder)}/`;
+    const destDir = `${resolvedRemoteRoot}/${folder}/`;
+    const rsyncArgs = [
+      "-rt",
+      "--itemize-changes",
+      "--stats",
+      "--no-owner",
+      "--no-group",
+      "--chmod=Du=rwx,Dg=rx,Do=rx,Fu=rw,Fg=r,Fo=r",
+    ];
+    if (prune) rsyncArgs.push("--delete");
+    if (dryRun) rsyncArgs.push("--dry-run");
+
+    if (useLocal) {
+      if (!dryRun) {
+        fs.mkdirSync(destDir, { recursive: true, mode: 0o755 });
+      }
+      rsyncArgs.push("--", srcDir, destDir);
+    } else {
+      const mkdirCmd = `mkdir -p -- ${shellSingleQuote(destDir)}`;
+      rsyncArgs.push(
+        "-e",
+        buildRsyncSshCommand(),
+        `--rsync-path=${mkdirCmd} && rsync`,
+        "--",
+        srcDir,
+        `${host}:${destDir}`,
+      );
+    }
+
+    try {
+      const { stdout } = await runCommandWithLimits("rsync", rsyncArgs, safeTimeout);
+      const parsed = parseRsyncOutput(stdout);
+      totalBytesTransferred += parsed.bytesTransferred;
+      totalCopiedFiles += parsed.copied.length;
+      totalDeletedFiles += parsed.deleted.length;
+      results.push({
+        vendor: folder,
+        ok: true,
+        destination: useLocal ? destDir : `${host}:${destDir}`,
+        copiedCount: parsed.copied.length,
+        copied: parsed.copied,
+        deletedCount: parsed.deleted.length,
+        deleted: parsed.deleted,
+        bytesTransferred: parsed.bytesTransferred,
+        totalFileSize: parsed.totalFileSize,
+      });
+    } catch (err) {
+      allOk = false;
+      results.push({
+        vendor: folder,
+        ok: false,
+        destination: useLocal ? destDir : `${host}:${destDir}`,
+        error: err?.message || String(err),
+        copiedCount: 0,
+        copied: [],
+        deletedCount: 0,
+        deleted: [],
+        bytesTransferred: 0,
+        totalFileSize: 0,
+      });
+    }
+  }
+
+  return {
+    ok: allOk,
+    stagingRoot: resolvedStaging,
+    remoteRoot: resolvedRemoteRoot,
+    host: useLocal ? "local" : host,
+    prune: Boolean(prune),
+    dryRun: Boolean(dryRun),
+    vendorCount: results.length,
+    totalCopiedFiles,
+    totalDeletedFiles,
+    totalBytesTransferred,
+    vendors: results,
+  };
 }

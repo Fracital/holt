@@ -1,0 +1,66 @@
+/*
+ * tests/c/test_filter_wot.c - Unit tests for WOT (Web of Trust) probe.
+ */
+#include "test.h"
+#include "filter_probe_wot.h"
+#include "holt/filter_check.h"
+#include <string.h>
+
+static void test_wot_encode_and_parse(void) {
+	char iged[1024];
+	CHECK_EQ(holt_fp_wot_encode_iged("porn.com", iged, sizeof(iged)), 0);
+	CHECK(strlen(iged) > 16, "iged encoded");
+
+	holt_filter_result r;
+
+	const char *porn = "{\"porn.com\":{\"categories\":[{\"id\":401,\"confidence\":30,\"name\":\"adult content\"}],\"safety\":\"SUSPICIOUS\",\"childSafety\":\"NOT_SAFE\",\"confidence\":24}}";
+	memset(&r, 0, sizeof(r));
+	CHECK_EQ(holt_fp_wot_parse_response("porn.com", porn, strlen(porn), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK);
+	CHECK_STR(r.category, "adult content");
+
+	/* Live example.com shape: low-confidence crowd rating (id=101 confidence=14) must NOT false-block. */
+	const char *ex = "{\"example.com\":{\"categories\":[{\"id\":101,\"confidence\":14,\"name\":\"malware or viruses\"}],\"safety\":\"SUSPICIOUS\",\"childSafety\":\"SAFE\",\"confidence\":18}}";
+	memset(&r, 0, sizeof(r));
+	CHECK_EQ(holt_fp_wot_parse_response("example.com", ex, strlen(ex), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_ALLOW);
+
+	/* UNSAFE / RISKY safety tokens must BLOCK even with empty categories. */
+	const char *risky = "{\"bad.test\":{\"categories\":[],\"safety\":\"RISKY\",\"childSafety\":\"UNKNOWN\",\"confidence\":35}}";
+	memset(&r, 0, sizeof(r));
+	CHECK_EQ(holt_fp_wot_parse_response("bad.test", risky, strlen(risky), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK);
+	CHECK_STR(r.category, "RISKY");
+
+	const char *unsafe = "{\"unsafe.test\":{\"categories\":[],\"safety\":\"UNSAFE\",\"childSafety\":\"UNKNOWN\",\"confidence\":35}}";
+	memset(&r, 0, sizeof(r));
+	CHECK_EQ(holt_fp_wot_parse_response("unsafe.test", unsafe, strlen(unsafe), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK);
+	CHECK_STR(r.category, "UNSAFE");
+
+	const char *safe = "{\"reddit.com\":{\"categories\":[{\"id\":501,\"confidence\":99,\"name\":\"good site\"}],\"safety\":\"SAFE\",\"childSafety\":\"SAFE\",\"confidence\":7}}";
+	memset(&r, 0, sizeof(r));
+	CHECK_EQ(holt_fp_wot_parse_response("reddit.com", safe, strlen(safe), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_ALLOW);
+	CHECK_STR(r.category, "good site");
+
+	const char *bad = "{}";
+	memset(&r, 0, sizeof(r));
+	CHECK_EQ(holt_fp_wot_parse_response("x.com", bad, strlen(bad), &r), -1);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_ERROR);
+}
+
+static void test_wot_register(void) {
+	holt_filter_engine *eng = holt_filter_engine_new(NULL);
+	CHECK(eng != NULL, "engine new");
+	CHECK_EQ(holt_fp_wot_register(eng), 0);
+	CHECK(holt_filter_find_vendor("wot") != NULL, "wot in catalog");
+	holt_filter_engine_free(eng);
+}
+
+int main(void) {
+	RUN_CASE(test_wot_encode_and_parse);
+	RUN_CASE(test_wot_register);
+	printf("ALL %d CHECKS PASSED\n", g_checks);
+	return 0;
+}

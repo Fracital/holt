@@ -65,10 +65,8 @@ else()
   message(STATUS "holt: libcurl not found; HTTP vendor probes disabled")
 endif()
 
-# OpenSSL crypto powers the ContentKeeper sync probe (MD5 key derivation, AES-256-CBC).
-# The existing HOLT_HAVE_OPENSSL macro stays undefined on purpose: it guards the
-# Lightspeed Ed25519 signature check, which has never been live and would turn a
-# signature mismatch into a hard probe failure if it were enabled here.
+# OpenSSL crypto powers ContentKeeper sync (MD5 key derivation, AES-256-CBC) and
+# Lightspeed Relay Ed25519 reply signature verification.
 find_package(OpenSSL QUIET)
 set(HOLT_SSL_LIBS "")
 set(HOLT_SSL_INCS "")
@@ -92,6 +90,42 @@ set(HOLT_CORE_SOURCES
   src/c/embed_policy.c
   src/c/filter_check.c
   src/c/filter_probes.c
+  src/c/filter_probe_avast.c
+  src/c/filter_probe_barracuda.c
+  src/c/filter_probe_bitdefender.c
+  src/c/filter_probe_blockp.c
+  src/c/filter_probe_classlink.c
+  src/c/filter_probe_deledao.c
+  src/c/filter_probe_dns.c
+  src/c/filter_probe_dnsfilter.c
+  src/c/filter_probe_drewcotech.c
+  src/c/filter_probe_dyknow.c
+  src/c/filter_probe_emsisoft.c
+  src/c/filter_probe_extruntime.c
+  src/c/filter_probe_goguardian.c
+  src/c/filter_probe_hapara.c
+  src/c/filter_probe_impero.c
+  src/c/filter_probe_imtlazarus.c
+  src/c/filter_probe_interclass.c
+  src/c/filter_probe_kiddoware.c
+  src/c/filter_probe_loilo.c
+  src/c/filter_probe_lstenant.c
+  src/c/filter_probe_lswire.c
+  src/c/filter_probe_mobileguardian.c
+  src/c/filter_probe_netcraft.c
+  src/c/filter_probe_netsupport.c
+  src/c/filter_probe_nsw.c
+  src/c/filter_probe_prisma.c
+  src/c/filter_probe_secondtenant.c
+  src/c/filter_probe_smartscreen.c
+  src/c/filter_probe_talos.c
+  src/c/filter_probe_trendmicro.c
+  src/c/filter_probe_urlguard.c
+  src/c/filter_probe_vionika.c
+  src/c/filter_probe_vocab.c
+  src/c/filter_probe_wot.c
+  src/c/filter_probe_zeroroute.c
+  src/c/filter_probe_zscaler.c
   src/c/filter_vendor_probes.c
   src/c/filter_block_detect.c
   src/c/filter_settle.c
@@ -150,6 +184,50 @@ if(HOLT_BUILD_TESTS)
     test_bridge_db
     test_embed_policy
     test_filter_check
+    test_filter_amp
+    test_filter_classify
+    test_filter_canon
+    test_filter_allowpath
+    test_filter_avast
+    test_filter_barracuda
+    test_filter_barracuda_fp
+    test_filter_bitdefender
+    test_filter_blockp
+    test_filter_blocksi
+    test_filter_classlink
+    test_filter_deledao_unknown
+    test_filter_dns_nxdomain
+    test_filter_dnsfilter
+    test_filter_drewcotech
+    test_filter_dyknow
+    test_filter_emsisoft
+    test_filter_extruntime
+    test_filter_falseblock
+    test_filter_goguardian
+    test_filter_hapara
+    test_filter_impero
+    test_filter_imtlazarus
+    test_filter_interclass
+    test_filter_jsonescape
+    test_filter_kiddoware
+    test_filter_loilo
+    test_filter_lstenant
+    test_filter_lswire
+    test_filter_mobileguardian
+    test_filter_netcraft
+    test_filter_netsupport
+    test_filter_nsw
+    test_filter_prisma
+    test_filter_secondtenant
+    test_filter_smartscreen
+    test_filter_talos
+    test_filter_trendmicro
+    test_filter_urlguard
+    test_filter_vionika
+    test_filter_vocab
+    test_filter_wot
+    test_filter_zeroroute
+    test_filter_zscaler
     test_filter_settle
     test_chat_service
     test_client_guard
@@ -173,6 +251,13 @@ if(HOLT_BUILD_TESTS)
     ${CMAKE_CURRENT_SOURCE_DIR}/src/c
   )
   target_link_libraries(bench_filter_check PRIVATE holt)
+
+  add_executable(test_filter_bench tests/c/test_filter_bench.c)
+  target_include_directories(test_filter_bench PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/c
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/c
+  )
+  target_link_libraries(test_filter_bench PRIVATE holt)
 
   if(HOLT_HAS_HW_APP AND EXISTS "${HOLYWISP_DIR}/src/server/app_registry.c")
     add_executable(test_hw_app_module

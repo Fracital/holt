@@ -69,6 +69,17 @@ export function listExtensions({ timeoutMs = 10000 } = {}) {
   return fetchHoltJson("/_holt/api/filter/extensions", { timeoutMs });
 }
 
+const ALLOWED_FORMATS = new Set(["json", "discord"]);
+
+function validateFormat(format) {
+  if (format === undefined || format === null || format === "") return "json";
+  const s = String(format).trim().toLowerCase();
+  if (!ALLOWED_FORMATS.has(s)) {
+    throw new Error(`Invalid format: expected 'json' or 'discord', got '${String(format)}'`);
+  }
+  return s;
+}
+
 export function checkFilter({
   url,
   vendor = "all",
@@ -81,6 +92,7 @@ export function checkFilter({
   if (typeof url !== "string" || !url.trim()) {
     throw new Error("checkFilter requires a non-empty url string");
   }
+  const safeFormat = validateFormat(format);
   return fetchHoltJson("/_holt/api/filter/check", {
     method: "POST",
     body: {
@@ -89,7 +101,7 @@ export function checkFilter({
       nocache: Boolean(nocache),
       showms: showms !== false,
       expanded: Boolean(expanded),
-      format: format || "json",
+      format: safeFormat,
     },
     timeoutMs,
   });
@@ -110,6 +122,7 @@ export function bulkCheckFilter({
   if (typeof normalizedUrls !== "string" || !normalizedUrls.trim()) {
     throw new Error("bulkCheckFilter requires a non-empty urls string");
   }
+  const safeFormat = validateFormat(format);
   const safePage = Math.max(1, Math.floor(Number(page) || 1));
   const safePageSize = Math.max(1, Math.floor(Number(pageSize) || 1));
   const body = {
@@ -119,7 +132,7 @@ export function bulkCheckFilter({
     nocache: Boolean(nocache),
     showms: showms !== false,
     expanded: Boolean(expanded),
-    format: format || "json",
+    format: safeFormat,
   };
   if (messageId !== undefined && messageId !== null && String(messageId).trim()) {
     body.messageId = String(messageId).trim();

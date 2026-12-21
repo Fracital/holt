@@ -1,5 +1,5 @@
 /*
- * holt/filter_check.h - Solar-aligned 43-vendor web filter checking framework in pure C11.
+ * holt/filter_check.h - Solar-aligned 44-vendor web filter checking framework in pure C11.
  *
  * Mirrors Solar's live /check (all + vendor subcommands) and /bulkcheck contract, plus
  * cloaks-fracital's strict count, role-weighted score, and classifyCheck() rubric.
@@ -21,7 +21,7 @@
 extern "C" {
 #endif
 
-#define HOLT_FILTER_VENDOR_COUNT   43
+#define HOLT_FILTER_VENDOR_COUNT   55
 #define HOLT_FILTER_MAX_BULK_URLS  32
 #define HOLT_FILTER_CACHE_TTL_MS   (300u * 1000u)
 #define HOLT_FILTER_L1_CAP         65536u
@@ -71,7 +71,19 @@ enum holt_filter_vendor {
 	HOLT_FV_CIRA,
 	HOLT_FV_YANDEX,
 	HOLT_FV_SAFESURFER,
-	HOLT_FV_DNSFORFAMILY
+	HOLT_FV_DNSFORFAMILY,
+	HOLT_FV_BARRACUDA,
+	HOLT_FV_BITDEFENDER,
+	HOLT_FV_BLOCKP,
+	HOLT_FV_VIONIKA,
+	HOLT_FV_KIDDOWARE,
+	HOLT_FV_AVAST,
+	HOLT_FV_EMSISOFT,
+	HOLT_FV_SMARTSCREEN,
+	HOLT_FV_WOT,
+	HOLT_FV_TALOS,
+	HOLT_FV_TRENDMICRO,
+	HOLT_FV_NETCRAFT
 };
 
 enum holt_filter_verdict {
@@ -107,6 +119,8 @@ typedef struct holt_filter_result {
 	uint32_t elapsed_ms;
 	int from_cache;
 	char source[32]; // "cache", "provider", "ext-runtime", "unconfigured"
+	// Tenant identity for per-tenant vendors (Lightspeed district name), empty when unknown.
+	char tenant[64];
 } holt_filter_result;
 
 // Mirrors Solar's /check options: url, vendor ("all" or slug), nocache, showms, expanded, hidden.
@@ -252,6 +266,11 @@ int holt_filter_install_live_probes(holt_filter_engine *eng);
 // Toggle bounded parallel pthread evaluation for uncached multi-vendor checks when external
 // probes are active. Registered providers must be thread-safe when enabled.
 void holt_filter_set_parallel(holt_filter_engine *eng, int enabled);
+
+// Toggle second-tenant cross-checking for primary providers that have a registered second tenant.
+// Enabled by default on new engines; tests exercising a single primary probe in isolation can
+// disable it so they do not invoke live second-tenant entries.
+void holt_filter_set_crosscheck(holt_filter_engine *eng, int enabled);
 
 // Flush all entries from the in-process L1 cache.
 void holt_filter_l1_clear(holt_filter_engine *eng);

@@ -1,6 +1,6 @@
-# Holt Filter Check REST API
+# Holt filter check REST API
 
-The Holt filter check REST API checks URLs against 43 web filter vendors through a pure C11 engine (`libhw_holt.so`) backed by a 4,096-entry L1 in-memory cache, an L2 Redis cache, pure C11 DNS/HTTP/WebSocket probes, and the optional `holyWisp` Chrome extension runtime.
+The Holt filter check REST API checks URLs against 44 web filter vendors through a pure C11 engine (`libhw_holt.so`) backed by a 65,536-entry L1 in-memory cache, an L2 Redis cache, pure C11 DNS/HTTP/WebSocket probes, and the optional `holyWisp` Chrome extension runtime.
 
 Production base URL: `https://fracit.al`
 
@@ -81,7 +81,7 @@ Returns the OpenAPI 3.1.0 JSON specification for all filter endpoints.
 
 ### `GET /_holt/api/filter/vendors`
 
-Lists all 43 filter vendors with display name, description, role weight, default status, and live provisioning metadata (`configured`, `reason`, `probe`, `auth`).
+Lists all 44 filter vendors with display name, description, role weight, default status, and live provisioning metadata (`configured`, `reason`, `probe`, `auth`).
 
 ```sh
 curl -s https://fracit.al/_holt/api/filter/vendors
@@ -91,8 +91,8 @@ Response (`200 OK`):
 
 ```json
 {
-  "count": 43,
-  "configuredCount": 29,
+  "count": 44,
+  "configuredCount": 33,
   "vendors": [
     {
       "slug": "fortiguard",
@@ -112,7 +112,7 @@ Response (`200 OK`):
       "roleWeight": 0,
       "defaultEnabled": true,
       "configured": false,
-      "reason": "Needs HOLT_PALO_API_URL and HOLT_PALO_API_KEY (NGFW or Panorama XML API)",
+      "reason": "Needs HOLT_PALO_API_URL (NGFW or Panorama base URL) and HOLT_PALO_API_KEY (PAN-OS XML API key, e.g. LUFRPT1...); no public URL lookup, the web page is captcha gated",
       "probe": "",
       "auth": "none"
     }
@@ -151,9 +151,9 @@ Response (`200 OK`, `format: "json"`):
   "host": "example.org",
   "cached": false,
   "blocked": 0,
-  "total": 29,
-  "roleScore": 626,
-  "maxRoleScore": 626,
+  "total": 33,
+  "roleScore": 779,
+  "maxRoleScore": 779,
   "classification": "green",
   "results": [
     {
@@ -214,18 +214,18 @@ Require both `X-Holt-License` and `X-BYOD-Token`. Missing or invalid credentials
 
 Each successful mutation clears the L1 filter cache immediately.
 
-## Supported vendors (43)
+## Supported vendors (44)
 
-Live zero-key probes (29):
+Live zero-key probes (33):
 
 | Slug | Display name | Role weight | Probe |
 | :--- | :--- | ---: | :--- |
-| `goguardian` | GoGuardian | 189 | `goguardian-sf` (optional `HOLT_GOGUARDIAN_TOKEN`) |
+| `goguardian` | GoGuardian | 189 | `goguardian-sf` (Albuquerque default via Panther `fullurl/categories` + `snat` policy; optional `HOLT_GOGUARDIAN_ORGRAND`, `HOLT_GOGUARDIAN_ORGRAND2`, `HOLT_GOGUARDIAN_ORGRAND3`, `HOLT_GOGUARDIAN_TOKEN`, `HOLT_GOGUARDIAN_LICENSE_KEY`) |
 | `lightspeed` | Lightspeed | 159 | `lightspeed-ws` (`lightspeed-ws-unverified` without OpenSSL) |
 | `securly` | Securly | 97 | `securly-broker` |
 | `contentkeeper` | ContentKeeper | 0 | `contentkeeper-sync` |
 | `linewize` | Linewize | 70 | `linewize-api` (optional `HOLT_LINEWIZE_EMAIL` region discovery) |
-| `cisco` | Cisco Umbrella | 26 | `cisco-doh` (UDP `208.67.222.123:53` fallback) |
+| `cisco` | Cisco Umbrella | 26 | `cisco-doh` (OpenDNS FamilyShield DoH `https://doh.familyshield.opendns.com/dns-query`, UDP `208.67.222.123:53` fallback) |
 | `iboss` | iBoss | 0 | `iboss-api` |
 | `fortiguard` | FortiGuard | 0 | `fortiguard-api` |
 | `lanschool` | LanSchool | 18 | `lanschool-netsweeper` |
@@ -238,40 +238,43 @@ Live zero-key probes (29):
 | `smoothwall` | Smoothwall | 0 | `smoothwall-mini` |
 | `sophos` | Sophos | 0 | `sophos-sxl4` |
 | `deledao` | Deledao | 0 | `deledao-api` |
+| `drewcotech-horizon` | DrewcoTech Horizon | 0 | `drewcotech-hrzn` (`GET https://drewcotech.com/hrzn.php?url=<url>`) |
 | `cloudflare` | Cloudflare Families | 30 | `cloudflare-dns` |
 | `cleanbrowsing` | CleanBrowsing | 40 | `cleanbrowsing-dns` |
 | `adguard` | AdGuard Family | 25 | `adguard-dns` |
-| `quad9` | Quad9 Security | 20 | `quad9-dns` |
+| `quad9` | Quad9 Security | 20 | `quad9-dns` (malware and phishing threat-intel only; no adult or K-12 content filtering on any public tier) |
 | `controld` | Control D Family | 20 | `controld-dns` |
 | `ultradns` | UltraDNS Family | 20 | `ultradns-dns` |
+| `imtlazarus` | IMTLazarus | 0 | `imtlazarus-offline` (bundle `bl/categories.js`, 500,766 valid unique domains) |
+| `interclass` | InterCLASS | 0 | `interclass-api` (`POST https://wf.interclasscloud.com/url_check/v3`) |
 | `loilo` | LoiLo | 0 | `loilo-fallback` |
 | `cira` | CIRA Canadian Shield | 20 | `cira-dns` |
 | `yandex` | Yandex Family DNS | 15 | `yandex-dns` |
 | `safesurfer` | Safe Surfer DNS | 15 | `safesurfer-dns` |
 | `dnsforfamily` | DNS for Family | 15 | `dnsforfamily-dns` |
+| `barracuda` | Barracuda Central | 0 | `barracuda-web` (`POST https://www.barracudacentral.org/lookups/lookup-reputation`) |
 
-Credentialed or tenant-gated vendors (14; not live without credentials, see [FILTER_PROVISIONING.md](FILTER_PROVISIONING.md)):
+For DNS resolvers that signal blocks with `NXDOMAIN` (`quad9`, `cleanbrowsing`, `safesurfer`), the probe inspects the DNS packet (authority SOA records) to distinguish a filter-block `NXDOMAIN` from a genuine nonexistent domain, so a block verdict is only returned for a filter-block `NXDOMAIN`.
+
+Credentialed, tenant-gated, or non-filter vendors (11; not live without credentials, see [FILTER_PROVISIONING.md](FILTER_PROVISIONING.md)):
 
 | Slug | Display name | Role weight | Reason |
 | :--- | :--- | ---: | :--- |
-| `palo` | Palo Alto | 0 | Needs `HOLT_PALO_API_URL` and `HOLT_PALO_API_KEY` (NGFW or Panorama XML API) |
-| `dnsfilter` | DNSFilter | 0 | Needs `HOLT_WEBSHRINKER_KEY` and `HOLT_WEBSHRINKER_SECRET` (Webshrinker v3), or `HOLT_DNSFILTER_TOKEN` (guest lookup) |
-| `drewcotech-horizon` | DrewcoTech Horizon | 0 | No public API or extension |
+| `palo` | Palo Alto | 0 | Needs `HOLT_PALO_API_URL` (NGFW or Panorama base URL) and `HOLT_PALO_API_KEY` (PAN-OS XML API key, e.g. `LUFRPT1...`); no public URL lookup, the web page is captcha gated |
+| `dnsfilter` | DNSFilter | 0 | Needs `HOLT_DNSFILTER_TOKEN` (guest lookup, current token expires `2027-01-24`) or `HOLT_WEBSHRINKER_KEY` and `HOLT_WEBSHRINKER_SECRET` (Webshrinker v3) |
 | `zscaler` | Zscaler | 0 | Needs `HOLT_ZSCALER_TENANT`, `HOLT_ZSCALER_CLIENT_ID`, `HOLT_ZSCALER_CLIENT_SECRET` (ZIA API) |
 | `hapara` | Hapara | 0 | No public categorization API; the extension evaluates teacher-pushed Focus Session lists |
-| `prisma` | Prisma Browser | 0 | Needs a Prisma Access Browser tenant; the talon classifier rejects an inactive credential |
+| `prisma` | Prisma Browser | 0 | Needs `HOLT_PRISMA_AUF_JWT` or `HOLT_PRISMA_AUF_KEY` (Prisma Access Browser PANW AUF); legacy talon classifier credential is inactive |
 | `dyknow` | Dyknow Cloud | 0 | No public categorization API; the extension evaluates teacher-pushed local lists |
 | `classlink` | ClassLink | 0 | No public categorization API; the extension posts SSO telemetry only |
-| `gopherbuddy` | Gopher Buddy | 0 | Needs a GoGuardian Admin tenant; the categories API rejects an unauthenticated request |
+| `gopherbuddy` | Gopher Buddy | 0 | No public categorization API; Gopher Buddy is a CDW Chromebook fleet and session telemetry extension, not a web filter |
 | `impero` | Impero | 0 | No public categorization API; the extension evaluates tutor-pushed lists locally |
-| `imtlazarus` | IMTLazarus | 0 | Needs an IMTLazarus district tenant; the endpoint needs a tenant subdomain and device code |
-| `interclass` | InterCLASS | 0 | Needs an InterCLASS Filtering Service tenant; the endpoint rejects an unauthenticated request |
-| `mobileguardian` | Mobile Guardian | 0 | Needs a Mobile Guardian managed school tenant; no public URL categorization API |
-| `netsupport` | NetSupport | 0 | No public categorization API; the extension filters tabs against tutor-pushed lists |
+| `mobileguardian` | Mobile Guardian | 0 | Needs `HOLT_MOBILEGUARDIAN_DEVICE_SIG` (enrolled Mobile Guardian device signature; optional `HOLT_MOBILEGUARDIAN_API_BASE`) |
+| `netsupport` | NetSupport | 0 | Needs `HOLT_NETSUPPORT_ACCOUNT_ID` and `HOLT_NETSUPPORT_DEVICE_ID` (classroom.cloud getInternetRestrictionsConfig; optional `HOLT_NETSUPPORT_REGION`); NetSupport School Student filters tabs locally against tutor-pushed lists |
 
 ## Caching and classification
 
-- L1 cache: 4,096-entry, 4-way set-associative in-memory table protected by `pthread_rwlock_t`, 60 s TTL.
+- L1 cache: 65,536-entry, 4-way set-associative in-memory table protected by `pthread_rwlock_t`, 300 s TTL.
 - L2 cache: shared Redis keys with 300 s TTL. Single-vendor checks use `holt:fcheck:v1:<slug>:<host>`; multi-vendor `all` checks are batched into `holt:fcheck:v1:all:<host>`.
 - Single-flight coalescing: concurrent uncached lookups for the same `(vendor, host)` share one upstream probe burst.
 - Bypass: `nocache=true` skips both L1 and L2.

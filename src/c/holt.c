@@ -100,7 +100,8 @@ int holt_http_resp_set_json(holt_http_resp *resp, int status, const char *json) 
 	resp->status = status;
 	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
 	(void)holt_http_resp_set_header(resp, "Cache-Control", "private, no-store");
-	(void)holt_http_resp_set_header(resp, "X-Content-Type-Options", "nosniff");
+	// X-Content-Type-Options: nosniff is emitted by holyWisp's response layer; setting it here
+	// produced a duplicate header on every JSON response on the live edge.
 	return holt_http_resp_set_body(resp, json, strlen(json));
 }
 
