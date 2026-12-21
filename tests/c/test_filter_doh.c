@@ -126,7 +126,7 @@ static void test_doh_build_and_eval(void) {
 static void test_doh_register_all(void) {
 	holt_filter_engine *eng = holt_filter_engine_new(NULL);
 	CHECK(eng != NULL, "engine new");
-	CHECK_EQ(holt_fp_doh_register_all(eng), 9);
+	CHECK_EQ(holt_fp_doh_register_all(eng), 11);
 	holt_filter_engine_free(eng);
 }
 

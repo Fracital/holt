@@ -113,6 +113,33 @@ static const holt_doh_probe_cfg k_doh_resolvers[] = {
 		.block_ips = NULL,
 		.block_ip_count = 0,
 	},
+	{
+		/* CleanBrowsing's family filter over DoH. The UDP row shipped as
+		 * "cleanbrowsing" points at 185.228.168.168 and is the same policy,
+		 * but the UDP path answers NXDOMAIN for the adult canary with an
+		 * empty answer section while the DoH path answers it with the RPZ SOA
+		 * in the authority section, so the DoH path can tell a policy block
+		 * from a missing domain and the UDP path sometimes cannot.
+		 * This is a transport for the same filter, not a second filter. */
+		.slug = "cleanbrowsing-family",
+		.doh_url = "https://doh.cleanbrowsing.org/doh/family-filter/",
+		.label = "cleanbrowsing-family-doh",
+		.block_on_nxdomain = 1,
+		.block_ips = NULL,
+		.block_ip_count = 0,
+	},
+	{
+		/* CleanBrowsing's adult filter over DoH. The UDP row shipped as
+		 * "cleanbrowsing-adult" points at 185.228.168.10, which is the same
+		 * policy reached over UDP. Same transport argument as the family row
+		 * above: the DoH path carries the RPZ SOA, so a block is a block. */
+		.slug = "cleanbrowsing-adult-doh",
+		.doh_url = "https://doh.cleanbrowsing.org/doh/adult-filter/",
+		.label = "cleanbrowsing-adult-doh",
+		.block_on_nxdomain = 1,
+		.block_ips = NULL,
+		.block_ip_count = 0,
+	},
 };
 
 /* Single heap allocation so .destroy = free releases all copied strings safely. */

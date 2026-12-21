@@ -385,13 +385,13 @@ static void test_check_cache_ext_and_bulk(void) {
 	CHECK(strstr(embed, "**Filters**") == NULL, "must not include redundant Filters header");
 	CHECK(strstr(embed, "`GoGuardian          ` \xE2\x9D\x8C Uncategorized") != NULL, "missing aligned block row");
 	CHECK(strstr(embed, "`Lightspeed          ` \xE2\x9C\x85 Education") != NULL, "missing aligned allow row");
-	CHECK(strstr(embed, "Cached \xC2\xB7 Filters use default settings \xC2\xB7 1/80 blocked") != NULL,
+	CHECK(strstr(embed, "Cached \xC2\xB7 Filters use default settings \xC2\xB7 1/82 blocked") != NULL,
 	      "missing cached footer");
 
 	CHECK_EQ(holt_filter_bulk_to_discord_embed_json(bulk, "987654321", embed, sizeof(embed)), 0);
 	CHECK(strstr(embed, "\"author\":{\"name\":\"Holt Bulk Check\"}") != NULL, "missing bulk author");
 	CHECK(strstr(embed, "\"title\":\"https://example.org/\"") != NULL, "bad bulk title");
-	CHECK(strstr(embed, "Cached \xC2\xB7 Filters use default settings \xC2\xB7 1/80 blocked \xC2\xB7 1/2") != NULL,
+	CHECK(strstr(embed, "Cached \xC2\xB7 Filters use default settings \xC2\xB7 1/82 blocked \xC2\xB7 1/2") != NULL,
 	      "missing bulk p1 footer");
 	CHECK(strstr(embed, "\"custom_id\":\"bp:987654321\"") != NULL, "missing bp button");
 	CHECK(strstr(embed, "\"custom_id\":\"bn:987654321\"") != NULL, "missing bn button");
@@ -401,7 +401,7 @@ static void test_check_cache_ext_and_bulk(void) {
 	CHECK_EQ(holt_filter_bulk_check(eng, "example.org,iana.org", 2, 1, 0, 0, 0, bulk), 0);
 	CHECK_STR(bulk->items[0].host, "iana.org");
 	CHECK_EQ(holt_filter_bulk_to_discord_embed_json(bulk, "987654321", embed, sizeof(embed)), 0);
-	CHECK(strstr(embed, "Filters use default settings \xC2\xB7 0/80 blocked \xC2\xB7 2/2") != NULL,
+	CHECK(strstr(embed, "Filters use default settings \xC2\xB7 0/82 blocked \xC2\xB7 2/2") != NULL,
 	      "missing bulk p2 footer");
 	CHECK(strstr(embed, "Cached \xC2\xB7") == NULL, "page 2 should not be cached");
 	CHECK(strstr(embed, "\"custom_id\":\"bn:987654321\",\"emoji\":{\"name\":\"\xE2\x9E\xA1\xEF\xB8\x8F\"},\"disabled\":true") != NULL,
@@ -444,7 +444,7 @@ static void test_check_cache_ext_and_bulk(void) {
 	CHECK_EQ(holt_on_http(h, &hreq, &hresp), 1);
 	CHECK_EQ(hresp.status, 200);
 	CHECK(strstr((const char *)hresp.body, "\"drewcotech-horizon\"") != NULL, "missing drewcotech-horizon");
-	CHECK(strstr((const char *)hresp.body, "\"configuredCount\":80") != NULL, "missing configuredCount");
+	CHECK(strstr((const char *)hresp.body, "\"configuredCount\":82") != NULL, "missing configuredCount");
 	CHECK(strstr((const char *)hresp.body, "\"configured\":true") != NULL, "missing configured field");
 	CHECK(strstr((const char *)hresp.body, "\"probe\":\"mock\"") != NULL, "missing probe field");
 	CHECK(strstr((const char *)hresp.body, "\"auth\":\"none\"") != NULL, "missing auth field");
@@ -1019,7 +1019,7 @@ static void test_discord_truncation_and_reasons(void) {
 static void test_vendor_unconfigured_reasons(void) {
 	char json[32768];
 	CHECK_EQ(holt_filter_vendors_to_json(json, sizeof(json)), 0);
-	CHECK(strstr(json, "\"count\":80") != NULL, "vendors count must be 80");
+	CHECK(strstr(json, "\"count\":82") != NULL, "vendors count must be 82");
 	CHECK(strstr(json, "\"configuredCount\":0") != NULL, "configuredCount must be 0");
 	CHECK(strstr(json, "Needs HOLT_PALO_API_URL (NGFW or Panorama base URL) and HOLT_PALO_API_KEY (PAN-OS XML API key, e.g. LUFRPT1...); no public URL lookup, the web page is captcha gated") != NULL, "palo reason");
 	CHECK(strstr(json, "Needs HOLT_ZSCALER_TENANT, HOLT_ZSCALER_CLIENT_ID, HOLT_ZSCALER_CLIENT_SECRET (ZIA API)") != NULL, "zscaler reason");

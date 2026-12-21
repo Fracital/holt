@@ -144,7 +144,9 @@ static const holt_filter_vendor_info g_vendors[HOLT_FILTER_VENDOR_COUNT] = {
 	{ HOLT_FV_WALSHY,            "walshy",             "Walshy Bad Domains",  "Check against the Walshy bad domain list", 0, 1 },
 	{ HOLT_FV_GOOGLESB,          "google-safebrowsing", "Google Safe Browsing","Check against Google Safe Browsing",       0, 1 },
 	{ HOLT_FV_CLEANBROWSING_SECURITY,"cleanbrowsing-security","CleanBrowsing Security", "Check against CleanBrowsing Security", 0, 1 },
-	{ HOLT_FV_ADGUARD_DEFAULT,    "adguard-default",      "AdGuard Default DoH",  "Check against AdGuard Default DoH",       0, 1 }
+	{ HOLT_FV_ADGUARD_DEFAULT,    "adguard-default",      "AdGuard Default DoH",  "Check against AdGuard Default DoH",       0, 1 },
+	{ HOLT_FV_CLEANBROWSING_FAMILY,"cleanbrowsing-family","CleanBrowsing Family DoH", "Check against CleanBrowsing Family DoH", 0, 1 },
+	{ HOLT_FV_CLEANBROWSING_ADULT_DOH,"cleanbrowsing-adult-doh","CleanBrowsing Adult DoH", "Check against CleanBrowsing Adult DoH", 0, 1 }
 };
 
 typedef struct vendor_meta {
@@ -229,7 +231,9 @@ static const vendor_meta g_vendor_meta[HOLT_FILTER_VENDOR_COUNT] = {
 	{ 19, 19 }, // cleanbrowsing-adult / CleanBrowsing Adult
 	{ 19, 19 }, // cloudflare-security / Cloudflare Security
 	{ 15, 15 }, // cleanbrowsing-security / CleanBrowsing Security
-	{ 15, 15 }  // adguard-default / AdGuard Default DoH
+	{ 15, 15 }, // adguard-default / AdGuard Default DoH
+	{ 20, 24 }, // cleanbrowsing-family / CleanBrowsing Family DoH
+	{ 23, 23 }  // cleanbrowsing-adult-doh / CleanBrowsing Adult DoH
 };
 
 typedef struct provider_slot {
