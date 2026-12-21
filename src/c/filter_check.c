@@ -139,7 +139,9 @@ static const holt_filter_vendor_info g_vendors[HOLT_FILTER_VENDOR_COUNT] = {
 	{ HOLT_FV_SWISSCOM,           "swisscom",           "Swisscom ISP DNS",    "Check against Swisscom ISP DNS",       0, 1 },
 	{ HOLT_FV_ULTRADNS_THREAT,    "ultradns-threat",    "UltraDNS Threat",     "Check against UltraDNS Threat",        0, 1 },
 	{ HOLT_FV_CLEANBROWSING_ADULT,"cleanbrowsing-adult","CleanBrowsing Adult", "Check against CleanBrowsing Adult",    0, 1 },
-	{ HOLT_FV_CLOUDFLARE_SECURITY,"cloudflare-security","Cloudflare Security", "Check against Cloudflare Security",    0, 1 }
+	{ HOLT_FV_CLOUDFLARE_SECURITY,"cloudflare-security","Cloudflare Security", "Check against Cloudflare Security",    0, 1 },
+	{ HOLT_FV_SINKINGYACHTS,     "sinkingyachts",      "Sinking Yachts",      "Check against Sinking Yachts phishing list", 0, 1 },
+	{ HOLT_FV_WALSHY,            "walshy",             "Walshy Bad Domains",  "Check against the Walshy bad domain list", 0, 1 }
 };
 
 typedef struct vendor_meta {

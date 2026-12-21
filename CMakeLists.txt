@@ -119,6 +119,8 @@ set(HOLT_CORE_SOURCES
   src/c/filter_probe_nsw.c
   src/c/filter_probe_phishdestroy.c
   src/c/filter_probe_phishstats.c
+  src/c/filter_probe_sinkingyachts.c
+  src/c/filter_probe_walshy.c
   src/c/filter_probe_prisma.c
   src/c/filter_probe_scamadviser.c
   src/c/filter_probe_secondtenant.c
@@ -232,6 +234,7 @@ if(HOLT_BUILD_TESTS)
     test_filter_prisma
     test_filter_scamadviser
     test_filter_secondtenant
+    test_filter_sinkingyachts
     test_filter_smartscreen
     test_filter_sucuri
     test_filter_surbl
@@ -240,6 +243,7 @@ if(HOLT_BUILD_TESTS)
     test_filter_urlguard
     test_filter_urlvoid
     test_filter_vionika
+    test_filter_walshy
     test_filter_vocab
     test_filter_wot
     test_filter_zeroroute

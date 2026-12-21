@@ -59,6 +59,7 @@
 #include "filter_probe_phishdestroy.h"
 #include "filter_probe_phishstats.h"
 #include "filter_probe_prisma.h"
+#include "filter_probe_sinkingyachts.h"
 #include "filter_probe_scamadviser.h"
 #include "filter_probe_secondtenant.h"
 #include "filter_probe_smartscreen.h"
@@ -69,6 +70,7 @@
 #include "filter_probe_urlguard.h"
 #include "filter_probe_urlvoid.h"
 #include "filter_probe_vionika.h"
+#include "filter_probe_walshy.h"
 #include "filter_probe_vocab.h"
 #include "filter_probe_wot.h"
 #include "filter_probe_zeroroute.h"
@@ -6294,6 +6296,16 @@ int holt_filter_install_live_probes(holt_filter_engine *eng) {
 
 	/* PhishStats exact-host phishing lookup API. */
 	if (holt_fp_phishstats_register(eng) == 0) {
+		registered++;
+	}
+
+	/* Sinking Yachts phishing domain API. */
+	if (holt_fp_sinkingyachts_register(eng) == 0) {
+		registered++;
+	}
+
+	/* Walshy bad domain API. */
+	if (holt_fp_walshy_register(eng) == 0) {
 		registered++;
 	}
 
