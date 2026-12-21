@@ -1090,20 +1090,64 @@ static long ext_join_timeout_ms(void) {
 // Keeps this shared object mapped for the rest of the process. RTLD_NOLOAD only succeeds
 // when the object is already loaded, which is the case here: the host holds it open.
 // The handle is never closed on purpose.
+//
+// The address handed to dladdr is the address of a function in this file, not the address
+// of a variable: a static variable can be emitted outside the shared object (or land in the
+// executable), and then dladdr names the wrong file and the pin silently does nothing.
+// The conversion to void * is what dladdr takes, and POSIX defines it for this use.
 static void pin_module_mapping(void) {
-	static const int anchor = 0;
 	Dl_info info;
-	if (!dladdr(&anchor, &info) || !info.dli_fname) return;
+	union { void (*fn)(void); void *obj; } u;
+	u.fn = pin_module_mapping;
+	if (!dladdr(u.obj, &info) || !info.dli_fname) {
+		fprintf(stderr, "[holt] WARNING: cannot locate the extension module mapping\n");
+		return;
+	}
 	size_t len = strlen(info.dli_fname);
-	if (len < 3 || strcmp(info.dli_fname + len - 3, ".so") != 0) return; // static build
+	if (len < 3 || strcmp(info.dli_fname + len - 3, ".so") != 0) {
+		fprintf(stderr, "[holt] WARNING: extension module is not a shared object (%s)\n", info.dli_fname);
+		return;
+	}
 	void *self = dlopen(info.dli_fname, RTLD_NOW | RTLD_NOLOAD);
 	if (self) {
-		fprintf(stderr, "[holt] extension module mapping pinned\n");
+		fprintf(stderr, "[holt] extension module mapping pinned (%s)\n", info.dli_fname);
+	} else {
+		fprintf(stderr, "[holt] WARNING: cannot pin the extension module mapping (%s)\n", info.dli_fname);
 	}
+}
+
+// True when the host was started as a configuration check (`holywisp -t` or
+// `--check-config`). A config check asks whether the server would start with this
+// configuration; it does not need the extensions installed, and installing them there
+// spawned a loader thread that raced the host's teardown: the thread was still inside
+// the host's extension registry while the host shut the registry down, and the config
+// check hung until the host's own 20s watchdog killed it (exit 70).
+static int host_is_config_check(void) {
+	FILE *f = fopen("/proc/self/cmdline", "rb");
+	if (!f) return 0;
+	char buf[4096];
+	size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+	fclose(f);
+	if (n == 0) return 0;
+	buf[n] = '\0';
+	// The command line is a list of NUL-separated arguments.
+	for (size_t i = 0; i < n; i++) {
+		if (buf[i] != '\0') continue;
+		const char *arg = buf + i + 1;
+		if (strcmp(arg, "-t") == 0 || strcmp(arg, "--check-config") == 0) return 1;
+	}
+	return 0;
 }
 
 static void start_auto_load_ext_dir(holt_mod_state *st) {
 	if (!st || !st->ext_syms.get_global || !st->ext_syms.install_dir) return;
+
+	// A config check does not need the extensions, and the loader thread it would
+	// spawn races the host's teardown (see host_is_config_check).
+	if (host_is_config_check()) {
+		fprintf(stderr, "[holt] config check: extension auto-load skipped\n");
+		return;
+	}
 
 	const char *mode = getenv("HOLT_EXT_AUTO_LOAD");
 	if (mode && (strcmp(mode, "0") == 0 || strcmp(mode, "off") == 0 ||
