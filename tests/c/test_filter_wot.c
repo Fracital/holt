@@ -19,16 +19,32 @@ static void test_wot_encode_and_parse(void) {
 	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK);
 	CHECK_STR(r.category, "adult content");
 
-	/* Live example.com shape: low-confidence crowd rating (id=101 confidence=14) with
-	 * safety=SUSPICIOUS must NOT false-block; it returns WARN. The category name of
-	 * that low-confidence rating must not reach the label either: "malware or viruses"
-	 * reads as a risk keyword to the fleet's keyword scan, which made example.com
-	 * classify yellow while nothing blocked it. */
+	/* A low-confidence crowd rating (id=101 confidence=14) with safety=SUSPICIOUS is
+	 * noise, not a signal: it must neither block nor warn, and the category name of
+	 * that rating must not reach the label either. "malware or viruses" reads as a
+	 * risk keyword to the fleet's keyword scan, and "SUSPICIOUS" reads as one too, so
+	 * either of them made example.com classify yellow while nothing blocked it. */
 	const char *ex = "{\"example.com\":{\"categories\":[{\"id\":101,\"confidence\":14,\"name\":\"malware or viruses\"}],\"safety\":\"SUSPICIOUS\",\"childSafety\":\"SAFE\",\"confidence\":18}}";
 	memset(&r, 0, sizeof(r));
 	CHECK_EQ(holt_fp_wot_parse_response("example.com", ex, strlen(ex), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_ALLOW);
+	CHECK_STR(r.category, "Low-confidence rating");
+
+	/* The live example.com rating: overall confidence 21, four categories at 5 to 14
+	 * confidence. Same shape, same answer. */
+	const char *ex_live = "{\"example.com\":{\"categories\":[{\"id\":101,\"confidence\":14,\"group\":0,\"inherited\":0,\"name\":\"malware or viruses\"},{\"id\":202,\"confidence\":11,\"group\":2,\"inherited\":0,\"name\":\"privacy risks\"},{\"id\":203,\"confidence\":11,\"group\":2,\"inherited\":0,\"name\":\"suspicious\"},{\"id\":205,\"confidence\":5,\"group\":2,\"inherited\":0,\"name\":\"spam\"}],\"blackList\":[],\"safety\":\"SUSPICIOUS\",\"scoringFactors\":{\"BY_USER_REVIEWS\":{\"scorings\":[{\"type\":\"SCORE\",\"name\":\"SAFETY\"}]}},\"rating\":34,\"childSafety\":\"SAFE\",\"confidence\":21,\"index\":0}}";
+	memset(&r, 0, sizeof(r));
+	CHECK_EQ(holt_fp_wot_parse_response("example.com", ex_live, strlen(ex_live), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_ALLOW);
+	CHECK_STR(r.category, "Low-confidence rating");
+
+	/* A SUSPICIOUS rating with real confidence still warns, and keeps the category
+	 * that decided it. */
+	const char *susp = "{\"susp.test\":{\"categories\":[{\"id\":203,\"confidence\":40,\"name\":\"suspicious\"}],\"safety\":\"SUSPICIOUS\",\"childSafety\":\"SAFE\",\"confidence\":45}}";
+	memset(&r, 0, sizeof(r));
+	CHECK_EQ(holt_fp_wot_parse_response("susp.test", susp, strlen(susp), &r), 0);
 	CHECK_EQ(r.verdict, HOLT_VERDICT_WARN);
-	CHECK_STR(r.category, "SUSPICIOUS");
+	CHECK_STR(r.category, "suspicious");
 
 	/* A low-confidence rating next to a confident one: only the confident category is
 	 * named, so the label carries the category that actually decided the verdict. */

@@ -273,10 +273,22 @@ int holt_fp_wot_parse_response(const char *host, const char *body, size_t len,
 	int safety_blocks = (strcmp(safety, "UNSAFE") == 0 || strcmp(safety, "RISKY") == 0 ||
 	                     strcmp(safety, "NOT_SAFE") == 0 || strcmp(safety, "MALICIOUS") == 0);
 	int child_blocks = (strcmp(child, "NOT_SAFE") == 0 && (top_conf < 0 || top_conf >= 20));
-	int is_suspicious = (strcmp(safety, "SUSPICIOUS") == 0);
+	/* WOT's own SUSPICIOUS rating is only as good as its confidence. A crowd rating
+	 * of confidence 21 that names four categories at 5 to 14 confidence each (what
+	 * example.com gets) is noise, not a signal: as a WARN with the label
+	 * "SUSPICIOUS" it marked a clean host yellow, because the fleet's keyword scan
+	 * reads "suspicious" as a risk word. A SUSPICIOUS rating warns from confidence
+	 * 30 up, which is where the crowd rating is worth anything. */
+	int is_suspicious = (strcmp(safety, "SUSPICIOUS") == 0 && (top_conf < 0 || top_conf >= 30));
+	int safety_low_conf = (strcmp(safety, "SUSPICIOUS") == 0 && !is_suspicious);
 	int is_unrated = (rating == 0 && top_conf == 0 && cat_count == 0 &&
 	                  !safety_blocks && !child_blocks && !has_block_cat &&
 	                  !has_blacklist && !is_suspicious);
+	/* The safety word is WOT's verdict, not a category. It only reaches the label
+	 * when the verdict itself is the risk, so that a host WOT rates SAFE or rates
+	 * SUSPICIOUS with no confidence never carries the word "suspicious" as its
+	 * category. */
+	const char *safety_label = safety_low_conf ? "Low-confidence rating" : safety;
 
 	if (safety_blocks || child_blocks || has_block_cat || has_blacklist) {
 		out->verdict = HOLT_VERDICT_BLOCK;
@@ -285,14 +297,14 @@ int holt_fp_wot_parse_response(const char *host, const char *body, size_t len,
 	} else if (is_suspicious) {
 		out->verdict = HOLT_VERDICT_WARN;
 		snprintf(out->category, sizeof(out->category), "%s",
-		         cats[0] ? cats : safety);
+		         cats[0] ? cats : safety_label);
 	} else if (is_unrated) {
 		out->verdict = HOLT_VERDICT_UNKNOWN;
 		snprintf(out->category, sizeof(out->category), "Unrated");
 	} else {
 		out->verdict = HOLT_VERDICT_ALLOW;
 		snprintf(out->category, sizeof(out->category), "%s",
-		         cats[0] ? cats : (safety[0] ? safety : "Uncategorized"));
+		         cats[0] ? cats : (safety_label[0] ? safety_label : "Uncategorized"));
 	}
 	return 0;
 }
