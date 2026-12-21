@@ -30,10 +30,12 @@
 #include <dlfcn.h>
 #include <limits.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #if defined(__GNUC__) || defined(__clang__)
@@ -196,6 +198,20 @@ typedef struct hw_ext_syms {
 	                    const char *key, const char *value_json);
 } hw_ext_syms;
 
+typedef struct ext_loader_ctx {
+	hw_ext_registry *reg;
+	int (*install_dir)(hw_ext_registry *reg, const char *dir_path,
+	                   const char *override_id, char *id_out, char *err_buf, size_t err_cap);
+	char dir[PATH_MAX];
+	long budget_ms;
+	_Atomic int stop;
+	_Atomic int state; /* bit 0 = thread done, bit 1 = shutdown detached */
+	pthread_t thread;
+} ext_loader_ctx;
+
+#define EXT_LOADER_DONE     1
+#define EXT_LOADER_DETACHED 2
+
 typedef struct holt_mod_state {
 	hw_redis_client *redis_wrap;
 	hw_pg_pool *pg_wrap;
@@ -206,6 +222,7 @@ typedef struct holt_mod_state {
 	holt_rate_limiter *rate_limiter;
 	holt_jti_cache *jti_cache;
 	hw_ext_syms ext_syms;
+	ext_loader_ctx *ext_loader;
 
 	pthread_rwlock_t assets_rw;
 	char config_path[PATH_MAX];
@@ -971,27 +988,37 @@ static void try_wire_hw_ext_bridge(holt_mod_state *st) {
 	holt_filter_set_ext_bridge(holt_get_filter_engine(st->holt), &ops, st);
 }
 
-static void auto_load_ext_dir(holt_mod_state *st) {
-	if (!st || !st->ext_syms.get_global || !st->ext_syms.install_dir) return;
+static long mono_ms_now(void) {
+	struct timespec ts;
+	if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+	return (long)(ts.tv_sec * 1000L + ts.tv_nsec / 1000000L);
+}
 
-	const char *env_dir = getenv("HOLT_EXT_AUTO_DIR");
-	const char *dir = env_dir ? env_dir : "/opt/holt/extensions";
-	if (!dir[0] || strcmp(dir, "none") == 0) return;
+static void run_ext_auto_load(ext_loader_ctx *ctx) {
+	if (!ctx || !ctx->reg || !ctx->install_dir || !ctx->dir[0]) return;
 
-	hw_ext_registry *reg = st->ext_syms.get_global();
-	if (!reg) return;
-
-	DIR *dp = opendir(dir);
+	DIR *dp = opendir(ctx->dir);
 	if (!dp) return;
 
+	long start_ms = mono_ms_now();
 	struct dirent *de;
 	while ((de = readdir(dp)) != NULL) {
+		if (atomic_load(&ctx->stop)) break;
+		if (ctx->budget_ms > 0 && start_ms > 0) {
+			long elapsed = mono_ms_now() - start_ms;
+			if (elapsed >= ctx->budget_ms) {
+				fprintf(stderr,
+				        "[holt] extension auto-load stopped after %ldms budget (%ldms elapsed)\n",
+				        ctx->budget_ms, elapsed);
+				break;
+			}
+		}
 		if (de->d_name[0] == '.' &&
 		    (de->d_name[1] == '\0' || (de->d_name[1] == '.' && de->d_name[2] == '\0'))) {
 			continue;
 		}
 		char sub_path[PATH_MAX];
-		int sn = snprintf(sub_path, sizeof(sub_path), "%s/%s", dir, de->d_name);
+		int sn = snprintf(sub_path, sizeof(sub_path), "%s/%s", ctx->dir, de->d_name);
 		if (sn <= 0 || (size_t)sn >= sizeof(sub_path)) continue;
 
 		struct stat sb;
@@ -1005,12 +1032,100 @@ static void auto_load_ext_dir(holt_mod_state *st) {
 		const char *override_id = auto_ext_override_id(de->d_name);
 		char id_out[33] = { 0 };
 		char err_buf[256] = { 0 };
-		if (st->ext_syms.install_dir(reg, sub_path, override_id, id_out, err_buf,
-		                             sizeof(err_buf)) == 0) {
-			fprintf(stderr, "[holt] auto-loaded extension %s (%s)\n", de->d_name, id_out);
+		long t0 = mono_ms_now();
+		int rc = ctx->install_dir(ctx->reg, sub_path, override_id, id_out, err_buf,
+		                          sizeof(err_buf));
+		long dt = mono_ms_now() - t0;
+		if (rc == 0) {
+			fprintf(stderr, "[holt] auto-loaded extension %s (%s) in %ldms\n",
+			        de->d_name, id_out, dt);
+		}
+		if (dt >= 1000L) {
+			fprintf(stderr,
+			        "[holt] WARNING: extension %s took %ldms to load (rc=%d)\n",
+			        de->d_name, dt, rc);
 		}
 	}
 	closedir(dp);
+}
+
+static void *ext_loader_thread_fn(void *arg) {
+	ext_loader_ctx *ctx = (ext_loader_ctx *)arg;
+	run_ext_auto_load(ctx);
+	int prev = atomic_fetch_or(&ctx->state, EXT_LOADER_DONE);
+	if (prev & EXT_LOADER_DETACHED) {
+		free(ctx);
+	}
+	return NULL;
+}
+
+static void start_auto_load_ext_dir(holt_mod_state *st) {
+	if (!st || !st->ext_syms.get_global || !st->ext_syms.install_dir) return;
+
+	const char *mode = getenv("HOLT_EXT_AUTO_LOAD");
+	if (mode && (strcmp(mode, "0") == 0 || strcmp(mode, "off") == 0 ||
+	             strcmp(mode, "none") == 0)) {
+		return;
+	}
+
+	const char *env_dir = getenv("HOLT_EXT_AUTO_DIR");
+	const char *dir = env_dir ? env_dir : "/opt/holt/extensions";
+	if (!dir[0] || strcmp(dir, "none") == 0) return;
+
+	hw_ext_registry *reg = st->ext_syms.get_global();
+	if (!reg) return;
+
+	ext_loader_ctx *ctx = calloc(1, sizeof(*ctx));
+	if (!ctx) return;
+	ctx->reg = reg;
+	ctx->install_dir = st->ext_syms.install_dir;
+	snprintf(ctx->dir, sizeof(ctx->dir), "%s", dir);
+	ctx->budget_ms = 15000L;
+	const char *budget_env = getenv("HOLT_EXT_AUTO_BUDGET_MS");
+	if (budget_env && budget_env[0]) {
+		long parsed = strtol(budget_env, NULL, 10);
+		if (parsed >= 0) ctx->budget_ms = parsed;
+	}
+
+	// Explicit opt-in synchronous mode for debugging; default is async so mod_init
+	// never blocks holywisp startup or `holywisp -t` config checks.
+	if (mode && strcmp(mode, "sync") == 0) {
+		run_ext_auto_load(ctx);
+		free(ctx);
+		return;
+	}
+
+	if (pthread_create(&ctx->thread, NULL, ext_loader_thread_fn, ctx) != 0) {
+		fprintf(stderr, "[holt] WARNING: failed to spawn async extension loader thread\n");
+		free(ctx);
+		return;
+	}
+	st->ext_loader = ctx;
+}
+
+static void stop_auto_load_ext_dir(holt_mod_state *st) {
+	if (!st || !st->ext_loader) return;
+	ext_loader_ctx *ctx = st->ext_loader;
+	st->ext_loader = NULL;
+	atomic_store(&ctx->stop, 1);
+
+	// Wait briefly so normal fast shutdowns join cleanly without leaks, but detach
+	// if a single extension is wedged inside install_dir() so `holywisp -t` and
+	// restarts never hang.
+	long deadline = mono_ms_now() + 200L;
+	while (!(atomic_load(&ctx->state) & EXT_LOADER_DONE) && mono_ms_now() < deadline) {
+		struct timespec req = { .tv_sec = 0, .tv_nsec = 5 * 1000 * 1000L };
+		nanosleep(&req, NULL);
+	}
+	int prev = atomic_fetch_or(&ctx->state, EXT_LOADER_DETACHED);
+	if (prev & EXT_LOADER_DONE) {
+		pthread_join(ctx->thread, NULL);
+		free(ctx);
+	} else {
+		fprintf(stderr,
+		        "[holt] WARNING: detaching slow extension auto-loader on shutdown\n");
+		pthread_detach(ctx->thread);
+	}
 }
 
 // ---- hw_app_module callbacks -----------------------------------------------------------------
@@ -1086,7 +1201,7 @@ static void *mod_init(const hw_app_host_ctx *host, char *err, size_t err_cap) {
 	st->rate_limiter = holt_rate_limiter_new(4096, 60, 60000);
 	st->jti_cache = holt_jti_cache_new(0);
 	try_wire_hw_ext_bridge(st);
-	auto_load_ext_dir(st);
+	start_auto_load_ext_dir(st);
 	(void)holt_filter_install_live_probes(holt_get_filter_engine(st->holt));
 	return st;
 }
@@ -1331,6 +1446,7 @@ static int mod_on_reload(void *state, char *err, size_t err_cap) {
 static void mod_destroy(void *state) {
 	holt_mod_state *st = (holt_mod_state *)state;
 	if (!st) return;
+	stop_auto_load_ext_dir(st);
 	holt_jti_cache_free(st->jti_cache);
 	holt_rate_limiter_free(st->rate_limiter);
 	holt_event_bus_free(st->events);
