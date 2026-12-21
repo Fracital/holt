@@ -3011,7 +3011,11 @@ static const char *senso_cat_name(int id, int *is_blocked) {
 	case 10033: return "Cars";
 	case 10047: return "Business";
 	case 10085: *is_blocked = 1; return "Proxies";
+	case 10087: return "Forums";
 	case 10088: *is_blocked = 1; return "Online Messaging";
+	case 10091: return "Photo Sharing";
+	case 10092: return "Professional Networking";
+	case 10094: return "Social Media";
 	case 10104: return "Education";
 	case 10106: return "Educational Resources";
 	case 10112: return "Language Learning";
@@ -3032,6 +3036,9 @@ static const char *senso_cat_name(int id, int *is_blocked) {
 	case 10313: return "Search Engines";
 	case 10316: *is_blocked = 1; return "Advertising";
 	case 10362: return "Educational Games";
+	case 10363: return "Auctions";
+	case 10368: return "E-Commerce";
+	case 10432: return "Malware";
 	case 10448: *is_blocked = 1; return "VPN";
 	case 10457: return "Coding Tools";
 	case 10458: *is_blocked = 1; return "Server Hosting";

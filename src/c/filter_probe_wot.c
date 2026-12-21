@@ -289,6 +289,10 @@ int holt_fp_wot_parse_response(const char *host, const char *body, size_t len,
 	 * SUSPICIOUS with no confidence never carries the word "suspicious" as its
 	 * category. */
 	const char *safety_label = safety_low_conf ? "Low-confidence rating" : safety;
+	/* "SAFE" is WOT's verdict, not a category. Shipping it as the category made a
+	 * trusted host read as if it were a category name, so an allowed host gets the
+	 * verdict in words instead. */
+	const char *allow_label = (strcmp(safety, "SAFE") == 0) ? "Trusted" : safety_label;
 
 	if (safety_blocks || child_blocks || has_block_cat || has_blacklist) {
 		out->verdict = HOLT_VERDICT_BLOCK;
@@ -304,7 +308,7 @@ int holt_fp_wot_parse_response(const char *host, const char *body, size_t len,
 	} else {
 		out->verdict = HOLT_VERDICT_ALLOW;
 		snprintf(out->category, sizeof(out->category), "%s",
-		         cats[0] ? cats : (safety_label[0] ? safety_label : "Uncategorized"));
+		         cats[0] ? cats : (allow_label[0] ? allow_label : "Uncategorized"));
 	}
 	return 0;
 }

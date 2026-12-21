@@ -532,7 +532,9 @@ static const char *normalize_single_category(const char *raw, size_t raw_len) {
 	if (cat_has_sub(w, n, "social network") || cat_has_sub(w, n, "socialnetwork") ||
 	    cat_has_sub(w, n, "facebook") || cat_has_sub(w, n, "twitter") ||
 	    cat_has_sub(w, n, "instagram") || cat_has_sub(w, n, "pinterest") ||
-	    cat_has_sub(w, n, "tiktok") || cat_has_sub(w, n, "snapchat")) return "Social Media";
+	    cat_has_sub(w, n, "tiktok") || cat_has_sub(w, n, "snapchat") ||
+	    /* LoiLo abbreviates the social networking category to "SNS". */
+	    cat_has_word(w, n, "sns")) return "Social Media";
 	if (cat_has_sub(w, n, "chat") || cat_has_sub(w, n, "instant messag") ||
 	    cat_has_sub(w, n, "messaging") || cat_has_word(w, n, "im") ||
 	    cat_has_sub(w, n, "telephony") || cat_has_sub(w, n, "meeting")) return "Chat & Messaging";
