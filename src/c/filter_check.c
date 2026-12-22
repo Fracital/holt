@@ -149,93 +149,6 @@ static const holt_filter_vendor_info g_vendors[HOLT_FILTER_VENDOR_COUNT] = {
 	{ HOLT_FV_CLEANBROWSING_ADULT_DOH,"cleanbrowsing-adult-doh","CleanBrowsing Adult DoH", "Check against CleanBrowsing Adult DoH", 0, 1 }
 };
 
-typedef struct vendor_meta {
-	uint8_t slug_len;
-	uint8_t display_name_len;
-} vendor_meta;
-
-static const vendor_meta g_vendor_meta[HOLT_FILTER_VENDOR_COUNT] = {
-	{ 10, 10 }, // goguardian / GoGuardian
-	{ 10, 10 }, // lightspeed / Lightspeed
-	{  7,  7 }, // securly / Securly
-	{ 13, 13 }, // contentkeeper / ContentKeeper
-	{  8,  8 }, // linewize / Linewize
-	{  5, 20 }, // cisco / OpenDNS FamilyShield
-	{  5,  5 }, // iboss / iBoss
-	{ 10, 10 }, // fortiguard / FortiGuard
-	{  9,  9 }, // lanschool / LanSchool
-	{  4,  9 }, // palo / Palo Alto
-	{  7, 11 }, // blocksi / Blocksi Web
-	{  9, 10 }, // blocksiai / Blocksi AI
-	{ 12, 12 }, // aristotlek12 / AristotleK12
-	{  5, 11 }, // senso / Senso Cloud
-	{  6,  6 }, // gaggle / Gaggle
-	{  9,  9 }, // dnsfilter / DNSFilter
-	{  8,  8 }, // symantec / Symantec
-	{ 10, 10 }, // smoothwall / Smoothwall
-	{  6,  6 }, // sophos / Sophos
-	{  7,  7 }, // deledao / Deledao
-	{ 18, 18 }, // drewcotech-horizon / DrewcoTech Horizon
-	{  7,  7 }, // zscaler / Zscaler
-	{ 10, 19 }, // cloudflare / Cloudflare Families
-	{ 13, 13 }, // cleanbrowsing / CleanBrowsing
-	{  7, 14 }, // adguard / AdGuard Family
-	{  5, 14 }, // quad9 / Quad9 Security
-	{  8, 16 }, // controld / Control D Family
-	{  8, 15 }, // ultradns / UltraDNS Family
-	{  6,  6 }, // hapara / Hapara
-	{  6, 14 }, // prisma / Prisma Browser
-	{  6, 12 }, // dyknow / Dyknow Cloud
-	{  9,  9 }, // classlink / ClassLink
-	{ 11, 12 }, // gopherbuddy / Gopher Buddy
-	{  6,  6 }, // impero / Impero
-	{ 10, 10 }, // imtlazarus / IMTLazarus
-	{ 10, 10 }, // interclass / InterCLASS
-	{  5,  5 }, // loilo / LoiLo
-	{ 14, 15 }, // mobileguardian / Mobile Guardian
-	{ 10, 10 }, // netsupport / NetSupport
-	{  4, 20 }, // cira / CIRA Canadian Shield
-	{  6, 17 }, // yandex / Yandex Family DNS
-	{ 10, 15 }, // safesurfer / Safe Surfer DNS
-	{ 12, 14 }, // dnsforfamily / DNS for Family
-	{  9, 17 }, // barracuda / Barracuda Central
-	{ 11, 11 }, // bitdefender / Bitdefender
-	{  6,  6 }, // blockp / BlockP
-	{  7,  7 }, // vionika / Vionika
-	{  9,  9 }, // kiddoware / Kiddoware
-	{  5, 12 }, // avast / Avast URLite
-	{  8,  8 }, // emsisoft / Emsisoft
-	{ 11, 11 }, // smartscreen / SmartScreen
-	{  3, 12 }, // wot / Web of Trust
-	{  5, 11 }, // talos / Cisco Talos
-	{ 10, 11 }, // trendmicro / Trend Micro
-	{  8,  8 }, // netcraft / Netcraft
-	{ 12, 12 }, // malwarebytes / Malwarebytes
-	{ 12, 12 }, // phishdestroy / PhishDestroy
-	{  6, 16 }, // sucuri / Sucuri SiteCheck
-	{  5, 11 }, // surbl / SURBL Multi
-	{ 10, 10 }, // phishstats / PhishStats
-	{  7,  7 }, // urlvoid / URLVoid
-	{ 11, 11 }, // scamadviser / ScamAdviser
-	{  6, 13 }, // switch / SWITCH.ch RPZ
-	{  9, 13 }, // dnsbunker / DNSBunker TIF
-	{  8, 14 }, // dnsforge / DNSForge Clean
-	{  7, 16 }, // openbld / OpenBLD Adaptive
-	{  9, 13 }, // decloudus / DeCloudUs DNS
-	{  8, 14 }, // libredns / LibreDNS NoAds
-	{  7, 12 }, // tiarapp / Tiar.app DNS
-	{  6, 12 }, // dns4eu / DNS4EU Child
-	{ 17, 17 }, // dns4eu-protective / DNS4EU Protective
-	{  8, 16 }, // swisscom / Swisscom ISP DNS
-	{ 15, 15 }, // ultradns-threat / UltraDNS Threat
-	{ 19, 19 }, // cleanbrowsing-adult / CleanBrowsing Adult
-	{ 19, 19 }, // cloudflare-security / Cloudflare Security
-	{ 15, 15 }, // cleanbrowsing-security / CleanBrowsing Security
-	{ 15, 15 }, // adguard-default / AdGuard Default DoH
-	{ 20, 24 }, // cleanbrowsing-family / CleanBrowsing Family DoH
-	{ 23, 23 }  // cleanbrowsing-adult-doh / CleanBrowsing Adult DoH
-};
-
 typedef struct provider_slot {
 	holt_filter_provider_ops ops;
 	void *ud;
@@ -1574,10 +1487,11 @@ static void dispatch_parallel_batch(holt_filter_engine *eng, parallel_batch *bat
 }
 
 static inline void init_result_header(holt_filter_result *res, const holt_filter_vendor_info *info) {
-	const vendor_meta *meta = &g_vendor_meta[info->id];
 	res->vendor = info->id;
-	memcpy(res->slug, info->slug, (size_t)meta->slug_len + 1u);
-	memcpy(res->display_name, info->display_name, (size_t)meta->display_name_len + 1u);
+	fast_copy_str(res->slug, sizeof(res->slug), info->slug,
+	              strnlen(info->slug, sizeof(res->slug) - 1u));
+	fast_copy_str(res->display_name, sizeof(res->display_name), info->display_name,
+	              strnlen(info->display_name, sizeof(res->display_name) - 1u));
 	res->verdict = HOLT_VERDICT_UNKNOWN;
 	res->category[0] = '\0';
 	res->elapsed_ms = 0;
