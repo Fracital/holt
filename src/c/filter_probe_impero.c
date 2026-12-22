@@ -765,6 +765,51 @@ static int impero_fetch_live_twin(const char *school_code, const char *username,
 
 #endif /* HOLT_HAVE_CURL */
 
+#define IMPERO_TWIN_MAX_BYTES (256u * 1024u)
+
+static char *impero_load_twin_source(const char *env_val, size_t *len_out) {
+	if (!env_val || !env_val[0] || !len_out) return NULL;
+	if (env_val[0] != '@') {
+		size_t n = strlen(env_val);
+		char *copy = (char *)malloc(n + 1u);
+		if (!copy) return NULL;
+		memcpy(copy, env_val, n + 1u);
+		*len_out = n;
+		return copy;
+	}
+
+	const char *path = env_val + 1;
+	if (!path[0]) return NULL;
+	FILE *fp = fopen(path, "rb");
+	if (!fp) return NULL;
+
+	if (fseek(fp, 0, SEEK_END) != 0) {
+		fclose(fp);
+		return NULL;
+	}
+	long sz = ftell(fp);
+	if (sz <= 0 || (size_t)sz > IMPERO_TWIN_MAX_BYTES) {
+		fclose(fp);
+		return NULL;
+	}
+	rewind(fp);
+
+	char *buf = (char *)malloc((size_t)sz + 1u);
+	if (!buf) {
+		fclose(fp);
+		return NULL;
+	}
+	size_t nr = fread(buf, 1u, (size_t)sz, fp);
+	fclose(fp);
+	if (nr != (size_t)sz) {
+		free(buf);
+		return NULL;
+	}
+	buf[nr] = '\0';
+	*len_out = nr;
+	return buf;
+}
+
 int holt_fp_impero_probe_check(void *ud, const holt_filter_vendor_info *vendor,
                                const char *canonical_url, const char *host,
                                holt_filter_result *out) {
@@ -781,11 +826,19 @@ int holt_fp_impero_probe_check(void *ud, const holt_filter_vendor_info *vendor,
 		return -1;
 	}
 
-	/* Mode 1: Direct Backdrop twin JSON override via HOLT_IMPERO_TWIN_JSON. */
+	/* Mode 1: Direct Backdrop twin JSON or @path override via HOLT_IMPERO_TWIN_JSON. */
 	const char *twin_json = holt_cred_get("HOLT_IMPERO_TWIN_JSON");
 	if (twin_json && twin_json[0]) {
+		size_t twin_len = 0;
+		char *src = impero_load_twin_source(twin_json, &twin_len);
+		if (!src) {
+			snprintf(out->category, sizeof(out->category), "Probe error: Impero twin JSON unreadable");
+			return -1;
+		}
 		holt_impero_twin twin;
-		if (holt_fp_impero_parse_twin(twin_json, strlen(twin_json), &twin) != 0) {
+		int prc = holt_fp_impero_parse_twin(src, twin_len, &twin);
+		free(src);
+		if (prc != 0) {
 			snprintf(out->category, sizeof(out->category), "Probe error: Impero twin JSON invalid");
 			return -1;
 		}

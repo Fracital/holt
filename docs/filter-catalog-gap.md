@@ -52,3 +52,4 @@ Total entries in the catalog gap table: **24** (11 priority archive-backed probe
 | Cisco Talos (`https://www.talosintelligence.com/reputation_center`) | Wired (`talos`) | Emits string categories; clean |
 | FortiGuard (`catver=10`, `/service/wfquery`) | Wired (`fortiguard`, IDs 0..99) | Add `fortiguard_vrquery` (item 10) and IDs `100` Cryptocurrency, `101` AI Technology |
 | Netsweeper (788 numeric IDs in `g_nsw_renderer_cats[]`) | Wired (`lanschool`, `lanschool_b..q`, `netsweeper_demo`) | All 788 IDs mapped in `filter_probe_nsw.c`; clean |
+| ClassLink / Gopher Buddy (local-lane audit 2026-12-22) | Honestly dark (not web filters) | Neither extension requests `webRequest`, `declarativeNetRequest`, `history`, or `proxy`; `classlink` `urlMatchesToIgnore` is telemetry-only (`cl-utils.js:92`), `gopherbuddy` hits are Angular `PRECONNECT_CHECK_BLOCKLIST` + telemetry (see `docs/local-blocklist-lanes.md`) |

@@ -295,6 +295,8 @@ if(HOLT_BUILD_TESTS)
     test_filter_fortiguard_vrquery
     test_c_backend_v2
     test_filter_creds
+    test_filter_dyknow_local_lane
+    test_filter_impero_local_lane
     test_filter_catalog_consistency
     test_hw_shm_contract
     test_filter_settle
