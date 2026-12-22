@@ -389,7 +389,7 @@ int holt_c_backend_v2_handle_http(const holt_c_backend_v2_cfg *cfg,
 		holt_json_escape(sp.key, key_esc, sizeof(key_esc));
 		holt_json_escape(sp.name, name_esc, sizeof(name_esc));
 		holt_json_escape(plat_id, plat_esc, sizeof(plat_esc));
-		char json[2800];
+		char json[3072];
 		snprintf(json, sizeof(json),
 		         "{\"session\":\"%s\",\"expiresAt\":%lld,"
 		         "\"principal\":{\"key\":\"%s\",\"platform\":\"%s\",\"name\":\"%s\","
