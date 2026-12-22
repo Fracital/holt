@@ -13,6 +13,8 @@
 #include "internal.h"
 #include "test.h"
 
+#include <stdarg.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -20,6 +22,25 @@
 #include <unistd.h>
 
 extern const hw_app_module *hw_app_module_v1(void);
+
+// Minimal stubs for symbols referenced by holyWisp/src/server/app_registry.c when linked standalone.
+extern _Atomic int g_hw_log_level;
+extern uint64_t hw_now_ms(void);
+extern void hw_log(int level, const char *tag, const char *fmt, ...);
+
+_Atomic int g_hw_log_level = 99;
+
+uint64_t hw_now_ms(void) {
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000L);
+}
+
+void hw_log(int level, const char *tag, const char *fmt, ...) {
+	(void)level;
+	(void)tag;
+	(void)fmt;
+}
 
 // ---- Host-owned Redis & Postgres mocks (verifying borrowed lifetime) -------------------------
 
