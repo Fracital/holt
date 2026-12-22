@@ -1266,6 +1266,59 @@ static void test_slice8_internal_account_and_onboarding_routes(void) {
 	      "POST onboarding/responses -> 400 no onboarding questions");
 	holt_http_resp_free(&resp);
 
+	/* 3. Slice 9: GET /<platform>/_holt/api/discord/bridge/presence & POST .../typing */
+	(void)holt_shm_presence_set(shm, "fracital:u88", "invisible", 500u);
+	(void)holt_shm_presence_set(shm, "fracital:u99", "dnd", 500u);
+	memset(&req, 0, sizeof(req));
+	req.method = "GET";
+	req.path = "/fracital/_holt/api/discord/bridge/presence";
+	req.headers = lic_hdr;
+	req.header_count = 1;
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 400,
+	      "GET bridge/presence missing channel -> 400");
+	holt_http_resp_free(&resp);
+
+	req.query = "channel=123456789012345678&keys=fracital:u88,fracital:u99,fracital:missing";
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 200 &&
+	      strstr((const char *)resp.body, "\"fracital:u88\":\"offline\"") != NULL &&
+	      strstr((const char *)resp.body, "\"fracital:u99\":\"dnd\"") != NULL &&
+	      strstr((const char *)resp.body, "\"fracital:missing\":\"offline\"") != NULL,
+	      "GET bridge/presence maps invisible->offline, dnd->dnd, missing->offline");
+	holt_http_resp_free(&resp);
+
+	/* POST bridge/typing: 401 without Bearer, 404 invalid channelId, 200 valid snowflake */
+	memset(&req, 0, sizeof(req));
+	req.method = "POST";
+	req.path = "/fracital/_holt/api/discord/bridge/typing";
+	req.headers = lic_hdr;
+	req.header_count = 1;
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 401 &&
+	      strstr((const char *)resp.body, "Sign in to chat.") != NULL,
+	      "POST bridge/typing without Bearer -> 401");
+	holt_http_resp_free(&resp);
+
+	req.headers = lic_auth;
+	req.header_count = 2;
+	const char *bad_typ = "{\"channelId\":\"bad\"}";
+	req.body = (const uint8_t *)bad_typ;
+	req.body_len = strlen(bad_typ);
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 404,
+	      "POST bridge/typing invalid channelId -> 404");
+	holt_http_resp_free(&resp);
+
+	const char *ok_typ = "{\"channelId\":\"123456789012345678\"}";
+	req.body = (const uint8_t *)ok_typ;
+	req.body_len = strlen(ok_typ);
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 200 &&
+	      strstr((const char *)resp.body, "\"ok\":true") != NULL,
+	      "POST bridge/typing valid channelId -> 200 ok:true");
+	holt_http_resp_free(&resp);
+
 	holt_shm_close(shm);
 	holt_free(h);
 }

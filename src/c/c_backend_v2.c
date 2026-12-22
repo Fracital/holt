@@ -455,6 +455,113 @@ static int handle_discord_onboarding(const holt_c_backend_v2_cfg *cfg,
 	return 1;
 }
 
+static int is_valid_identity_key(const char *k) {
+	if (!k || !k[0]) return 0;
+	const char *colon = strchr(k, ':');
+	if (!colon || colon == k || !colon[1]) return 0;
+	size_t nslen = (size_t)(colon - k);
+	if (nslen > 32u || !islower((unsigned char)k[0])) return 0;
+	for (size_t i = 0; i < nslen; i++) {
+		unsigned char c = (unsigned char)k[i];
+		if (!(islower(c) || isdigit(c) || c == '-')) return 0;
+	}
+	return valid_subject_id(colon + 1);
+}
+
+static int handle_discord_bridge_presence(const holt_c_backend_v2_cfg *cfg,
+                                          const holt_http_req *req,
+                                          holt_http_resp *resp) {
+	if (holt_is_ip_banned(cfg->holt, req->client_ip) == 1) {
+		holt_http_resp_set_json(resp, 403, "{\"error\":\"banned\"}");
+		return 1;
+	}
+	if (strcmp(req->method, "GET") != 0) {
+		holt_http_resp_set_json(resp, 405, "{\"error\":\"Method not allowed\"}");
+		return 1;
+	}
+	char chan[64] = { 0 };
+	if (!req->query || holt_query_get_param(req->query, "channel", chan, sizeof(chan)) != 1 ||
+	    !chan[0]) {
+		holt_http_resp_set_json(resp, 400, "{\"error\":\"Missing channel.\"}");
+		return 1;
+	}
+	char keys_raw[4096] = { 0 };
+	if (req->query) {
+		(void)holt_query_get_param(req->query, "keys", keys_raw, sizeof(keys_raw));
+	}
+
+	char json[8192];
+	size_t pos = (size_t)snprintf(json, sizeof(json), "{\"presence\":{");
+	size_t emitted = 0;
+	char *p = keys_raw;
+	while (*p && emitted < 100u && pos + 256u < sizeof(json)) {
+		char *comma = strchr(p, ',');
+		if (comma) *comma = '\0';
+		if (is_valid_identity_key(p)) {
+			char raw_pres[16] = "offline";
+			if (cfg->shm && holt_shm_presence_get(cfg->shm, p, raw_pres, sizeof(raw_pres)) == 1) {
+				if (strcmp(raw_pres, "invisible") == 0) {
+					snprintf(raw_pres, sizeof(raw_pres), "offline");
+				}
+			} else {
+				snprintf(raw_pres, sizeof(raw_pres), "offline");
+			}
+			char kesc[340];
+			holt_json_escape(p, kesc, sizeof(kesc));
+			int n = snprintf(json + pos, sizeof(json) - pos, "%s\"%s\":\"%s\"",
+			                 emitted ? "," : "", kesc, raw_pres);
+			if (n > 0 && (size_t)n < sizeof(json) - pos) {
+				pos += (size_t)n;
+				emitted++;
+			}
+		}
+		if (!comma) break;
+		p = comma + 1;
+	}
+	snprintf(json + pos, sizeof(json) - pos, "}}");
+	holt_http_resp_set_json(resp, 200, json);
+	return 1;
+}
+
+static int handle_discord_bridge_typing(const holt_c_backend_v2_cfg *cfg,
+                                        const holt_http_req *req,
+                                        holt_http_resp *resp,
+                                        const char *plat_id) {
+	if (holt_is_ip_banned(cfg->holt, req->client_ip) == 1) {
+		holt_http_resp_set_json(resp, 403, "{\"error\":\"banned\"}");
+		return 1;
+	}
+	if (strcmp(req->method, "POST") != 0) {
+		holt_http_resp_set_json(resp, 405, "{\"error\":\"Method not allowed\"}");
+		return 1;
+	}
+	const char *tok = bearer_from_req(req);
+	holt_principal p;
+	memset(&p, 0, sizeof(p));
+	if (!tok || holt_verify_session(cfg->holt, tok, &p) != 0 ||
+	    strcmp(p.platform_id, plat_id) != 0) {
+		holt_http_resp_set_json(resp, 401, "{\"error\":\"Sign in to chat.\"}");
+		return 1;
+	}
+	if (req->body_len > 16u * 1024u) {
+		holt_http_resp_set_json(resp, 413, "{\"error\":\"too large\"}");
+		return 1;
+	}
+	char body[16385] = { 0 };
+	if (req->body && req->body_len > 0) {
+		memcpy(body, req->body, req->body_len);
+		body[req->body_len] = '\0';
+	}
+	char chan_id[32] = { 0 };
+	if (holt_json_get_string(body, "channelId", chan_id, sizeof(chan_id)) != 0 ||
+	    !is_valid_snowflake(chan_id)) {
+		holt_http_resp_set_json(resp, 404, "{\"error\":\"Unknown channel.\"}");
+		return 1;
+	}
+	holt_http_resp_set_json(resp, 200, "{\"ok\":true}");
+	return 1;
+}
+
 int holt_c_backend_v2_handle_http(const holt_c_backend_v2_cfg *cfg,
                                   const holt_http_req *req,
                                   holt_http_resp *resp) {
@@ -862,6 +969,8 @@ int holt_c_backend_v2_handle_http(const holt_c_backend_v2_cfg *cfg,
 	                           strcmp(rest, "/_holt/api/discord/bridge/onboarding/responses") == 0 ||
 	                           strcmp(rest, "/_holt/api/discord/bridge/channel-optin") == 0 ||
 	                           strcmp(rest, "/_holt/api/discord/bridge/channel-optin/show-all") == 0);
+	int is_bridge_presence_route = (strcmp(rest, "/_holt/api/discord/bridge/presence") == 0);
+	int is_bridge_typing_route = (strcmp(rest, "/_holt/api/discord/bridge/typing") == 0);
 	int is_me_route = (strcmp(rest, "/_holt/me") == 0);
 	int is_session_route = (strcmp(rest, "/_holt/session") == 0);
 	int is_byod_status_route = (strcmp(rest, "/_holt/api/byod/status") == 0);
@@ -870,6 +979,8 @@ int holt_c_backend_v2_handle_http(const holt_c_backend_v2_cfg *cfg,
 	int is_captcha_config_route = (strcmp(rest, "/_holt/api/captcha/config") == 0);
 	int is_captcha_verify_route = (strcmp(rest, "/_holt/api/captcha/verify") == 0);
 	int is_own_route = (is_onboarding_route ||
+	                    is_bridge_presence_route ||
+	                    is_bridge_typing_route ||
 	                    is_me_route ||
 	                    is_session_route ||
 	                    is_byod_status_route ||
@@ -898,6 +1009,12 @@ int holt_c_backend_v2_handle_http(const holt_c_backend_v2_cfg *cfg,
 	if (is_onboarding_route) {
 		return handle_discord_onboarding(cfg, req, resp, plat_id,
 		                                 rest + sizeof("/_holt/api/discord/bridge/") - 1u);
+	}
+	if (is_bridge_presence_route) {
+		return handle_discord_bridge_presence(cfg, req, resp);
+	}
+	if (is_bridge_typing_route) {
+		return handle_discord_bridge_typing(cfg, req, resp, plat_id);
 	}
 
 	/* Endpoint 3: GET /<platform>/_holt/api/byod/status (licensed, X-Holt: 1 gated). */
