@@ -435,23 +435,22 @@ int holt_fp_contentkeeper_parse_reply(const char *body, size_t len, holt_filter_
 
 	char cat[128];
 	if (json_find_str_after(buf, "catDesc", cat, sizeof(cat)) != 0) cat[0] = '\0';
-	/* A reply with no catDesc means the responder has no opinion on the category, which
-	 * the reference checker reads as the generic "ContentKeeper". */
-	if (!cat[0]) snprintf(cat, sizeof(cat), "ContentKeeper");
+
+	int is_generic = (!cat[0] || strcmp(cat, "ContentKeeper") == 0);
 
 	/* status 2 is the block signal. The responder sends "Non-Managed" for a host that is
 	 * not covered by the tenant's own policy but is blocked globally. */
 	if (status == 2) {
 		out->verdict = HOLT_VERDICT_BLOCK;
 		snprintf(out->category, sizeof(out->category), "%s",
-		         (strcmp(cat, "Non-Managed") == 0 || strcmp(cat, "ContentKeeper") == 0)
+		         (strcmp(cat, "Non-Managed") == 0 || is_generic)
 		             ? "Non-Managed (Global)"
 		             : cat);
 		return 0;
 	}
 
 	out->verdict = HOLT_VERDICT_ALLOW;
-	snprintf(out->category, sizeof(out->category), "%s", cat);
+	snprintf(out->category, sizeof(out->category), "%s", is_generic ? "Allowed" : cat);
 	return 0;
 }
 
@@ -743,6 +742,8 @@ int holt_fp_ck_decrypt_container(const char *b64, char *out, size_t out_cap) {
 #define PROBE_HTTP_TIMEOUT_MS    1200L
 // service1.blocksi.net answers in 30ms when it is warm and in 3.3s to 4.9s when it is not.
 #define BLOCKSI_HTTP_TIMEOUT_MS  8000L
+#define SENSO_HTTP_TIMEOUT_MS    4000L
+#define CK_HTTP_TIMEOUT_MS       4000L
 #define PROBE_WS_CONNECT_MS      1000L
 // The whole handle's budget. It has to be above the reply deadline below, because with
 // CURLOPT_CONNECT_ONLY the same timeout bounds the tunnel the reply is read from.
@@ -1838,7 +1839,7 @@ static const char *lightspeed_cat_name(int id, int *is_blocked) {
 	case 18:   return "Jobs";
 	case 19:   return "Email";
 	case 20:   return "News";
-	case 21:   *is_blocked = 1; return "Porn";
+	case 21:   *is_blocked = 1; return "Pornography";
 	case 28:   *is_blocked = 1; return "Security / Proxy";
 	case 29:   return "Shopping";
 	case 30:   return "Sports";
@@ -1876,7 +1877,7 @@ static const char *lightspeed_cat_name(int id, int *is_blocked) {
 	case 80:   return "Sex Education";
 	case 81:   return "Auctions";
 	case 85:   return "Search";
-	case 94:   *is_blocked = 1; return "Illicit Porn";
+	case 94:   *is_blocked = 1; return "Illicit Pornography";
 	case 97:   return "Crime";
 	case 100:  *is_blocked = 1; return "Mature Art";
 	case 101:  *is_blocked = 1; return "Mature Bodyart";
@@ -2159,6 +2160,7 @@ int holt_fp_lightspeed_parse_reply(const char *body, size_t len, holt_filter_res
 	int any_blocked = 0;
 	int all_zero = 1;
 	char blocked_name[64] = { 0 };
+	char first_specific[64] = { 0 };
 	char joined[128] = { 0 };
 	size_t jpos = 0;
 	size_t jcount = 0;
@@ -2185,16 +2187,52 @@ int holt_fp_lightspeed_parse_reply(const char *body, size_t len, holt_filter_res
 
 		char label[64];
 		if (resolved) {
-			snprintf(label, sizeof(label), "%s", resolved);
+			const char *s = resolved;
+			if (strncasecmp(s, "EvergreenPS ", 12) == 0 && s[12]) s += 12;
+			else if (strncasecmp(s, "Evergreen PS ", 13) == 0 && s[13]) s += 13;
+			else if (strncasecmp(s, "Evergreen ", 10) == 0 && s[10]) s += 10;
+			else if (strncasecmp(s, "BSD ", 4) == 0 && s[4]) s += 4;
+			if (strcasecmp(s, "Deny") == 0) {
+				snprintf(label, sizeof(label), "Blocked");
+			} else if (strcasecmp(s, "porn") == 0) {
+				snprintf(label, sizeof(label), "Pornography");
+			} else if (strcasecmp(s, "porn.illicit") == 0) {
+				snprintf(label, sizeof(label), "Illicit Pornography");
+			} else if (strcasecmp(s, "youtube") == 0) {
+				snprintf(label, sizeof(label), "YouTube");
+			} else if (strcasecmp(s, "security.proxy") == 0) {
+				snprintf(label, sizeof(label), "Security / Proxy");
+			} else {
+				snprintf(label, sizeof(label), "%s", s);
+				if (label[0] >= 'a' && label[0] <= 'z') {
+					label[0] = (char)(label[0] - 'a' + 'A');
+				}
+			}
 		} else if (cid == 0) {
 			snprintf(label, sizeof(label), "Unrated");
 		} else {
 			snprintf(label, sizeof(label), "Category %d", cid);
 		}
 
-		if (is_blocked && !any_blocked) {
-			any_blocked = 1;
-			snprintf(blocked_name, sizeof(blocked_name), "%s", label);
+		int is_generic_deny = (strcasecmp(label, "Blocked") == 0 ||
+		                       strcasecmp(label, "Deny") == 0 ||
+		                       strcasecmp(label, "Lockout Custom Block List") == 0 ||
+		                       strcasecmp(label, "Access Denied") == 0 ||
+		                       strcasecmp(label, "Local Block") == 0);
+		if (cid != 0 && !first_specific[0] && !is_generic_deny &&
+		    strncmp(label, "Category ", 9) != 0) {
+			snprintf(first_specific, sizeof(first_specific), "%s", label);
+		}
+
+		if (is_blocked) {
+			if (!any_blocked) {
+				any_blocked = 1;
+				snprintf(blocked_name, sizeof(blocked_name), "%s", label);
+			} else if ((strcasecmp(blocked_name, "Blocked") == 0 ||
+			            strcasecmp(blocked_name, "Lockout Custom Block List") == 0) &&
+			           !is_generic_deny) {
+				snprintf(blocked_name, sizeof(blocked_name), "%s", label);
+			}
 		}
 		if (jcount < 3u) {
 			int w = snprintf(joined + jpos, sizeof(joined) - jpos, "%s%s",
@@ -2211,7 +2249,14 @@ int holt_fp_lightspeed_parse_reply(const char *body, size_t len, holt_filter_res
 		snprintf(out->category, sizeof(out->category), "Unrated");
 	} else if (any_blocked) {
 		out->verdict = HOLT_VERDICT_BLOCK;
-		snprintf(out->category, sizeof(out->category), "%s", blocked_name);
+		if ((strcasecmp(blocked_name, "Blocked") == 0 ||
+		     strcasecmp(blocked_name, "Lockout Custom Block List") == 0) &&
+		    first_specific[0]) {
+			snprintf(out->category, sizeof(out->category), "%s", first_specific);
+		} else {
+			snprintf(out->category, sizeof(out->category), "%s",
+			         blocked_name[0] ? blocked_name : "Blocked");
+		}
 	} else {
 		out->verdict = HOLT_VERDICT_ALLOW;
 		snprintf(out->category, sizeof(out->category), "%s", joined[0] ? joined : "Allowed");
@@ -3199,7 +3244,12 @@ static int senso_probe_check(void *ud, const holt_filter_vendor_info *vendor,
 	if (rn <= 0 || (size_t)rn >= sizeof(req_url)) return -1;
 
 	char body[1024];
-	if (http_get_json(req_url, NULL, body, sizeof(body)) != 0) {
+	int got = http_get_json_slow(req_url, NULL, SENSO_HTTP_TIMEOUT_MS, body, sizeof(body));
+	if (got != 0) {
+		/* One retry on transport failure before reporting probe error. */
+		got = http_get_json_slow(req_url, NULL, SENSO_HTTP_TIMEOUT_MS, body, sizeof(body));
+	}
+	if (got != 0) {
 		snprintf(out->category, sizeof(out->category), "Probe error: Senso HTTP failure");
 		return -1;
 	}
@@ -5246,8 +5296,14 @@ static int contentkeeper_probe_check(void *ud, const holt_filter_vendor_info *ve
 	const size_t body_cap = 8192u;
 	char *body = malloc(body_cap);
 	if (!body) return -1;
-	if (http_get_text(url, "Accept: application/json", NULL, PROBE_DEFAULT_UA,
-	                 body, body_cap) != 0) {
+	int got = http_get_text_opts(url, "Accept: application/json", NULL, PROBE_DEFAULT_UA,
+	                             1, CK_HTTP_TIMEOUT_MS, body, body_cap);
+	if (got != 0) {
+		/* One retry on transport failure before reporting probe error. */
+		got = http_get_text_opts(url, "Accept: application/json", NULL, PROBE_DEFAULT_UA,
+		                         1, CK_HTTP_TIMEOUT_MS, body, body_cap);
+	}
+	if (got != 0) {
 		free(body);
 		snprintf(out->category, sizeof(out->category), "Probe error: ContentKeeper HTTP failure");
 		return -1;
@@ -5996,10 +6052,7 @@ static int smoothwall_probe_check(void *ud, const holt_filter_vendor_info *vendo
 		snprintf(out->category, sizeof(out->category), "%s", cat);
 	} else {
 		out->verdict = HOLT_VERDICT_ALLOW;
-		/* "Not in the blocklist" is a HOST REPORT, not a category. It says the
-		 * name is absent from this list, which is a fact about the list and not
-		 * the vendor's opinion about the content, so the category stays empty. */
-		snprintf(out->category, sizeof(out->category), "%s", "");
+		snprintf(out->category, sizeof(out->category), "Allowed");
 	}
 	return 0;
 }

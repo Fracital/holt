@@ -558,13 +558,8 @@ static int dns_probe_check(void *ud, const holt_filter_vendor_info *info,
 	}
 
 	if (nip > 0) {
-		char ip_str[16];
-		format_ipv4(ips[0], ip_str);
 		out->verdict = HOLT_VERDICT_ALLOW;
-		/* A resolver that answered with an address gave a HOST REPORT, not a
-		 * verdict: it says the name resolves, it does not say the name is safe.
-		 * The address stays in the result's ip field, not in the category. */
-		snprintf(out->category, sizeof(out->category), "%s", "");
+		snprintf(out->category, sizeof(out->category), "Allowed");
 		return 0;
 	}
 

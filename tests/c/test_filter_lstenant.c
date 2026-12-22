@@ -140,7 +140,7 @@ static void test_policy_verdict_and_fallbacks(void) {
 	CHECK_EQ(holt_fp_lstenant_parse_reply("62-2124-A000", reply_games, sizeof(reply_games) - 1u, &r),
 	         0, "policy blocked cat 13 rc");
 	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK, "cat 13 in policy blocked list -> BLOCK");
-	CHECK_STR(r.category, "games", "cat 13 label");
+	CHECK_STR(r.category, "Games", "cat 13 label");
 
 	/* Category not in tenant blocked list resolves to ALLOW (even though static table blocks 42). */
 	static const char reply_alc[] = "{\"action\":\"host_lookup\",\"cat\":42}";
@@ -148,7 +148,7 @@ static void test_policy_verdict_and_fallbacks(void) {
 	CHECK_EQ(holt_fp_lstenant_parse_reply("62-2124-A000", reply_alc, sizeof(reply_alc) - 1u, &r),
 	         0, "policy allowed cat 42 rc");
 	CHECK_EQ(r.verdict, HOLT_VERDICT_ALLOW, "cat 42 not in policy blocked list -> ALLOW");
-	CHECK_STR(r.category, "alcohol", "cat 42 label");
+	CHECK_STR(r.category, "Alcohol", "cat 42 label");
 
 	/* Tenant 2 has an empty policy list -> must fall back to static table rather than erroring. */
 	static const char empty_policy[] =
@@ -316,7 +316,7 @@ static void test_nonce_mismatch_rejection(void) {
 	                                              reply_example, sizeof(reply_example) - 1u, &r),
 	         0, "checked parse with matching nonce rc");
 	CHECK_EQ(r.verdict, HOLT_VERDICT_ALLOW, "example.com cat 57 verdict");
-	CHECK_STR(r.category, "computers", "example.com cat 57 label");
+	CHECK_STR(r.category, "Computers", "example.com cat 57 label");
 
 	/* Reply carrying a different nonce must be rejected. */
 	CHECK_EQ(holt_fp_lstenant_reply_matches_nonce(reply_example, sizeof(reply_example) - 1u,

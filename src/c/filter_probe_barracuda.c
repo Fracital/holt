@@ -221,6 +221,127 @@ static int bc_is_blocked_category(const char *cat) {
 	return 0;
 }
 
+static int bc_ci_eq(const char *a, const char *b) {
+	if (!a || !b) return 0;
+	while (*a && *b) {
+		if (tolower((unsigned char)*a) != tolower((unsigned char)*b)) return 0;
+		a++;
+		b++;
+	}
+	return *a == '\0' && *b == '\0';
+}
+
+static void bc_normalize_category(const char *raw, char *out, size_t cap) {
+	if (!out || cap == 0) return;
+	if (!raw || !raw[0]) {
+		out[0] = '\0';
+		return;
+	}
+	static const struct {
+		const char *slug;
+		const char *label;
+	} k_map[] = {
+		{ "search-engines-portals", "Search Engines & Portals" },
+		{ "game-playing-game-media", "Game Playing & Game Media" },
+		{ "computing-technology", "Computing & Technology" },
+		{ "social-networking", "Social Networking" },
+		{ "information-security", "Information Security" },
+		{ "forums-newsgroups", "Forums & Newsgroups" },
+		{ "education-reference", "Education & Reference" },
+		{ "proxy-utilities", "Proxy Utilities" },
+		{ "proxy-avoidance-and-anonymizers", "Proxy Avoidance & Anonymizers" },
+		{ "gambling-related", "Gambling Related" },
+		{ "alcohol-tobacco", "Alcohol & Tobacco" },
+		{ "alcohol-and-tobacco", "Alcohol & Tobacco" },
+		{ "personals-dating", "Personals & Dating" },
+		{ "criminal-activity", "Criminal Activity" },
+		{ "intolerance-hate", "Intolerance & Hate" },
+		{ "hate-and-intolerance", "Hate & Intolerance" },
+		{ "phishing-fraud", "Phishing & Fraud" },
+		{ "phishing-and-fraud", "Phishing & Fraud" },
+		{ "tasteless-offensive", "Tasteless & Offensive" },
+		{ "illegal-drugs", "Illegal Drugs" },
+		{ "adults-only", "Adults Only" },
+		{ "intimate-apparel-swimsuit", "Intimate Apparel & Swimsuit" },
+		{ "lingerie-and-swimsuits", "Lingerie & Swimsuits" },
+		{ "explicit-art", "Explicit Art" },
+		{ "peer-to-peer", "Peer to Peer" },
+		{ "spyware-and-malware", "Spyware & Malware" },
+		{ "spam-urls", "Spam URLs" },
+		{ "news-media", "News & Media" },
+		{ "entertainment-arts", "Entertainment & Arts" },
+		{ "business-economy", "Business & Economy" },
+		{ "health-medicine", "Health & Medicine" },
+		{ "sports-recreation", "Sports & Recreation" },
+		{ "shopping-auctions", "Shopping & Auctions" },
+		{ "travel-transportation", "Travel & Transportation" },
+		{ "government-law", "Government & Law" },
+		{ "finance-banking", "Finance & Banking" },
+		{ "web-based-email", "Web-Based Email" },
+		{ "streaming-media", "Streaming Media" },
+		{ "online-storage", "Online Storage" },
+		{ "instant-messaging", "Instant Messaging" },
+		{ "file-sharing", "File Sharing" },
+		{ "advertising-pop-ups", "Advertising & Pop-Ups" },
+		{ "content-delivery", "Content Delivery" },
+		{ "job-search-careers", "Job Search & Careers" },
+		{ "religion-beliefs", "Religion & Beliefs" },
+		{ "real-estate", "Real Estate" },
+		{ "chat-messaging", "Chat & Messaging" },
+		{ "humor-comics", "Humor & Comics" },
+		{ "personal-sites-blogs", "Personal Sites & Blogs" },
+		{ "society-lifestyle", "Society & Lifestyle" },
+		{ "kids-teens", "Kids & Teens" },
+		{ "reference-tools", "Reference & Tools" },
+		{ "science-environment", "Science & Environment" },
+		{ "web-hosting", "Web Hosting" },
+		{ "dynamic-dns", "Dynamic DNS" },
+		{ "parked-domains", "Parked Domains" },
+		{ "newly-registered-domains", "Newly Registered Domains" },
+		{ "ai-machine-learning", "AI & Machine Learning" },
+		{ "porn", "Pornography" },
+		{ "pornography", "Pornography" },
+		{ "gambling", "Gambling" },
+		{ "malware", "Malware" },
+		{ "phishing", "Phishing" },
+		{ "terrorism", "Terrorism" },
+		{ "violence", "Violence" },
+		{ "weapons", "Weapons" },
+		{ "hacking", "Hacking" },
+		{ "nudity", "Nudity" },
+		{ "sex", "Sex" },
+		{ "adult", "Adult" },
+		{ "proxies", "Proxies" },
+		{ "anonymizers", "Anonymizers" },
+		{ "spyware", "Spyware" },
+		{ "botnets", "Botnets" },
+		{ "suspicious", "Suspicious" },
+	};
+	for (size_t i = 0; i < sizeof(k_map) / sizeof(k_map[0]); i++) {
+		if (bc_ci_eq(raw, k_map[i].slug)) {
+			snprintf(out, cap, "%s", k_map[i].label);
+			return;
+		}
+	}
+	/* Title-case fallback for unmapped hyphenated slugs. */
+	size_t o = 0;
+	int cap_next = 1;
+	for (const unsigned char *p = (const unsigned char *)raw; *p && o + 1u < cap; p++) {
+		unsigned char c = *p;
+		if (c == '-' || c == '_' || isspace(c)) {
+			if (o > 0 && out[o - 1u] != ' ') {
+				out[o++] = ' ';
+			}
+			cap_next = 1;
+		} else {
+			out[o++] = cap_next ? (char)toupper(c) : (char)tolower(c);
+			cap_next = 0;
+		}
+	}
+	while (o > 0 && out[o - 1u] == ' ') o--;
+	out[o] = '\0';
+}
+
 /* Extract all <strong>category</strong> entries following the category heading.
  * Returns the number of categories extracted, and writes comma-separated names to out. */
 static size_t bc_extract_categories(const char *msg, size_t msg_len, char *out, size_t out_cap,
@@ -250,14 +371,17 @@ static size_t bc_extract_categories(const char *msg, size_t msg_len, char *out, 
 			if (bc_is_blocked_category(cat)) {
 				*any_blocked_out = 1;
 			}
+			char norm_cat[128];
+			bc_normalize_category(cat, norm_cat, sizeof(norm_cat));
+			size_t nlen = strlen(norm_cat);
 			if (count > 0 && used + 2u < out_cap) {
 				out[used++] = ',';
 				out[used++] = ' ';
 			}
-			size_t copy = clen;
+			size_t copy = nlen;
 			if (used + copy >= out_cap) copy = (out_cap > used + 1u) ? (out_cap - used - 1u) : 0u;
 			if (copy > 0) {
-				memcpy(out + used, cat, copy);
+				memcpy(out + used, norm_cat, copy);
 				used += copy;
 			}
 			out[used] = '\0';

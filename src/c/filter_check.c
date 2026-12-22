@@ -149,6 +149,43 @@ static const holt_filter_vendor_info g_vendors[HOLT_FILTER_VENDOR_COUNT] = {
 	{ HOLT_FV_CLEANBROWSING_ADULT_DOH,"cleanbrowsing-adult-doh","CleanBrowsing Adult DoH", "Check against CleanBrowsing Adult DoH", 0, 1 }
 };
 
+static int vendor_is_dns(enum holt_filter_vendor id) {
+	switch (id) {
+	case HOLT_FV_CISCO:
+	case HOLT_FV_DNSFILTER:
+	case HOLT_FV_CLOUDFLARE:
+	case HOLT_FV_CLEANBROWSING:
+	case HOLT_FV_ADGUARD:
+	case HOLT_FV_QUAD9:
+	case HOLT_FV_CONTROLD:
+	case HOLT_FV_ULTRADNS:
+	case HOLT_FV_CIRA:
+	case HOLT_FV_YANDEX:
+	case HOLT_FV_SAFESURFER:
+	case HOLT_FV_DNSFORFAMILY:
+	case HOLT_FV_SWITCH:
+	case HOLT_FV_DNSBUNKER:
+	case HOLT_FV_DNSFORGE:
+	case HOLT_FV_OPENBLD:
+	case HOLT_FV_DECLOUDUS:
+	case HOLT_FV_LIBREDNS:
+	case HOLT_FV_TIARAPP:
+	case HOLT_FV_DNS4EU:
+	case HOLT_FV_DNS4EU_PROTECTIVE:
+	case HOLT_FV_SWISSCOM:
+	case HOLT_FV_ULTRADNS_THREAT:
+	case HOLT_FV_CLEANBROWSING_ADULT:
+	case HOLT_FV_CLOUDFLARE_SECURITY:
+	case HOLT_FV_CLEANBROWSING_SECURITY:
+	case HOLT_FV_ADGUARD_DEFAULT:
+	case HOLT_FV_CLEANBROWSING_FAMILY:
+	case HOLT_FV_CLEANBROWSING_ADULT_DOH:
+		return 1;
+	default:
+		return 0;
+	}
+}
+
 typedef struct provider_slot {
 	holt_filter_provider_ops ops;
 	void *ud;
@@ -173,7 +210,7 @@ struct parallel_batch;
 typedef struct sf_slot {
 	int active;
 	int in_flight;
-	int vendor_scope; // -1 for "all", else vendor id 0..HOLT_FILTER_VENDOR_COUNT-1
+	int vendor_scope; // -1 for "all", -2 for "extensions", -3 for "dns", else vendor id 0..HOLT_FILTER_VENDOR_COUNT-1
 	int readers;
 	int leader_rc;
 	const holt_filter_report *leader_rep;
@@ -1193,6 +1230,13 @@ typedef struct engine_snapshot {
 
 static _Thread_local int g_in_crosscheck = 0;
 
+static int is_generic_cat(const char *cat) {
+	return !cat || !cat[0] ||
+	       strcmp(cat, "Allowed") == 0 ||
+	       strcmp(cat, "Unknown") == 0 ||
+	       strcmp(cat, "Uncategorized") == 0;
+}
+
 static void apply_crosscheck_result(const holt_fp_crosscheck_result *xc, holt_filter_result *out) {
 	const char *psrc = xc->primary.source[0] ? xc->primary.source : xc->vendor_slug;
 	const char *ssrc = xc->second.source[0] ? xc->second.source : xc->second_slug;
@@ -1217,10 +1261,14 @@ static void apply_crosscheck_result(const holt_fp_crosscheck_result *xc, holt_fi
 			out->verdict = HOLT_VERDICT_ERROR;
 		} else {
 			/* A cross-tenant policy disagreement (e.g. one district allows, another
-			 * blocks) is not proof of a hard block. Surface WARN with a neutral
-			 * category so no misleading "Allowed (...)" string attaches to a block. */
+			 * blocks) is not proof of a hard block. Surface WARN while preserving
+			 * a specific category over a generic "Allowed"/"Unknown" label. */
 			out->verdict = HOLT_VERDICT_WARN;
-			cat_out = "Tenant disagreement";
+			if (is_generic_cat(pcat) &&
+			    !is_generic_cat(xc->second.category) &&
+			    strncmp(xc->second.category, "Probe error:", 12) != 0) {
+				cat_out = xc->second.category;
+			}
 		}
 	} else {
 		/* HOLT_CROSSCHECK_ERROR: both failed; never become ALLOW. */
@@ -1541,12 +1589,29 @@ int holt_filter_check(holt_filter_engine *eng, const holt_filter_req *req,
 			infos[ntarget++] = &g_vendors[i];
 		}
 		vendor_scope = -1;
+		fast_copy_str(out->scope_slug, sizeof(out->scope_slug), "all", 3u);
+	} else if (ci_eq(vslug, "extensions")) {
+		for (size_t i = 0; i < HOLT_FILTER_VENDOR_COUNT; i++) {
+			if (!g_vendors[i].default_enabled || vendor_is_dns(g_vendors[i].id)) continue;
+			infos[ntarget++] = &g_vendors[i];
+		}
+		vendor_scope = -2;
+		fast_copy_str(out->scope_slug, sizeof(out->scope_slug), "extensions", 10u);
+	} else if (ci_eq(vslug, "dns")) {
+		for (size_t i = 0; i < HOLT_FILTER_VENDOR_COUNT; i++) {
+			if (!g_vendors[i].default_enabled || !vendor_is_dns(g_vendors[i].id)) continue;
+			infos[ntarget++] = &g_vendors[i];
+		}
+		vendor_scope = -3;
+		fast_copy_str(out->scope_slug, sizeof(out->scope_slug), "dns", 3u);
 	} else {
 		const holt_filter_vendor_info *info = holt_filter_find_vendor(vslug);
 		if (!info) return -1;
 		infos[0] = info;
 		ntarget = 1;
 		vendor_scope = (int)info->id;
+		fast_copy_str(out->scope_slug, sizeof(out->scope_slug), info->slug,
+		              strnlen(info->slug, sizeof(out->scope_slug) - 1u));
 	}
 	out->result_count = ntarget;
 
@@ -1631,7 +1696,7 @@ int holt_filter_check(holt_filter_engine *eng, const holt_filter_req *req,
 		// Re-check L2 Redis cache (single batched GET for "all" when >=2 vendors missed L1).
 		size_t l2_hit[HOLT_FILTER_VENDOR_COUNT];
 		size_t nl2_hit = 0;
-		if (vendor_scope == -1 && nl1_miss >= 2) {
+		if (vendor_scope < 0 && nl1_miss >= 2) {
 			cache_read_all_bundle(eng->parent, out->host, infos, l1_miss, nl1_miss,
 			                      out->results, l2_hit, &nl2_hit, probe_pos, &nprobe);
 		} else {
@@ -2158,9 +2223,7 @@ static int append_discord_row(const holt_filter_report *r, const holt_filter_res
 		memcpy(cat_buf + 31u, "...", 4u);
 	}
 
-	const char *em = (it->verdict == HOLT_VERDICT_UNKNOWN && !is_unconf)
-	                     ? "\xE2\x9D\x8C" // U+274C cross mark (matches Solar unrated/unknown)
-	                     : discord_verdict_emoji(it->verdict);
+	const char *em = discord_verdict_emoji(it->verdict);
 
 	char name_esc[128], cat_esc[260];
 	holt_json_escape(padded_name, name_esc, sizeof(name_esc));
@@ -2182,6 +2245,22 @@ static int append_discord_row(const holt_filter_report *r, const holt_filter_res
 	return 0;
 }
 
+/* Count decoded characters in a JSON-escaped snippet (\\n counts as 1 char,
+ * UTF-8 lead/ASCII bytes count as 1 char; continuation bytes count as 0). */
+static size_t json_esc_decoded_chars(const char *s, size_t len) {
+	size_t n = 0;
+	for (size_t i = 0; i < len; i++) {
+		unsigned char c = (unsigned char)s[i];
+		if (c == '\\' && i + 1u < len) {
+			i++;
+			n++;
+		} else if ((c & 0xC0u) != 0x80u) {
+			n++;
+		}
+	}
+	return n;
+}
+
 static int append_discord_description(const holt_filter_report *r, char *out, size_t cap,
                                       size_t *pos) {
 	if (r->result_count <= 1) {
@@ -2191,17 +2270,49 @@ static int append_discord_description(const holt_filter_report *r, char *out, si
 		return 0;
 	}
 
-	size_t emitted = 0;
+	/* Discord rejects embeds whose description exceeds 4096 characters. Build
+	 * each row into a scratch buffer first so expanded/showms output stays
+	 * cleanly under the limit with a truncation notice. */
+	const size_t max_desc_chars = 3950u;
+	size_t total_to_emit = 0;
 	for (size_t i = 0; i < r->result_count; i++) {
-		if (result_is_unconfigured(&r->results[i])) continue;
-		if (append_discord_row(r, &r->results[i], emitted > 0, out, cap, pos) != 0) return -1;
-		emitted++;
+		if (!r->expanded && result_is_unconfigured(&r->results[i])) continue;
+		total_to_emit++;
 	}
-	if (r->expanded) {
+
+	size_t emitted = 0;
+	size_t desc_chars = 0;
+	int truncated = 0;
+
+	for (int pass = 0; pass < (r->expanded ? 2 : 1) && !truncated; pass++) {
 		for (size_t i = 0; i < r->result_count; i++) {
-			if (!result_is_unconfigured(&r->results[i])) continue;
-			if (append_discord_row(r, &r->results[i], emitted > 0, out, cap, pos) != 0) return -1;
+			int is_unconf = result_is_unconfigured(&r->results[i]);
+			if (pass == 0 && is_unconf) continue;
+			if (pass == 1 && !is_unconf) continue;
+			char row_buf[512];
+			size_t rpos = 0;
+			row_buf[0] = '\0';
+			if (append_discord_row(r, &r->results[i], emitted > 0,
+			                       row_buf, sizeof(row_buf), &rpos) != 0) {
+				return -1;
+			}
+			size_t row_chars = json_esc_decoded_chars(row_buf, rpos);
+			if (desc_chars + row_chars > max_desc_chars) {
+				truncated = 1;
+				break;
+			}
+			if (json_append(out, cap, pos, "%s", row_buf) != 0) return -1;
+			desc_chars += row_chars;
 			emitted++;
+		}
+	}
+
+	if (truncated && emitted < total_to_emit) {
+		size_t remaining = total_to_emit - emitted;
+		if (json_append(out, cap, pos,
+		                "\\n... and %zu more (use /check extensions or /check dns)",
+		                remaining) != 0) {
+			return -1;
 		}
 	}
 	return 0;
@@ -2215,13 +2326,31 @@ int holt_filter_report_to_discord_embed_json(const holt_filter_report *report,
 	holt_json_escape(report->host, host_esc, sizeof(host_esc));
 	holt_json_escape(report->canonical_url, url_esc, sizeof(url_esc));
 
+	int is_ext_scope = (strcmp(report->scope_slug, "extensions") == 0);
+	int is_dns_scope = (strcmp(report->scope_slug, "dns") == 0);
+	const char *title_suffix = is_ext_scope ? " (Extensions)"
+	                         : is_dns_scope ? " (DNS)"
+	                                        : "";
+
 	if (json_append(out, cap, &pos,
 	                "{\"embeds\":[{\"author\":{\"name\":\"Holt Filter Check\"},"
-	                "\"title\":\"Results for: %s\",\"url\":\"%s\",\"color\":%u,\"description\":\"",
-	                host_esc, url_esc, discord_embed_color(report->classification)) != 0) {
+	                "\"title\":\"Results for: %s%s\",\"url\":\"%s\",\"color\":%u,\"description\":\"",
+	                host_esc, title_suffix, url_esc, discord_embed_color(report->classification)) != 0) {
 		return -1;
 	}
 	if (append_discord_description(report, out, cap, &pos) != 0) return -1;
+
+	if (is_ext_scope || is_dns_scope) {
+		const char *scope_param = is_ext_scope ? "extensions" : "dns";
+		return json_append(out, cap, &pos,
+		                   "\",\"fields\":[{\"name\":\"Public API\",\"value\":\"```sh\\ncurl \\\"https://fracit.al/_holt/api/filter/check?url=%s&vendor=%s\\\"\\n```\"},"
+		                   "{\"name\":\"AI Agent Prompt\",\"value\":\"```\\nInstall the holt MCP from github.com/Fracital/holt and pull up results for %s\\n```\"}],"
+		                   "\"footer\":{\"text\":\"%sFilters use default settings \xC2\xB7 %zu/%zu blocked\"}}],"
+		                   "\"components\":[]}",
+		                   host_esc, scope_param, host_esc,
+		                   report->cached ? "Cached \xC2\xB7 " : "",
+		                   report->blocked_count, report->total_count);
+	}
 
 	if (report->result_count == 1 && report->results[0].slug[0]) {
 		char slug_esc[96];

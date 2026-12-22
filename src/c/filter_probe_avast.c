@@ -44,6 +44,24 @@ static int av_parse_str(const char *p, char *out, size_t cap) {
 	return (*p == '"') ? 0 : -1;
 }
 
+static void av_title_case(const char *raw, char *out, size_t cap) {
+	if (!out || cap == 0) return;
+	size_t o = 0;
+	int cap_next = 1;
+	for (const unsigned char *p = (const unsigned char *)raw; p && *p && o + 1u < cap; p++) {
+		unsigned char c = *p;
+		if (c == '-' || c == '_' || isspace(c)) {
+			if (o > 0 && out[o - 1u] != ' ') out[o++] = ' ';
+			cap_next = 1;
+		} else {
+			out[o++] = cap_next ? (char)toupper(c) : (char)tolower(c);
+			cap_next = 0;
+		}
+	}
+	while (o > 0 && out[o - 1u] == ' ') o--;
+	out[o] = '\0';
+}
+
 int holt_fp_avast_parse_response(const char *body, size_t len, holt_filter_result *out) {
 	if (!body || len == 0 || !out) return -1;
 
@@ -67,21 +85,23 @@ int holt_fp_avast_parse_response(const char *body, size_t len, holt_filter_resul
 		if (tp) (void)av_parse_str(tp, tname, sizeof(tname));
 		const char *sp = av_find_key(ans, "severity-name");
 		if (sp) (void)av_parse_str(sp, sname, sizeof(sname));
+		const char *raw = tname[0] ? tname : (sname[0] ? sname : "Malicious");
+		char norm[64];
+		av_title_case(raw, norm, sizeof(norm));
 		out->verdict = HOLT_VERDICT_BLOCK;
-		snprintf(out->category, sizeof(out->category), "%s",
-		         tname[0] ? tname : (sname[0] ? sname : "malicious"));
+		snprintf(out->category, sizeof(out->category), "%s", norm[0] ? norm : "Malicious");
 		return 0;
 	}
 
 	if (av_find_key(ans, "clean") != NULL) {
 		out->verdict = HOLT_VERDICT_ALLOW;
-		snprintf(out->category, sizeof(out->category), "clean (security-only)");
+		snprintf(out->category, sizeof(out->category), "Clean");
 		return 0;
 	}
 
 	if (av_find_key(ans, "unknown") != NULL || av_find_key(ans, "success") != NULL) {
 		out->verdict = HOLT_VERDICT_ALLOW;
-		snprintf(out->category, sizeof(out->category), "no threat (security-only)");
+		snprintf(out->category, sizeof(out->category), "No Threat");
 		return 0;
 	}
 

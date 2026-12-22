@@ -52,7 +52,7 @@ static void test_live_fixtures(void) {
 	CHECK_EQ(holt_fp_barracuda_parse_response(porn_html, sizeof(porn_html) - 1u, &r), 0,
 	         "porn.com parse rc");
 	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK, "porn.com verdict");
-	CHECK_STR(r.category, "pornography", "porn.com category");
+	CHECK_STR(r.category, "Pornography", "porn.com category");
 
 	/* casino.com -> BLOCK gambling */
 	static const char casino_html[] =
@@ -64,7 +64,7 @@ static void test_live_fixtures(void) {
 	CHECK_EQ(holt_fp_barracuda_parse_response(casino_html, sizeof(casino_html) - 1u, &r), 0,
 	         "casino.com parse rc");
 	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK, "casino.com verdict");
-	CHECK_STR(r.category, "gambling", "casino.com category");
+	CHECK_STR(r.category, "Gambling", "casino.com category");
 
 	/* example.com -> ALLOW computing-technology */
 	static const char example_html[] =
@@ -76,7 +76,7 @@ static void test_live_fixtures(void) {
 	CHECK_EQ(holt_fp_barracuda_parse_response(example_html, sizeof(example_html) - 1u, &r), 0,
 	         "example.com parse rc");
 	CHECK_EQ(r.verdict, HOLT_VERDICT_ALLOW, "example.com verdict");
-	CHECK_STR(r.category, "computing-technology", "example.com category");
+	CHECK_STR(r.category, "Computing & Technology", "example.com category");
 
 	/* facebook.com -> ALLOW social-networking */
 	static const char facebook_html[] =
@@ -88,24 +88,25 @@ static void test_live_fixtures(void) {
 	CHECK_EQ(holt_fp_barracuda_parse_response(facebook_html, sizeof(facebook_html) - 1u, &r), 0,
 	         "facebook.com parse rc");
 	CHECK_EQ(r.verdict, HOLT_VERDICT_ALLOW, "facebook.com verdict");
-	CHECK_STR(r.category, "social-networking", "facebook.com category");
+	CHECK_STR(r.category, "Social Networking", "facebook.com category");
 
 	/* Verified live slugs from /report/website-category/ and lookup-reputation */
 	static const struct {
 		const char *cat;
+		const char *want_label;
 		enum holt_filter_verdict want;
 	} live_cats[] = {
-		{ "proxy-utilities", HOLT_VERDICT_BLOCK },
-		{ "gambling-related", HOLT_VERDICT_BLOCK },
-		{ "alcohol-tobacco", HOLT_VERDICT_BLOCK },
-		{ "personals-dating", HOLT_VERDICT_BLOCK },
-		{ "criminal-activity", HOLT_VERDICT_BLOCK },
-		{ "intolerance-hate", HOLT_VERDICT_BLOCK },
-		{ "phishing-fraud", HOLT_VERDICT_BLOCK },
-		{ "terrorism", HOLT_VERDICT_BLOCK },
-		{ "spyware", HOLT_VERDICT_BLOCK },
-		{ "information-security", HOLT_VERDICT_ALLOW },
-		{ "forums-newsgroups", HOLT_VERDICT_ALLOW },
+		{ "proxy-utilities", "Proxy Utilities", HOLT_VERDICT_BLOCK },
+		{ "gambling-related", "Gambling Related", HOLT_VERDICT_BLOCK },
+		{ "alcohol-tobacco", "Alcohol & Tobacco", HOLT_VERDICT_BLOCK },
+		{ "personals-dating", "Personals & Dating", HOLT_VERDICT_BLOCK },
+		{ "criminal-activity", "Criminal Activity", HOLT_VERDICT_BLOCK },
+		{ "intolerance-hate", "Intolerance & Hate", HOLT_VERDICT_BLOCK },
+		{ "phishing-fraud", "Phishing & Fraud", HOLT_VERDICT_BLOCK },
+		{ "terrorism", "Terrorism", HOLT_VERDICT_BLOCK },
+		{ "spyware", "Spyware", HOLT_VERDICT_BLOCK },
+		{ "information-security", "Information Security", HOLT_VERDICT_ALLOW },
+		{ "forums-newsgroups", "Forums & Newsgroups", HOLT_VERDICT_ALLOW },
 	};
 	for (size_t i = 0; i < sizeof(live_cats) / sizeof(live_cats[0]); i++) {
 		char html[512];
@@ -118,7 +119,7 @@ static void test_live_fixtures(void) {
 		memset(&r, 0, sizeof(r));
 		CHECK_EQ(holt_fp_barracuda_parse_response(html, (size_t)n, &r), 0, "live cat parse rc");
 		CHECK_EQ(r.verdict, live_cats[i].want, live_cats[i].cat);
-		CHECK_STR(r.category, live_cats[i].cat, "live cat string");
+		CHECK_STR(r.category, live_cats[i].want_label, "live cat string");
 	}
 }
 
@@ -147,7 +148,7 @@ static void test_intent_block_and_edge_cases(void) {
 	    holt_fp_barracuda_parse_response(intent_and_cat_html, sizeof(intent_and_cat_html) - 1u, &r),
 	    0, "intent+cat parse rc");
 	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK, "intent+cat verdict");
-	CHECK_STR(r.category, "computing-technology", "intent+cat category");
+	CHECK_STR(r.category, "Computing & Technology", "intent+cat category");
 
 	/* Multiple categories, one blocked -> BLOCK */
 	static const char multi_html[] =
@@ -159,7 +160,7 @@ static void test_intent_block_and_edge_cases(void) {
 	CHECK_EQ(holt_fp_barracuda_parse_response(multi_html, sizeof(multi_html) - 1u, &r), 0,
 	         "multi parse rc");
 	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK, "multi verdict");
-	CHECK_STR(r.category, "computing-technology, gambling", "multi category");
+	CHECK_STR(r.category, "Computing & Technology, Gambling", "multi category");
 
 	/* Absent from WebFilter content database -> UNKNOWN Uncategorized */
 	static const char missing_html[] =

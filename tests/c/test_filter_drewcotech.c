@@ -32,7 +32,7 @@ static int g_failures = 0;
 static void test_live_fixtures(void) {
 	holt_filter_result r;
 
-	/* pornhub.com -> BLOCK "Adult content" */
+	/* pornhub.com -> BLOCK "Adult Content" */
 	static const char porn_json[] =
 	    "{\"blocked\":true,\"category\":\"Adult content\",\"code\":\"HRZN-POL-CAT\","
 	    "\"domain\":\"pornhub.com\"}";
@@ -40,9 +40,9 @@ static void test_live_fixtures(void) {
 	CHECK_EQ(holt_fp_drewcotech_parse_response(porn_json, sizeof(porn_json) - 1u, &r), 0,
 	         "pornhub.com parse rc");
 	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK, "pornhub.com verdict");
-	CHECK_STR(r.category, "Adult content", "pornhub.com category");
+	CHECK_STR(r.category, "Adult Content", "pornhub.com category");
 
-	/* croxyproxy.com -> BLOCK "Proxies & filter bypass" */
+	/* croxyproxy.com -> BLOCK "Proxies & Filter Bypass" */
 	static const char proxy_json[] =
 	    "{\"blocked\":true,\"category\":\"Proxies & filter bypass\",\"code\":\"HRZN-POL-CAT\","
 	    "\"domain\":\"croxyproxy.com\"}";
@@ -50,9 +50,9 @@ static void test_live_fixtures(void) {
 	CHECK_EQ(holt_fp_drewcotech_parse_response(proxy_json, sizeof(proxy_json) - 1u, &r), 0,
 	         "croxyproxy.com parse rc");
 	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK, "croxyproxy.com verdict");
-	CHECK_STR(r.category, "Proxies & filter bypass", "croxyproxy.com category");
+	CHECK_STR(r.category, "Proxies & Filter Bypass", "croxyproxy.com category");
 
-	/* discord.com -> BLOCK "Social media" */
+	/* discord.com -> BLOCK "Social Media" */
 	static const char discord_json[] =
 	    "{\"blocked\":true,\"category\":\"Social media\",\"code\":\"HRZN-POL-CAT\","
 	    "\"domain\":\"discord.com\"}";
@@ -60,7 +60,7 @@ static void test_live_fixtures(void) {
 	CHECK_EQ(holt_fp_drewcotech_parse_response(discord_json, sizeof(discord_json) - 1u, &r), 0,
 	         "discord.com parse rc");
 	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK, "discord.com verdict");
-	CHECK_STR(r.category, "Social media", "discord.com category");
+	CHECK_STR(r.category, "Social Media", "discord.com category");
 
 	/* poki.com -> BLOCK "Games" */
 	static const char poki_json[] =
@@ -72,7 +72,7 @@ static void test_live_fixtures(void) {
 	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK, "poki.com verdict");
 	CHECK_STR(r.category, "Games", "poki.com category");
 
-	/* wikipedia.org -> ALLOW "reference" (from suggested) */
+	/* wikipedia.org -> ALLOW "Reference" (from suggested) */
 	static const char wiki_json[] =
 	    "{\"blocked\":false,\"category\":null,\"code\":null,\"domain\":\"wikipedia.org\","
 	    "\"suggested\":\"reference\"}";
@@ -80,7 +80,7 @@ static void test_live_fixtures(void) {
 	CHECK_EQ(holt_fp_drewcotech_parse_response(wiki_json, sizeof(wiki_json) - 1u, &r), 0,
 	         "wikipedia.org parse rc");
 	CHECK_EQ(r.verdict, HOLT_VERDICT_ALLOW, "wikipedia.org verdict");
-	CHECK_STR(r.category, "reference", "wikipedia.org category");
+	CHECK_STR(r.category, "Reference", "wikipedia.org category");
 
 	/* example.com -> ALLOW "Allowed" (null category & suggested) */
 	static const char example_json[] =
@@ -122,7 +122,7 @@ static void test_edge_and_error_cases(void) {
 	CHECK_EQ(holt_fp_drewcotech_parse_response(nested_json, sizeof(nested_json) - 1u, &r), 0,
 	         "nested+escaped parse rc");
 	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK, "nested+escaped verdict");
-	CHECK_STR(r.category, "Proxies & bypass", "nested+escaped category");
+	CHECK_STR(r.category, "Proxies & Bypass", "nested+escaped category");
 
 	/* Ready/no-URL payload (missing domain) -> rejected */
 	static const char ready_json[] =

@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 
 #ifdef HOLT_HAVE_CURL
@@ -627,6 +628,118 @@ int holt_fp_lstenant_static_is_blocked(int id) {
 	}
 }
 
+static int lst_is_generic_deny_label(const char *label) {
+	if (!label || !label[0]) return 1;
+	return strcasecmp(label, "Deny") == 0 ||
+	       strcasecmp(label, "Blocked") == 0 ||
+	       strcasecmp(label, "Block") == 0 ||
+	       strcasecmp(label, "Custom Block") == 0 ||
+	       strcasecmp(label, "Lockout Custom Block List") == 0 ||
+	       strcasecmp(label, "Access Denied") == 0 ||
+	       strcasecmp(label, "Local Block") == 0;
+}
+
+static const char *lst_strip_tenant_prefix(const char *s) {
+	static const char *const k_prefixes[] = {
+		"EvergreenPS ",
+		"Evergreen PS ",
+		"Evergreen ",
+		"BSD ",
+		"Stafford ",
+		"SCPS ",
+	};
+	for (size_t i = 0; i < sizeof(k_prefixes) / sizeof(k_prefixes[0]); i++) {
+		size_t plen = strlen(k_prefixes[i]);
+		if (strncasecmp(s, k_prefixes[i], plen) == 0 && s[plen] != '\0') {
+			return s + plen;
+		}
+	}
+	return s;
+}
+
+static void lst_format_label(const char *raw, char *out, size_t out_cap) {
+	if (!out || out_cap == 0) return;
+	out[0] = '\0';
+	if (!raw || !raw[0]) return;
+
+	const char *s = lst_strip_tenant_prefix(raw);
+
+	if (strcasecmp(s, "Deny") == 0) {
+		snprintf(out, out_cap, "Blocked");
+		return;
+	}
+
+	static const struct { const char *slug; const char *label; } k_pretty[] = {
+		{ "porn",                     "Pornography" },
+		{ "porn.illicit",             "Illicit Pornography" },
+		{ "youtube",                  "YouTube" },
+		{ "audio-video",              "Audio & Video" },
+		{ "kids_and_teens",           "Kids & Teens" },
+		{ "kids_and_teens.chat",      "Kids & Teens Chat" },
+		{ "entertainment.radio_and_tv", "Radio & TV" },
+		{ "security.proxy",           "Security / Proxy" },
+		{ "security.warez",           "Warez / Hacking" },
+		{ "security.malware",         "Malware" },
+		{ "security.shorteners",      "URL Shorteners" },
+		{ "security.translators",     "Translators" },
+		{ "security.nettools",        "Network Tools" },
+		{ "forums.p2p",               "P2P" },
+		{ "forums.im",                "Instant Messaging" },
+		{ "forums.email",             "Email" },
+		{ "forums.blogs",             "Blogs" },
+		{ "forums.social_networking", "Social Networking" },
+		{ "forums.dating",            "Dating" },
+		{ "forums.personals",         "Personals" },
+		{ "forums.newsgroups",        "Newsgroups" },
+		{ "business.finance",         "Finance" },
+		{ "business.jobs",            "Jobs" },
+		{ "business.real_estate",     "Real Estate" },
+		{ "computers.filehosting",    "File Hosting" },
+		{ "computers.storage",        "Cloud Storage" },
+		{ "computers.analytics",      "Web Analytics" },
+		{ "ai.generative",            "Generative AI" },
+		{ "ai.detective",             "AI Detective" },
+		{ "artificial_intelligence",  "Artificial Intelligence" },
+		{ "access-denied",            "Access Denied" },
+		{ "local-allow",              "Local Allow" },
+		{ "local-block",              "Local Block" },
+	};
+	for (size_t i = 0; i < sizeof(k_pretty) / sizeof(k_pretty[0]); i++) {
+		if (strcasecmp(s, k_pretty[i].slug) == 0) {
+			snprintf(out, out_cap, "%s", k_pretty[i].label);
+			return;
+		}
+	}
+
+	int has_upper = 0;
+	for (const char *p = s; *p; p++) {
+		if (*p >= 'A' && *p <= 'Z') {
+			has_upper = 1;
+			break;
+		}
+	}
+	if (has_upper) {
+		snprintf(out, out_cap, "%s", s);
+		return;
+	}
+
+	/* Lowercase slug: convert '.', '_', '-' to spaces and title-case words. */
+	size_t n = 0;
+	int cap_next = 1;
+	for (const unsigned char *p = (const unsigned char *)s; *p && n + 1u < out_cap; p++) {
+		if (*p == '.' || *p == '_' || *p == '-' || *p == ' ') {
+			if (n > 0 && out[n - 1u] != ' ') {
+				out[n++] = ' ';
+			}
+			cap_next = 1;
+		} else {
+			out[n++] = cap_next ? (char)toupper(*p) : (char)*p;
+			cap_next = 0;
+		}
+	}
+	out[n] = '\0';
+}
+
 int holt_fp_lstenant_parse_reply(const char *customer_id, const char *body, size_t len,
                                  holt_filter_result *out) {
 	if (!out) return -1;
@@ -674,6 +787,7 @@ int holt_fp_lstenant_parse_reply(const char *customer_id, const char *body, size
 	int any_blocked = 0;
 	int all_zero = 1;
 	char blocked_name[64] = { 0 };
+	char first_specific[64] = { 0 };
 	char joined[128] = { 0 };
 	size_t jpos = 0;
 	size_t jcount = 0;
@@ -688,9 +802,14 @@ int holt_fp_lstenant_parse_reply(const char *customer_id, const char *body, size
 		if (cid == 0) {
 			snprintf(label, sizeof(label), "Unrated");
 		} else if (resolved && strcmp(resolved, "Unknown") != 0) {
-			snprintf(label, sizeof(label), "%s", resolved);
+			lst_format_label(resolved, label, sizeof(label));
 		} else {
 			snprintf(label, sizeof(label), "Category %d", cid);
+		}
+
+		if (cid != 0 && !first_specific[0] && !lst_is_generic_deny_label(label) &&
+		    strncmp(label, "Category ", 9) != 0) {
+			snprintf(first_specific, sizeof(first_specific), "%s", label);
 		}
 
 		int is_blocked = 0;
@@ -699,9 +818,14 @@ int holt_fp_lstenant_parse_reply(const char *customer_id, const char *body, size
 			is_blocked = (pol >= 0) ? pol : holt_fp_lstenant_static_is_blocked(cid);
 		}
 
-		if (is_blocked && !any_blocked) {
-			any_blocked = 1;
-			snprintf(blocked_name, sizeof(blocked_name), "%s", label);
+		if (is_blocked) {
+			if (!any_blocked) {
+				any_blocked = 1;
+				snprintf(blocked_name, sizeof(blocked_name), "%s", label);
+			} else if (lst_is_generic_deny_label(blocked_name) &&
+			           !lst_is_generic_deny_label(label)) {
+				snprintf(blocked_name, sizeof(blocked_name), "%s", label);
+			}
 		}
 		if (jcount < 3u) {
 			int w = snprintf(joined + jpos, sizeof(joined) - jpos, "%s%s",
@@ -718,7 +842,12 @@ int holt_fp_lstenant_parse_reply(const char *customer_id, const char *body, size
 		snprintf(out->category, sizeof(out->category), "Unrated");
 	} else if (any_blocked) {
 		out->verdict = HOLT_VERDICT_BLOCK;
-		snprintf(out->category, sizeof(out->category), "%s", blocked_name);
+		if (lst_is_generic_deny_label(blocked_name) && first_specific[0]) {
+			snprintf(out->category, sizeof(out->category), "%s", first_specific);
+		} else {
+			snprintf(out->category, sizeof(out->category), "%s",
+			         blocked_name[0] ? blocked_name : "Blocked");
+		}
 	} else {
 		out->verdict = HOLT_VERDICT_ALLOW;
 		snprintf(out->category, sizeof(out->category), "%s", joined[0] ? joined : "Allowed");

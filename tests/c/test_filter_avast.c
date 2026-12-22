@@ -13,12 +13,13 @@ static void test_avast_parse(void) {
 	memset(&r, 0, sizeof(r));
 	CHECK_EQ(holt_fp_avast_parse_response(mal, strlen(mal), &r), 0);
 	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK);
-	CHECK_STR(r.category, "phishing");
+	CHECK_STR(r.category, "Phishing");
 
 	const char *unk = "{\"answers\":[{\"key\":\"https://example.com/\",\"result\":{\"success\":{\"classification\":{\"result\":{\"unknown\":{}}}}}}]}";
 	memset(&r, 0, sizeof(r));
 	CHECK_EQ(holt_fp_avast_parse_response(unk, strlen(unk), &r), 0);
 	CHECK_EQ(r.verdict, HOLT_VERDICT_ALLOW);
+	CHECK_STR(r.category, "No Threat");
 
 	const char *bad = "{}";
 	memset(&r, 0, sizeof(r));

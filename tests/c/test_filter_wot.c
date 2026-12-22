@@ -17,7 +17,7 @@ static void test_wot_encode_and_parse(void) {
 	memset(&r, 0, sizeof(r));
 	CHECK_EQ(holt_fp_wot_parse_response("porn.com", porn, strlen(porn), &r), 0);
 	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK);
-	CHECK_STR(r.category, "adult content");
+	CHECK_STR(r.category, "Adult Content");
 
 	/* A low-confidence crowd rating (id=101 confidence=14) with safety=SUSPICIOUS is
 	 * noise, not a signal: it must neither block nor warn, and the category name of
@@ -44,7 +44,7 @@ static void test_wot_encode_and_parse(void) {
 	memset(&r, 0, sizeof(r));
 	CHECK_EQ(holt_fp_wot_parse_response("susp.test", susp, strlen(susp), &r), 0);
 	CHECK_EQ(r.verdict, HOLT_VERDICT_WARN);
-	CHECK_STR(r.category, "suspicious");
+	CHECK_STR(r.category, "Suspicious");
 
 	/* A low-confidence rating next to a confident one: only the confident category is
 	 * named, so the label carries the category that actually decided the verdict. */
@@ -52,7 +52,7 @@ static void test_wot_encode_and_parse(void) {
 	memset(&r, 0, sizeof(r));
 	CHECK_EQ(holt_fp_wot_parse_response("mix.test", mixed, strlen(mixed), &r), 0);
 	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK);
-	CHECK_STR(r.category, "adult content");
+	CHECK_STR(r.category, "Adult Content");
 
 	/* Unrated domain (rating=0, confidence=0, categories=[]) -> UNKNOWN */
 	const char *unrated = "{\"malware.wicar.org\":{\"rating\":0,\"confidence\":0,\"categories\":[],\"safety\":\"UNKNOWN\",\"childSafety\":\"UNKNOWN\",\"blackList\":[]}}";
@@ -85,19 +85,19 @@ static void test_wot_encode_and_parse(void) {
 	memset(&r, 0, sizeof(r));
 	CHECK_EQ(holt_fp_wot_parse_response("bad.test", risky, strlen(risky), &r), 0);
 	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK);
-	CHECK_STR(r.category, "RISKY");
+	CHECK_STR(r.category, "Risky");
 
 	const char *unsafe = "{\"unsafe.test\":{\"categories\":[],\"safety\":\"UNSAFE\",\"childSafety\":\"UNKNOWN\",\"confidence\":35}}";
 	memset(&r, 0, sizeof(r));
 	CHECK_EQ(holt_fp_wot_parse_response("unsafe.test", unsafe, strlen(unsafe), &r), 0);
 	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK);
-	CHECK_STR(r.category, "UNSAFE");
+	CHECK_STR(r.category, "Unsafe");
 
 	const char *safe = "{\"reddit.com\":{\"categories\":[{\"id\":501,\"confidence\":99,\"name\":\"good site\"}],\"safety\":\"SAFE\",\"childSafety\":\"SAFE\",\"confidence\":7}}";
 	memset(&r, 0, sizeof(r));
 	CHECK_EQ(holt_fp_wot_parse_response("reddit.com", safe, strlen(safe), &r), 0);
 	CHECK_EQ(r.verdict, HOLT_VERDICT_ALLOW);
-	CHECK_STR(r.category, "good site");
+	CHECK_STR(r.category, "Good Site");
 
 	const char *bad = "{}";
 	memset(&r, 0, sizeof(r));

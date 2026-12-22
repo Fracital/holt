@@ -23,6 +23,77 @@ static int kw_ci_eq(const char *a, const char *b) {
 	return *a == '\0' && *b == '\0';
 }
 
+static void kw_normalize_category(const char *raw, char *out, size_t cap) {
+	if (!out || cap == 0) return;
+	if (!raw || !raw[0]) {
+		out[0] = '\0';
+		return;
+	}
+	static const struct {
+		const char *slug;
+		const char *label;
+	} k_map[] = {
+		{ "searchengines", "Search Engines" },
+		{ "search", "Search" },
+		{ "porn", "Pornography" },
+		{ "pornography", "Pornography" },
+		{ "games", "Games" },
+		{ "socialnetworking", "Social Networking" },
+		{ "socialnetworks", "Social Networks" },
+		{ "socialmedia", "Social Media" },
+		{ "computersandsoftware", "Computers & Software" },
+		{ "newsandmedia", "News & Media" },
+		{ "streamingmedia", "Streaming Media" },
+		{ "filesharing", "File Sharing" },
+		{ "peertopeer", "Peer to Peer" },
+		{ "cloudstorage", "Cloud Storage" },
+		{ "informationtechnology", "Information Technology" },
+		{ "alcoholandtobacco", "Alcohol & Tobacco" },
+		{ "hatespeech", "Hate Speech" },
+		{ "gambling", "Gambling" },
+		{ "malware", "Malware" },
+		{ "phishing", "Phishing" },
+		{ "adult", "Adult Content" },
+		{ "drugs", "Drugs" },
+		{ "weapons", "Weapons" },
+		{ "violence", "Violence" },
+		{ "proxy", "Proxy" },
+		{ "proxies", "Proxies" },
+		{ "general", "General" },
+		{ "education", "Education" },
+		{ "entertainment", "Entertainment" },
+		{ "shopping", "Shopping" },
+		{ "sports", "Sports" },
+		{ "health", "Health" },
+		{ "finance", "Finance" },
+		{ "business", "Business" },
+		{ "news", "News" },
+		{ "technology", "Technology" },
+		{ "travel", "Travel" },
+		{ "uncategorized", "Uncategorized" },
+	};
+	for (size_t i = 0; i < sizeof(k_map) / sizeof(k_map[0]); i++) {
+		if (kw_ci_eq(raw, k_map[i].slug)) {
+			snprintf(out, cap, "%s", k_map[i].label);
+			return;
+		}
+	}
+	size_t o = 0;
+	int cap_next = 1;
+	for (const unsigned char *p = (const unsigned char *)raw; *p && o + 1u < cap; p++) {
+		unsigned char c = *p;
+		if (c == '-' || c == '_' || isspace(c)) {
+			if (o > 0 && out[o - 1u] != ' ') out[o++] = ' ';
+			cap_next = 1;
+		} else {
+			out[o++] = cap_next ? (char)toupper(c) : (char)tolower(c);
+			cap_next = 0;
+		}
+	}
+	while (o > 0 && out[o - 1u] == ' ') o--;
+	out[o] = '\0';
+}
+
 static int kw_cat_is_blocked(const char *cat) {
 	if (!cat || !cat[0]) return 0;
 	return kw_ci_eq(cat, "porn") || kw_ci_eq(cat, "gambling") ||
@@ -57,12 +128,14 @@ int holt_fp_kiddoware_parse_response(const char *body, size_t len, holt_filter_r
 	 * It is only the fallback label when the vendor named nothing else, and a raw code
 	 * in the category string reads as noise to the fleet's keyword scan. */
 	const char *label = cat[0] ? cat : (kw[0] ? kw : "Uncategorized");
+	char norm_label[128];
+	kw_normalize_category(label, norm_label, sizeof(norm_label));
 	if (allowed == 0 || kw_cat_is_blocked(cat)) {
 		out->verdict = HOLT_VERDICT_BLOCK;
 	} else {
 		out->verdict = HOLT_VERDICT_ALLOW;
 	}
-	snprintf(out->category, sizeof(out->category), "%s", label);
+	snprintf(out->category, sizeof(out->category), "%s", norm_label[0] ? norm_label : "Uncategorized");
 	return 0;
 }
 

@@ -81,6 +81,24 @@ static const char *em_find_key(const char *json, const char *key) {
 	return NULL;
 }
 
+static void em_title_case(const char *raw, char *out, size_t cap) {
+	if (!out || cap == 0) return;
+	size_t o = 0;
+	int cap_next = 1;
+	for (const unsigned char *p = (const unsigned char *)raw; p && *p && o + 1u < cap; p++) {
+		unsigned char c = *p;
+		if (c == '-' || c == '_' || isspace(c)) {
+			if (o > 0 && out[o - 1u] != ' ') out[o++] = ' ';
+			cap_next = 1;
+		} else {
+			out[o++] = cap_next ? (char)toupper(c) : (char)tolower(c);
+			cap_next = 0;
+		}
+	}
+	while (o > 0 && out[o - 1u] == ' ') o--;
+	out[o] = '\0';
+}
+
 int holt_fp_emsisoft_parse_response(const char *host, const char *body, size_t len,
                                     holt_filter_result *out) {
 	if (!body || len == 0 || !out) return -1;
@@ -99,14 +117,14 @@ int holt_fp_emsisoft_parse_response(const char *host, const char *body, size_t l
 	const char *inner = em_skip_ws(mp + 1);
 	if (*inner == ']') {
 		out->verdict = HOLT_VERDICT_ALLOW;
-		snprintf(out->category, sizeof(out->category), "clean (security-only)");
+		snprintf(out->category, sizeof(out->category), "Clean");
 		return 0;
 	}
 
 	/* Guard: shared hosting/shortener domains carry path-level RC4 regexes; never block bare host. */
 	if (host && holt_fp_emsisoft_is_shared_host(host)) {
 		out->verdict = HOLT_VERDICT_ALLOW;
-		snprintf(out->category, sizeof(out->category), "shared host (path-only rules)");
+		snprintf(out->category, sizeof(out->category), "Shared Host");
 		return 0;
 	}
 
@@ -118,8 +136,10 @@ int holt_fp_emsisoft_parse_response(const char *host, const char *body, size_t l
 		while (*tp && *tp != '"' && o + 1u < sizeof(mtype)) mtype[o++] = *tp++;
 		mtype[o] = '\0';
 	}
+	char norm[64];
+	em_title_case(mtype[0] ? mtype : "Malicious", norm, sizeof(norm));
 	out->verdict = HOLT_VERDICT_BLOCK;
-	snprintf(out->category, sizeof(out->category), "%s", mtype[0] ? mtype : "malicious");
+	snprintf(out->category, sizeof(out->category), "%s", norm[0] ? norm : "Malicious");
 	return 0;
 }
 

@@ -394,10 +394,7 @@ int holt_fp_imtlazarus_probe_check(void *ud, const holt_filter_vendor_info *vend
 		snprintf(out->category, sizeof(out->category), "%s", cat);
 	} else {
 		out->verdict = HOLT_VERDICT_ALLOW;
-		/* "Not in the blocklist" is a HOST REPORT, not a category. It says the
-		 * name is absent from this list, which is a fact about the list and not
-		 * the vendor's opinion about the content, so the category stays empty. */
-		snprintf(out->category, sizeof(out->category), "%s", "");
+		snprintf(out->category, sizeof(out->category), "Allowed");
 	}
 	return 0;
 }

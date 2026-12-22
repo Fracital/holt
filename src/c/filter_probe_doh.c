@@ -200,6 +200,14 @@ int holt_fp_doh_eval_pkt(const holt_doh_probe_cfg *cfg, const uint8_t *resp, siz
 	                                   kept > 0 ? block_ips : NULL, kept,
 	                                   out, NULL, NULL);
 
+	if (rc == 0 && out->category[0] == '\0') {
+		if (out->verdict == HOLT_VERDICT_BLOCK) {
+			snprintf(out->category, sizeof(out->category), "Blocked (Policy)");
+		} else if (out->verdict == HOLT_VERDICT_ALLOW) {
+			snprintf(out->category, sizeof(out->category), "Allowed");
+		}
+	}
+
 	if (block_ips != stack_ips) free(block_ips);
 	return rc;
 }

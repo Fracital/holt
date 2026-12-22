@@ -247,35 +247,41 @@ int holt_fp_googlesb_check(void *ud, const holt_filter_vendor_info *vendor,
 	char url[1024];
 	if (holt_fp_googlesb_build_url(host, url, sizeof(url)) != 0) return -1;
 
-	CURL *curl = curl_easy_init();
-	if (!curl) return -1;
-
 	gsb_resp_buf rb;
-	rb.len = 0;
-	rb.data[0] = '\0';
-
 	char ua_hdr[256];
 	int hn = snprintf(ua_hdr, sizeof(ua_hdr), "User-Agent: %s", HOLT_GOOGLESB_UA);
 	if (hn <= 0 || (size_t)hn >= sizeof(ua_hdr)) {
-		curl_easy_cleanup(curl);
 		return -1;
 	}
-	struct curl_slist *hdrs = curl_slist_append(NULL, ua_hdr);
-	if (hdrs) curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
 
-	curl_easy_setopt(curl, CURLOPT_URL, url);
-	curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, gsb_write_cb);
-	curl_easy_setopt(curl, CURLOPT_WRITEDATA, &rb);
-	curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, 2500L);
-	curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, 6000L);
-	curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
-	curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
-
-	CURLcode rc = curl_easy_perform(curl);
+	CURLcode rc = CURLE_FAILED_INIT;
 	long status = 0;
-	if (rc == CURLE_OK) curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
-	curl_easy_cleanup(curl);
-	if (hdrs) curl_slist_free_all(hdrs);
+	for (int attempt = 0; attempt < 2; attempt++) {
+		CURL *curl = curl_easy_init();
+		if (!curl) return -1;
+
+		rb.len = 0;
+		rb.data[0] = '\0';
+
+		struct curl_slist *hdrs = curl_slist_append(NULL, ua_hdr);
+		if (hdrs) curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
+
+		curl_easy_setopt(curl, CURLOPT_URL, url);
+		curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, gsb_write_cb);
+		curl_easy_setopt(curl, CURLOPT_WRITEDATA, &rb);
+		curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, 2500L);
+		curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, 6000L);
+		curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+		curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
+
+		rc = curl_easy_perform(curl);
+		status = 0;
+		if (rc == CURLE_OK) curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
+		curl_easy_cleanup(curl);
+		if (hdrs) curl_slist_free_all(hdrs);
+
+		if (rc == CURLE_OK && status == 200) break;
+	}
 
 	if (rc != CURLE_OK) {
 		out->verdict = HOLT_VERDICT_ERROR;

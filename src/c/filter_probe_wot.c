@@ -155,6 +155,24 @@ static int wot_parse_str(const char *p, char *out, size_t cap) {
 	return (*p == '"') ? 0 : -1;
 }
 
+static void wot_title_case(const char *raw, char *out, size_t cap) {
+	if (!out || cap == 0) return;
+	size_t o = 0;
+	int cap_next = 1;
+	for (const unsigned char *p = (const unsigned char *)raw; p && *p && o + 1u < cap; p++) {
+		unsigned char c = *p;
+		if (c == '-' || c == '_' || isspace(c)) {
+			if (o > 0 && out[o - 1u] != ' ') out[o++] = ' ';
+			cap_next = 1;
+		} else {
+			out[o++] = cap_next ? (char)toupper(c) : (char)tolower(c);
+			cap_next = 0;
+		}
+	}
+	while (o > 0 && out[o - 1u] == ' ') o--;
+	out[o] = '\0';
+}
+
 static int wot_array_has_entry(const char *arr_p) {
 	if (!arr_p || *arr_p != '[') return 0;
 	const char *p = wot_skip_ws(arr_p + 1);
@@ -225,9 +243,11 @@ int holt_fp_wot_parse_response(const char *host, const char *body, size_t len,
 				 * scan reads, so it would mark a clean host as risky. The name is
 				 * therefore taken at the confidence of its own category. */
 				if (cur_name[0] && (cur_conf < 0 || cur_conf >= 25)) {
+					char norm_name[64];
+					wot_title_case(cur_name, norm_name, sizeof(norm_name));
 					if (cats_len + 1u < sizeof(cats)) {
 						int w = snprintf(cats + cats_len, sizeof(cats) - cats_len,
-						                 "%s%s", cat_count > 0 ? ", " : "", cur_name);
+						                 "%s%s", cat_count > 0 ? ", " : "", norm_name);
 						if (w > 0) {
 							size_t rem = sizeof(cats) - cats_len - 1u;
 							cats_len += ((size_t)w < rem) ? (size_t)w : rem;
@@ -288,7 +308,9 @@ int holt_fp_wot_parse_response(const char *host, const char *body, size_t len,
 	 * when the verdict itself is the risk, so that a host WOT rates SAFE or rates
 	 * SUSPICIOUS with no confidence never carries the word "suspicious" as its
 	 * category. */
-	const char *safety_label = safety_low_conf ? "Low-confidence rating" : safety;
+	char safety_norm[32] = { 0 };
+	if (safety[0]) wot_title_case(safety, safety_norm, sizeof(safety_norm));
+	const char *safety_label = safety_low_conf ? "Low-confidence rating" : safety_norm;
 	/* "SAFE" is WOT's verdict, not a category. Shipping it as the category made a
 	 * trusted host read as if it were a category name, so an allowed host gets the
 	 * verdict in words instead. */
@@ -297,7 +319,7 @@ int holt_fp_wot_parse_response(const char *host, const char *body, size_t len,
 	if (safety_blocks || child_blocks || has_block_cat || has_blacklist) {
 		out->verdict = HOLT_VERDICT_BLOCK;
 		snprintf(out->category, sizeof(out->category), "%s",
-		         cats[0] ? cats : (has_blacklist ? "Blacklisted" : (safety[0] ? safety : "Uncategorized")));
+		         cats[0] ? cats : (has_blacklist ? "Blacklisted" : (safety_norm[0] ? safety_norm : "Uncategorized")));
 	} else if (is_suspicious) {
 		out->verdict = HOLT_VERDICT_WARN;
 		snprintf(out->category, sizeof(out->category), "%s",

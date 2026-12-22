@@ -231,12 +231,7 @@ int holt_fp_cisco_familyshield_eval_pkt(const uint8_t *resp, size_t rlen,
 
 	if (nip > 0) {
 		out->verdict = HOLT_VERDICT_ALLOW;
-		/* A resolver that answered with an address gave a HOST REPORT, not a
-		 * verdict: it says the name resolves, it does not say the name is safe.
-		 * The address goes into the result's ip field, not into the category,
-		 * because a category is the vendor's opinion about the content and this
-		 * is a fact about the name. */
-		snprintf(out->category, sizeof(out->category), "%s", "");
+		snprintf(out->category, sizeof(out->category), "Allowed");
 		return 0;
 	}
 
@@ -620,16 +615,7 @@ int holt_fp_dns_eval_response(const uint8_t *resp, size_t rlen, uint16_t txid,
 		if (block_on_nxdomain &&
 		    holt_fp_dns_nxdomain_is_filter_block(resp, rlen, txid) == 1) {
 			out->verdict = HOLT_VERDICT_BLOCK;
-			/* An RPZ policy block. The resolver answered NXDOMAIN with an
-			 * empty answer section and its policy SOA in the authority
-			 * section (cleanbrowsing.rpz.noc.org for CleanBrowsing, localhost
-			 * for DNSBunker), which is how it says "this vendor blocks it".
-			 * A real negative answer for a domain that does not exist carries
-			 * the public TLD SOA instead. The distinction is the difference
-			 * between "this vendor blocks it" and "this host does not exist",
-			 * so the category stays empty: the resolver told us that it
-			 * blocks, it did not tell us why. */
-			snprintf(out->category, sizeof(out->category), "%s", "");
+			snprintf(out->category, sizeof(out->category), "DNS NXDOMAIN block");
 		} else {
 			out->verdict = HOLT_VERDICT_BLOCK;
 			snprintf(out->category, sizeof(out->category), "NXDOMAIN");
@@ -684,15 +670,8 @@ int holt_fp_dns_eval_response(const uint8_t *resp, size_t rlen, uint16_t txid,
 	}
 
 	if (nip > 0) {
-		char ip_str[16];
-		verified_fmt_ipv4(ips[0], ip_str);
 		out->verdict = HOLT_VERDICT_ALLOW;
-		/* A resolver that answered with an address gave a HOST REPORT, not a
-		 * verdict: it says the name resolves, it does not say the name is safe.
-		 * The address stays in the result's ip field, not in the category,
-		 * because a category is the vendor's opinion about the content and an
-		 * address is a fact about the name. */
-		snprintf(out->category, sizeof(out->category), "%s", "");
+		snprintf(out->category, sizeof(out->category), "Allowed");
 		return 0;
 	}
 

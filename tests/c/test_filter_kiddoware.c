@@ -13,13 +13,13 @@ static void test_kiddoware_parse(void) {
 	memset(&r, 0, sizeof(r));
 	CHECK_EQ(holt_fp_kiddoware_parse_response(porn, strlen(porn), &r), 0);
 	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK);
-	CHECK_STR(r.category, "Porn");
+	CHECK_STR(r.category, "Pornography");
 
 	const char *casino = "{\"url\":\"https://casino.com/\",\"domain\":\"casino.com\",\"sld\":\"casino.com\",\"rule\":\"bb\",\"category\":\"gambling\",\"allowed\":0}";
 	memset(&r, 0, sizeof(r));
 	CHECK_EQ(holt_fp_kiddoware_parse_response(casino, strlen(casino), &r), 0);
 	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK);
-	CHECK_STR(r.category, "gambling");
+	CHECK_STR(r.category, "Gambling");
 
 	/* A hit with no category and no keyword only has the internal rule code ("bb"),
 	 * which is not a category: it must not become the label. */
@@ -33,7 +33,7 @@ static void test_kiddoware_parse(void) {
 	memset(&r, 0, sizeof(r));
 	CHECK_EQ(holt_fp_kiddoware_parse_response(clean, strlen(clean), &r), 0);
 	CHECK_EQ(r.verdict, HOLT_VERDICT_ALLOW);
-	CHECK_STR(r.category, "general");
+	CHECK_STR(r.category, "General");
 
 	const char *bad = "{}";
 	memset(&r, 0, sizeof(r));

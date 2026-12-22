@@ -17,17 +17,19 @@ static void test_emsisoft_hash_and_parse(void) {
 	memset(&r, 0, sizeof(r));
 	CHECK_EQ(holt_fp_emsisoft_parse_response("malware.wicar.org", mal, strlen(mal), &r), 0);
 	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK);
-	CHECK_STR(r.category, "malicious");
+	CHECK_STR(r.category, "Malicious");
 
 	/* Shared host guard: github.com with path-level match must NOT block bare host. */
 	memset(&r, 0, sizeof(r));
 	CHECK_EQ(holt_fp_emsisoft_parse_response("github.com", mal, strlen(mal), &r), 0);
 	CHECK_EQ(r.verdict, HOLT_VERDICT_ALLOW);
+	CHECK_STR(r.category, "Shared Host");
 
 	const char *clean = "{\"matches\":[]}";
 	memset(&r, 0, sizeof(r));
 	CHECK_EQ(holt_fp_emsisoft_parse_response("example.com", clean, strlen(clean), &r), 0);
 	CHECK_EQ(r.verdict, HOLT_VERDICT_ALLOW);
+	CHECK_STR(r.category, "Clean");
 }
 
 static void test_emsisoft_register(void) {

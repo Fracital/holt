@@ -180,6 +180,7 @@ typedef struct holt_filter_report {
 	char input_url[512];
 	char canonical_url[512];
 	char host[HOLT_MAX_DOMAIN_LEN + 1];
+	char scope_slug[24];
 	int cached; // 1 if every returned vendor came from cache
 	int showms;
 	int expanded;

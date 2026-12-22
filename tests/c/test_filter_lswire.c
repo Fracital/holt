@@ -245,7 +245,7 @@ static void test_lightspeed_probe_wiring(void) {
 	                                      sizeof(search_json) - 1u, &r),
 	         0, "lightspeed tenant parse search+fb rc");
 	CHECK_EQ(r.verdict, HOLT_VERDICT_ALLOW, "lightspeed search+fb verdict");
-	CHECK_STR(r.category, "search, Facebook", "lightspeed search+fb default slug labels");
+	CHECK_STR(r.category, "Search, Facebook", "lightspeed search+fb default slug labels");
 
 	static const char yt_json[] = "{\"action\":\"host_lookup\",\"cat\":900}";
 	memset(&r, 0, sizeof(r));
@@ -253,7 +253,7 @@ static void test_lightspeed_probe_wiring(void) {
 	                                      sizeof(yt_json) - 1u, &r),
 	         0, "lightspeed tenant parse 900 rc");
 	CHECK_EQ(r.verdict, HOLT_VERDICT_ALLOW, "lightspeed 900 verdict");
-	CHECK_STR(r.category, "youtube", "lightspeed 900 default slug label");
+	CHECK_STR(r.category, "YouTube", "lightspeed 900 default slug label");
 
 	static const char proxy_json[] = "{\"action\":\"host_lookup\",\"cats\":[9,28]}";
 	memset(&r, 0, sizeof(r));
@@ -261,7 +261,7 @@ static void test_lightspeed_probe_wiring(void) {
 	                                      sizeof(proxy_json) - 1u, &r),
 	         0, "lightspeed tenant parse proxy rc");
 	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK, "lightspeed proxy verdict");
-	CHECK_STR(r.category, "security.proxy", "lightspeed proxy default slug label");
+	CHECK_STR(r.category, "Security / Proxy", "lightspeed proxy default slug label");
 }
 
 static void test_interclass_bounds(void) {

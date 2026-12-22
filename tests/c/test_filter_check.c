@@ -773,9 +773,7 @@ static void test_dns_wire_and_probes(void) {
 	dctx.mode = "allow";
 	CHECK_EQ(holt_filter_check(eng, &req, &rep), 0);
 	CHECK_EQ(rep.results[0].verdict, HOLT_VERDICT_ALLOW);
-	/* A resolver that answered with an address gave a host report, so the
-	 * category carries no text. */
-	CHECK_STR(rep.results[0].category, "");
+	CHECK_STR(rep.results[0].category, "Allowed");
 
 	dctx.mode = "sinkhole";
 	CHECK_EQ(holt_filter_check(eng, &req, &rep), 0);
@@ -1004,7 +1002,7 @@ static void test_discord_truncation_and_reasons(void) {
 	CHECK_EQ(holt_filter_report_to_discord_embed_json(&single, buf, sizeof(buf)), 0);
 	CHECK(strstr(buf, "Unconfigured (No public API)") != NULL, "missing iboss reason on single vendor check");
 
-	// Live probe returning UNKNOWN + non-"Unconfigured" category stays visible with cross mark (matches Solar).
+	// Live probe returning UNKNOWN + non-"Unconfigured" category stays visible with white circle.
 	rep.results[1].verdict = HOLT_VERDICT_UNKNOWN;
 	snprintf(rep.results[1].category, sizeof(rep.results[1].category), "Not Rated");
 	snprintf(rep.results[1].source, sizeof(rep.results[1].source), "fortiguard-wf");
@@ -1012,7 +1010,7 @@ static void test_discord_truncation_and_reasons(void) {
 	CHECK_EQ(rep.total_count, 2);
 	rep.expanded = 0;
 	CHECK_EQ(holt_filter_report_to_discord_embed_json(&rep, buf, sizeof(buf)), 0);
-	CHECK(strstr(buf, "`iBoss               ` \xE2\x9D\x8C Not Rated") != NULL, "live unrated row must stay visible");
+	CHECK(strstr(buf, "`iBoss               ` \xE2\x9A\xAA Not Rated") != NULL, "live unrated row must stay visible");
 	CHECK(strstr(buf, "Palo Alto") == NULL, "unconfigured palo row must be omitted when not expanded");
 }
 
@@ -1294,7 +1292,7 @@ static void test_probe_parsers(void) {
 	const char *ck_ok = "{\"vlan\":0,\"cfgUpd\":1761765028,\"filterMode\":100,\"iLogging\":1,\"status\":9,\"dslCfg\":1}";
 	CHECK_EQ(holt_fp_contentkeeper_parse_reply(ck_ok, strlen(ck_ok), &r), 0);
 	CHECK_EQ(r.verdict, HOLT_VERDICT_ALLOW);
-	CHECK_STR(r.category, "ContentKeeper");
+	CHECK_STR(r.category, "Allowed");
 	const char *ck_blk = "{\"pol\":\"default\",\"catDesc\":\"Adult Content (Global)\",\"redirectUrl\":\"\",\"vlan\":0,\"filterMode\":100,\"iLogging\":1,\"status\":2,\"dslCfg\":1}";
 	CHECK_EQ(holt_fp_contentkeeper_parse_reply(ck_blk, strlen(ck_blk), &r), 0);
 	CHECK_EQ(r.verdict, HOLT_VERDICT_BLOCK);
@@ -2138,13 +2136,13 @@ static void test_crosscheck_wiring_and_r2_offline(void) {
 	CHECK(strstr(rep.results[0].category, "fix-primary") != NULL, "category surfaces primary source");
 	CHECK(strstr(rep.results[0].category, "fix-second") != NULL, "category surfaces second source");
 
-	/* DISAGREE (ALLOW vs BLOCK -> WARN with neutral category, never a hard block) */
+	/* DISAGREE (ALLOW vs BLOCK -> WARN, preserving the primary vendor's real category) */
 	g_xc_second_cfg = s_block;
 	memset(&rep, 0, sizeof(rep));
 	CHECK_EQ(holt_filter_check(eng, &req, &rep), 0);
 	CHECK_EQ(rep.results[0].verdict, HOLT_VERDICT_WARN);
 	CHECK(strstr(rep.results[0].category, "DISAGREE") != NULL, "category surfaces DISAGREE");
-	CHECK(strstr(rep.results[0].category, "Tenant disagreement") != NULL, "neutral category on DISAGREE");
+	CHECK(strstr(rep.results[0].category, "Education") != NULL, "real category preserved on DISAGREE");
 
 	/* DISAGREE (ALLOW vs ERROR -> ERROR, never ALLOW) */
 	g_xc_second_cfg = s_err;
@@ -2175,6 +2173,78 @@ static void test_crosscheck_wiring_and_r2_offline(void) {
 	holt_filter_engine_free(eng);
 }
 
+static void test_extensions_and_dns_scopes(void) {
+	static const char *const dns_slugs[29] = {
+		"cisco", "dnsfilter", "cloudflare", "cleanbrowsing", "adguard", "quad9",
+		"controld", "ultradns", "cira", "yandex", "safesurfer", "dnsforfamily",
+		"switch", "dnsbunker", "dnsforge", "openbld", "decloudus", "libredns",
+		"tiarapp", "dns4eu", "dns4eu-protective", "swisscom", "ultradns-threat",
+		"cleanbrowsing-adult", "cloudflare-security", "cleanbrowsing-security",
+		"adguard-default", "cleanbrowsing-family", "cleanbrowsing-adult-doh"
+	};
+
+	holt_filter_engine *eng = holt_filter_engine_new(NULL);
+	CHECK(eng != NULL, "engine new for scope split");
+	holt_filter_set_crosscheck(eng, 0);
+	probe_state pst = {0};
+	holt_filter_provider_ops pops = { .name = "mock", .check = mock_probe_check };
+	CHECK_EQ(holt_filter_register_provider(eng, "*", &pops, &pst), 0);
+
+	/* 1. extensions scope: 53 non-DNS vendors */
+	holt_filter_req req = { .url = "example.org", .vendor_slug = "extensions", .nocache = 1 };
+	holt_filter_report rep;
+	memset(&rep, 0, sizeof(rep));
+	CHECK_EQ(holt_filter_check(eng, &req, &rep), 0);
+	CHECK_STR(rep.scope_slug, "extensions");
+	CHECK_EQ(rep.result_count, 53);
+	CHECK_EQ(rep.total_count, 53);
+	int saw_goguardian = 0;
+	for (size_t i = 0; i < rep.result_count; i++) {
+		if (strcmp(rep.results[i].slug, "goguardian") == 0) saw_goguardian = 1;
+		for (size_t j = 0; j < 29; j++) {
+			CHECK(strcmp(rep.results[i].slug, dns_slugs[j]) != 0,
+			      "DNS vendor leaked into extensions scope");
+		}
+	}
+	CHECK(saw_goguardian == 1, "goguardian missing from extensions scope");
+
+	char embed[16384];
+	CHECK_EQ(holt_filter_report_to_discord_embed_json(&rep, embed, sizeof(embed)), 0);
+	CHECK(strstr(embed, "\"title\":\"Results for: example.org (Extensions)\"") != NULL,
+	      "bad extensions embed title");
+	CHECK(strstr(embed, "check?url=example.org&vendor=extensions") != NULL,
+	      "bad extensions curl url");
+
+	/* 2. dns scope: 29 DNS/DoH vendors */
+	req.vendor_slug = "dns";
+	memset(&rep, 0, sizeof(rep));
+	CHECK_EQ(holt_filter_check(eng, &req, &rep), 0);
+	CHECK_STR(rep.scope_slug, "dns");
+	CHECK_EQ(rep.result_count, 29);
+	CHECK_EQ(rep.total_count, 29);
+	int dns_matched = 0;
+	for (size_t i = 0; i < rep.result_count; i++) {
+		int is_dns = 0;
+		for (size_t j = 0; j < 29; j++) {
+			if (strcmp(rep.results[i].slug, dns_slugs[j]) == 0) {
+				is_dns = 1;
+				break;
+			}
+		}
+		CHECK(is_dns == 1, "non-DNS vendor leaked into dns scope");
+		dns_matched += is_dns;
+	}
+	CHECK_EQ(dns_matched, 29);
+
+	CHECK_EQ(holt_filter_report_to_discord_embed_json(&rep, embed, sizeof(embed)), 0);
+	CHECK(strstr(embed, "\"title\":\"Results for: example.org (DNS)\"") != NULL,
+	      "bad dns embed title");
+	CHECK(strstr(embed, "check?url=example.org&vendor=dns") != NULL,
+	      "bad dns curl url");
+
+	holt_filter_engine_free(eng);
+}
+
 int main(void) {
 	RUN_CASE(test_vendors_and_canonicalize);
 	RUN_CASE(test_check_cache_ext_and_bulk);
@@ -2194,6 +2264,7 @@ int main(void) {
 	RUN_CASE(test_tenant_reset_on_reuse);
 	RUN_CASE(test_unknown_and_unconfigured_role_score);
 	RUN_CASE(test_crosscheck_wiring_and_r2_offline);
+	RUN_CASE(test_extensions_and_dns_scopes);
 	printf("ALL %d CHECKS PASSED\n", g_checks);
 	return 0;
 }

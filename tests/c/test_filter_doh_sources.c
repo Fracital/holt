@@ -133,13 +133,12 @@ static void test_cisco_cname_is_not_a_block_verdict(void) {
 	memset(&out, 0, sizeof(out));
 	CHECK_EQ(holt_fp_cisco_familyshield_eval_pkt(r, rlen, 0x4001u, "malware.wicar.org", &out), 0);
 	CHECK_EQ(out.verdict, HOLT_VERDICT_ALLOW);
-	CHECK_STR(out.category, "");
+	CHECK_STR(out.category, "Allowed");
 }
 
 static void test_dns_allow_carries_no_category(void) {
-	/* A resolver that answered with an address gave a host report. The
-	 * category string is empty, and the address is still returned through
-	 * first_ip_out and has_ip_out. */
+	/* A resolver that answered with an address sets category "Allowed", and
+	 * the address is still returned through first_ip_out and has_ip_out. */
 	uint8_t q[128], r[256];
 	size_t qlen = 0, rlen = 0;
 	CHECK_EQ(holt_dns_build_a_query("example.com", 0x4005u, q, sizeof(q), &qlen), 0);
@@ -156,7 +155,7 @@ static void test_dns_allow_carries_no_category(void) {
 	CHECK_EQ(holt_fp_dns_eval_response(r, rlen, 0x4005u, "example.com", 0, 0,
 	                                   NULL, 0, &out, &first_ip, &has_ip), 0);
 	CHECK_EQ(out.verdict, HOLT_VERDICT_ALLOW);
-	CHECK_STR(out.category, "");
+	CHECK_STR(out.category, "Allowed");
 	CHECK_EQ(has_ip, 1);
 	CHECK_EQ(first_ip, 0x5DB8D822u); /* 93.184.216.34 */
 }

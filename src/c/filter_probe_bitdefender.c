@@ -61,6 +61,128 @@ int holt_fp_bitdefender_cat_is_blocked(const char *cat) {
 	return 0;
 }
 
+static void bd_normalize_category(const char *raw, char *out, size_t cap) {
+	if (!out || cap == 0) return;
+	if (!raw || !raw[0]) {
+		out[0] = '\0';
+		return;
+	}
+	static const struct {
+		const char *slug;
+		const char *label;
+	} k_map[] = {
+		{ "searchengines", "Search Engines" },
+		{ "search", "Search" },
+		{ "porn", "Pornography" },
+		{ "pornography", "Pornography" },
+		{ "games", "Games" },
+		{ "socialnetworking", "Social Networking" },
+		{ "socialnetworks", "Social Networks" },
+		{ "socialmedia", "Social Media" },
+		{ "computersandsoftware", "Computers & Software" },
+		{ "computers", "Computers" },
+		{ "software", "Software" },
+		{ "technology", "Technology" },
+		{ "internet", "Internet" },
+		{ "informationtechnology", "Information Technology" },
+		{ "webhosting", "Web Hosting" },
+		{ "newsandmedia", "News & Media" },
+		{ "news", "News" },
+		{ "entertainment", "Entertainment" },
+		{ "streaming", "Streaming" },
+		{ "streamingmedia", "Streaming Media" },
+		{ "audioandvideo", "Audio & Video" },
+		{ "music", "Music" },
+		{ "movies", "Movies" },
+		{ "education", "Education" },
+		{ "reference", "Reference" },
+		{ "business", "Business" },
+		{ "finance", "Finance" },
+		{ "banking", "Banking" },
+		{ "shopping", "Shopping" },
+		{ "ecommerce", "E-Commerce" },
+		{ "travel", "Travel" },
+		{ "health", "Health" },
+		{ "sports", "Sports" },
+		{ "government", "Government" },
+		{ "politics", "Politics" },
+		{ "religion", "Religion" },
+		{ "lifestyle", "Lifestyle" },
+		{ "realestate", "Real Estate" },
+		{ "jobsearch", "Job Search" },
+		{ "jobs", "Jobs" },
+		{ "dating", "Dating" },
+		{ "personals", "Personals" },
+		{ "forums", "Forums" },
+		{ "blogs", "Blogs" },
+		{ "chat", "Chat" },
+		{ "email", "Email" },
+		{ "webmail", "Webmail" },
+		{ "messaging", "Messaging" },
+		{ "filesharing", "File Sharing" },
+		{ "peertopeer", "Peer to Peer" },
+		{ "p2p", "Peer to Peer" },
+		{ "downloads", "Downloads" },
+		{ "cloudstorage", "Cloud Storage" },
+		{ "gambling", "Gambling" },
+		{ "malware", "Malware" },
+		{ "phishing", "Phishing" },
+		{ "adult", "Adult Content" },
+		{ "drugs", "Drugs" },
+		{ "weapons", "Weapons" },
+		{ "violence", "Violence" },
+		{ "proxy", "Proxy" },
+		{ "proxies", "Proxies" },
+		{ "anonymizer", "Anonymizer" },
+		{ "illegal", "Illegal" },
+		{ "hate", "Hate Speech" },
+		{ "hatespeech", "Hate Speech" },
+		{ "extremism", "Extremism" },
+		{ "fraud", "Fraud" },
+		{ "scam", "Scam" },
+		{ "spyware", "Spyware" },
+		{ "adware", "Adware" },
+		{ "spam", "Spam" },
+		{ "botnet", "Botnet" },
+		{ "cryptomining", "Cryptomining" },
+		{ "suspicious", "Suspicious" },
+		{ "advertising", "Advertising" },
+		{ "ads", "Advertising" },
+		{ "analytics", "Analytics" },
+		{ "misc", "Misc" },
+		{ "miscellaneous", "Miscellaneous" },
+		{ "general", "General" },
+		{ "uncategorized", "Uncategorized" },
+		{ "unclassified", "Unclassified" },
+		{ "parked", "Parked Domain" },
+		{ "parkeddomain", "Parked Domain" },
+		{ "alcohol", "Alcohol" },
+		{ "tobacco", "Tobacco" },
+		{ "alcoholandtobacco", "Alcohol & Tobacco" },
+		{ "domain_grey", "Grey-Market Domain" },
+	};
+	for (size_t i = 0; i < sizeof(k_map) / sizeof(k_map[0]); i++) {
+		if (bd_ci_eq(raw, k_map[i].slug)) {
+			snprintf(out, cap, "%s", k_map[i].label);
+			return;
+		}
+	}
+	size_t o = 0;
+	int cap_next = 1;
+	for (const unsigned char *p = (const unsigned char *)raw; *p && o + 1u < cap; p++) {
+		unsigned char c = *p;
+		if (c == '-' || c == '_' || isspace(c)) {
+			if (o > 0 && out[o - 1u] != ' ') out[o++] = ' ';
+			cap_next = 1;
+		} else {
+			out[o++] = cap_next ? (char)toupper(c) : (char)tolower(c);
+			cap_next = 0;
+		}
+	}
+	while (o > 0 && out[o - 1u] == ' ') o--;
+	out[o] = '\0';
+}
+
 static const char *bd_skip_ws(const char *p) {
 	while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
 	return p;
@@ -151,9 +273,11 @@ int holt_fp_bitdefender_parse_response(const char *body, size_t len, holt_filter
 				if (holt_fp_bitdefender_cat_is_blocked(item)) {
 					any_blocked = 1;
 				}
+				char norm_item[64];
+				bd_normalize_category(item, norm_item, sizeof(norm_item));
 				if (cats_len + 1u < sizeof(cats_out)) {
 					int w = snprintf(cats_out + cats_len, sizeof(cats_out) - cats_len,
-					                 "%s%s", cat_count > 0 ? ", " : "", item);
+					                 "%s%s", cat_count > 0 ? ", " : "", norm_item);
 					if (w > 0) {
 						size_t rem = sizeof(cats_out) - cats_len - 1u;
 						cats_len += ((size_t)w < rem) ? (size_t)w : rem;
@@ -173,10 +297,17 @@ int holt_fp_bitdefender_parse_response(const char *body, size_t len, holt_filter
 	if (status_code > 0 || any_blocked || domain_grey) {
 		out->verdict = HOLT_VERDICT_BLOCK;
 		if (has_finding_msg && (!cats_out[0] || bd_ci_eq(cats_out, "misc"))) {
-			snprintf(out->category, sizeof(out->category), "%s", status_msg);
+			char norm_msg[64];
+			bd_normalize_category(status_msg, norm_msg, sizeof(norm_msg));
+			snprintf(out->category, sizeof(out->category), "%s", norm_msg);
+		} else if (cats_out[0]) {
+			snprintf(out->category, sizeof(out->category), "%s", cats_out);
+		} else if (status_msg[0]) {
+			char norm_msg[64];
+			bd_normalize_category(status_msg, norm_msg, sizeof(norm_msg));
+			snprintf(out->category, sizeof(out->category), "%s", norm_msg);
 		} else {
-			snprintf(out->category, sizeof(out->category), "%s",
-			         cats_out[0] ? cats_out : (status_msg[0] ? status_msg : "domain_grey"));
+			snprintf(out->category, sizeof(out->category), "Grey-Market Domain");
 		}
 	} else if (cat_count > 0) {
 		out->verdict = HOLT_VERDICT_ALLOW;

@@ -194,6 +194,23 @@ static int dt_skip_json_value(const char **pp, const char *end, int depth) {
 	return -1;
 }
 
+/* Capitalize the first ASCII letter of each word without altering existing
+ * uppercase letters (so acronyms and mixed-case brand names stay intact). */
+static void dt_title_case(char *s) {
+	if (!s) return;
+	int cap_next = 1;
+	for (unsigned char *p = (unsigned char *)s; *p; p++) {
+		if (*p == ' ' || *p == '/' || *p == '-' || *p == '(') {
+			cap_next = 1;
+		} else if (cap_next) {
+			if (*p >= 'a' && *p <= 'z') {
+				*p = (unsigned char)(*p - 'a' + 'A');
+			}
+			cap_next = 0;
+		}
+	}
+}
+
 int holt_fp_drewcotech_parse_response(const char *body, size_t len, holt_filter_result *out) {
 	if (!body || len == 0 || !out) return -1;
 
@@ -296,6 +313,7 @@ int holt_fp_drewcotech_parse_response(const char *body, size_t len, holt_filter_
 	if (blocked) {
 		out->verdict = HOLT_VERDICT_BLOCK;
 		if (category[0]) {
+			dt_title_case(category);
 			snprintf(out->category, sizeof(out->category), "%s", category);
 		} else if (code[0]) {
 			snprintf(out->category, sizeof(out->category), "%s", code);
@@ -305,8 +323,10 @@ int holt_fp_drewcotech_parse_response(const char *body, size_t len, holt_filter_
 	} else {
 		out->verdict = HOLT_VERDICT_ALLOW;
 		if (category[0]) {
+			dt_title_case(category);
 			snprintf(out->category, sizeof(out->category), "%s", category);
 		} else if (suggested[0]) {
+			dt_title_case(suggested);
 			snprintf(out->category, sizeof(out->category), "%s", suggested);
 		} else {
 			snprintf(out->category, sizeof(out->category), "Allowed");
