@@ -313,6 +313,15 @@ void holt_filter_engine_free(holt_filter_engine *eng);
 int holt_filter_register_provider(holt_filter_engine *eng, const char *vendor_slug,
                                   const holt_filter_provider_ops *ops, void *ud);
 
+/* Unregister an active provider slot for vendor_slug (or "*" for fallback). */
+int holt_filter_unregister_provider(holt_filter_engine *eng, const char *vendor_slug);
+
+/* Mark engine as having live probes installed at credential generation `cred_gen`. */
+void holt_filter_mark_live_probes(holt_filter_engine *eng, uint64_t cred_gen);
+
+/* Re-evaluate credential-gated probes after HOLT_CREDENTIALS_FILE changes. */
+void holt_filter_refresh_credentialed_probes(holt_filter_engine *eng);
+
 // Register a UDP DNS wire-protocol sinkhole/block-page probe for vendor_slug (or "*").
 // Copies cfg strings and block_ips internally; cfg may be stack-allocated.
 int holt_filter_register_dns_probe(holt_filter_engine *eng, const char *vendor_slug,

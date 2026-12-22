@@ -12,6 +12,7 @@
  */
 #include "holt/client_guard.h"
 #include "holt/filter_check.h"
+#include "holt/filter_creds.h"
 #include "filter_probe_secondtenant.h"
 #include "filter_probe_urlguard.h"
 #include "internal.h"
@@ -255,6 +256,8 @@ struct holt_filter_engine {
 	int has_ext;
 	int parallel;
 	int crosscheck;
+	int live_probes_installed;
+	_Atomic uint64_t cred_gen;
 
 	pthread_rwlock_t l1_rw;
 	l1_entry *l1;
@@ -800,6 +803,60 @@ int holt_filter_register_provider(holt_filter_engine *eng, const char *vendor_sl
 	return 0;
 }
 
+int holt_filter_unregister_provider(holt_filter_engine *eng, const char *vendor_slug) {
+	if (!eng) return -1;
+	void (*old_destroy)(void *) = NULL;
+	void *old_ud = NULL;
+	int removed = 0;
+
+	pthread_mutex_lock(&eng->mu);
+	if (!vendor_slug || !*vendor_slug || strcmp(vendor_slug, "*") == 0) {
+		if (eng->fallback.active) {
+			old_destroy = eng->fallback.ops.destroy;
+			old_ud = eng->fallback.ud;
+			memset(&eng->fallback, 0, sizeof(eng->fallback));
+			removed = 1;
+		}
+	} else {
+		const holt_filter_vendor_info *info = holt_filter_find_vendor(vendor_slug);
+		if (!info) {
+			pthread_mutex_unlock(&eng->mu);
+			return -1;
+		}
+		provider_slot *slot = &eng->per_vendor[info->id];
+		if (slot->active) {
+			old_destroy = slot->ops.destroy;
+			old_ud = slot->ud;
+			memset(slot, 0, sizeof(*slot));
+			removed = 1;
+		}
+	}
+	pthread_mutex_unlock(&eng->mu);
+
+	if (old_destroy) old_destroy(old_ud);
+	if (removed) holt_filter_l1_clear(eng);
+	return 0;
+}
+
+void holt_filter_mark_live_probes(holt_filter_engine *eng, uint64_t cred_gen) {
+	if (!eng) return;
+	pthread_mutex_lock(&eng->mu);
+	eng->live_probes_installed = 1;
+	atomic_store(&eng->cred_gen, cred_gen);
+	pthread_mutex_unlock(&eng->mu);
+}
+
+static void maybe_refresh_cred_probes(holt_filter_engine *eng) {
+	if (!eng || !eng->live_probes_installed) return;
+	uint64_t cur = holt_cred_generation();
+	uint64_t prev = atomic_load(&eng->cred_gen);
+	if (cur != prev) {
+		if (atomic_compare_exchange_strong(&eng->cred_gen, &prev, cur)) {
+			holt_filter_refresh_credentialed_probes(eng);
+		}
+	}
+}
+
 void holt_filter_set_parallel(holt_filter_engine *eng, int enabled) {
 	if (!eng) return;
 	pthread_mutex_lock(&eng->mu);
@@ -1241,6 +1298,8 @@ typedef struct engine_snapshot {
 	int has_ext;
 	int parallel;
 	int crosscheck;
+	int live_probes_installed;
+	_Atomic uint64_t cred_gen;
 } engine_snapshot;
 
 static _Thread_local int g_in_crosscheck = 0;
@@ -1577,6 +1636,7 @@ static uint64_t sf_hash_key(int vendor_scope, const char *host, size_t host_len)
 int holt_filter_check(holt_filter_engine *eng, const holt_filter_req *req,
                       holt_filter_report *out) {
 	if (!eng || !req || !req->url || !out) return -1;
+	maybe_refresh_cred_probes(eng);
 	if (holt_filter_canonicalize_url(req->url, out->canonical_url, sizeof(out->canonical_url),
 	                                 out->host, sizeof(out->host)) != 0) {
 		return -1;
@@ -1967,6 +2027,7 @@ int holt_filter_vendors_to_json_for_engine(const holt_filter_engine *eng, char *
 	size_t configured_count = 0;
 
 	if (eng) {
+		maybe_refresh_cred_probes((holt_filter_engine *)eng);
 		pthread_mutex_lock(&((holt_filter_engine *)eng)->mu);
 		int has_fb = (eng->fallback.active && eng->fallback.ops.check != NULL);
 		int fb_is_cdp = has_fb && eng->fallback.ops.name &&

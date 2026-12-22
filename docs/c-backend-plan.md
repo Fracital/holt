@@ -202,26 +202,78 @@ On `edge`, `GET /<platform>/_holt/api/account/profile` and `GET /<platform>/_hol
 
 `HOLT_LICENSE` / `X-Holt-License` tokens can only verify once a platform config JSON exists with the real platform list and signing secrets. Without that file, setting `HOLT_LICENSE` alone has no effect.
 
-1. Create `edge:/etc/holywisp/holt.json` (owned `abulxt-wisp:abulxt-wisp`, mode `0600`) with the real signing secrets and platform entries read by `load_config_json_file()` (`src/c/hw_module.c:483-563`):
+Authoritative live platform data comes from `amph:/opt/holt/config.js` (`publicOrigin`, `sessionSecret`, `licensing.secret`, `platforms[]`, and `bridge.<id>.defaultGuild`), cross-checked with `infra/ansible/roles/edge_wisp/templates/etc-holywisp/sites-available/edge-services.conf.j2:61` (`systemya_holt_license`).
+
+1. Create `edge:/etc/holywisp/holt.json` (owned `abulxt-wisp:abulxt-wisp`, mode `0600`) with the real signing secrets copied from `amph:/opt/holt/config.js` and the 5 live platform entries read by `load_config_json_file()` (`src/c/hw_module.c:483-563`):
    ```json
    {
      "licensing": true,
-     "license_secret": "<real HS256 license secret, >=32 bytes>",
-     "session_secret": "<real HS256 session secret, >=32 bytes>",
-     "byod_token": "<real X-BYOD-Token shared secret>",
-     "public_origin": "https://fracit.al",
+     "license_secret": "<from amph:/opt/holt/config.js licensing.secret>",
+     "session_secret": "<from amph:/opt/holt/config.js sessionSecret>",
+     "byod_token": "<from infra vault byod_token>",
+     "public_origin": "https://holt.abstracteducation.loan",
      "platforms": [
+       {
+         "id": "lab",
+         "name": "holt lab",
+         "identityNamespace": "lab",
+         "trusted": false,
+         "chat": true,
+         "tokenStorageKey": "lab-session",
+         "accountLink": "/account",
+         "settingsLink": "/account",
+         "signInLink": "/"
+       },
+       {
+         "id": "abulxt",
+         "name": "abulxt",
+         "identityNamespace": "abulxt",
+         "trusted": true,
+         "chat": true,
+         "defaultGuild": "1548417587291881574",
+         "hookSecret": "<from amph:/opt/holt/config.js platforms[id=abulxt].hook.secret>",
+         "tokenStorageKey": "abulxt:auth-token",
+         "accountLink": "/#/account",
+         "settingsLink": "/#/settings",
+         "verifyEmailLink": "/#/verify-email",
+         "signInLink": "/#/account"
+       },
+       {
+         "id": "abstract",
+         "name": "Abstract AI",
+         "identityNamespace": "abulxt",
+         "trusted": true,
+         "chat": true,
+         "tokenStorageKey": "abulxt:auth-token",
+         "accountLink": "https://abstracteducation.loan/#/account",
+         "settingsLink": "https://abstracteducation.loan/#/settings",
+         "verifyEmailLink": "https://abstracteducation.loan/#/verify-email",
+         "signInLink": "https://abstracteducation.loan/#/account"
+       },
        {
          "id": "fracital",
          "name": "Fracital",
          "identityNamespace": "fracital",
-         "trusted": true,
-         "chat": true
+         "trusted": false,
+         "chat": true,
+         "defaultGuild": "1568402496848666636",
+         "accountLink": "https://fracit.al/",
+         "settingsLink": "https://fracit.al/"
+       },
+       {
+         "id": "systemya",
+         "name": "SystemYA",
+         "identityNamespace": "systemya",
+         "trusted": false,
+         "chat": true,
+         "defaultGuild": "1568402496848666636",
+         "accountLink": "https://systemya.fracit.al/",
+         "settingsLink": "https://systemya.fracit.al/"
        }
      ]
    }
    ```
-   Add each licensed partner platform (such as `systemya`) to `platforms[]` with its `id`, `name`, `identityNamespace`, `trusted`, and `chat` flags (plus optional `defaultGuild`, `issuer`, `secret`, `hookSecret`, and link URLs).
+   Notes on `systemya`: `issuer`, `secret`, and `hookSecret` are absent (`null`) in `amph:/opt/holt/config.js` because SystemYA embeds by proxy (`userState.url = https://systemya.fracit.al/api/me/chat`, `allowedOrigins = ["https://systemya.fracit.al"]`, 1 registered license in `bridge.systemya.license` matching `systemya_holt_license`).
 2. Wire the config path in either (or both) of:
    - `edge:/etc/holywisp/fracital.env`: add `HOLT_CONFIG_JSON=/etc/holywisp/holt.json` (optionally also `HOLT_LICENSE_SECRET`, `HOLT_SESSION_SECRET`, `HOLT_BYOD_TOKEN` as env overrides).
    - `edge:/etc/holywisp/sites-available/fracital.conf:29`: change `use holt;` to `use holt config=/etc/holywisp/holt.json;`.

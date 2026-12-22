@@ -13,6 +13,8 @@
 #ifndef HOLT_FILTER_CREDS_H
 #define HOLT_FILTER_CREDS_H
 
+#include <stdint.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -25,6 +27,12 @@ extern "C" {
  * or NULL if unset/empty in both.
  */
 const char *holt_cred_get(const char *name);
+
+/*
+ * Return the current credentials generation counter, checking the file's
+ * path, mtime, and size and reloading (incrementing the counter) on change.
+ */
+uint64_t holt_cred_generation(void);
 
 /* Force reload of the credentials file on the next holt_cred_get() call. */
 void holt_cred_reload(void);

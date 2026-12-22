@@ -6675,5 +6675,97 @@ int holt_filter_install_live_probes(holt_filter_engine *eng) {
 	(void)holt_fp_secondtenant_register(&netsupport_ctiru_st);
 
 	holt_filter_set_parallel(eng, 1);
+	holt_filter_mark_live_probes(eng, holt_cred_generation());
 	return registered;
+}
+
+void holt_filter_refresh_credentialed_probes(holt_filter_engine *eng) {
+	if (!eng) return;
+#ifdef HOLT_HAVE_CURL
+	if (holt_fp_hapara_register(eng) != 0) {
+		(void)holt_filter_unregister_provider(eng, "hapara");
+	}
+
+	const char *palo_url = holt_cred_get("HOLT_PALO_API_URL");
+	const char *palo_key = holt_cred_get("HOLT_PALO_API_KEY");
+	if (palo_url && palo_url[0] && palo_key && palo_key[0]) {
+		holt_filter_provider_ops palo_ops = {
+			.name = "palo-xml-api",
+			.auth = "env",
+			.check = palo_probe_check,
+			.destroy = NULL,
+		};
+		(void)holt_filter_register_provider(eng, "palo", &palo_ops, NULL);
+	} else {
+		(void)holt_filter_unregister_provider(eng, "palo");
+	}
+
+	const char *zs_tenant = holt_cred_get("HOLT_ZSCALER_TENANT");
+	const char *zs_cid = holt_cred_get("HOLT_ZSCALER_CLIENT_ID");
+	const char *zs_sec = holt_cred_get("HOLT_ZSCALER_CLIENT_SECRET");
+	if (zs_tenant && zs_tenant[0] && zs_cid && zs_cid[0] && zs_sec && zs_sec[0]) {
+		(void)holt_fp_zscaler_register(eng);
+	} else {
+		(void)holt_filter_unregister_provider(eng, "zscaler");
+	}
+
+	if (holt_fp_classlink_register(eng) != 0) {
+		(void)holt_filter_unregister_provider(eng, "classlink");
+	}
+	if (holt_fp_dyknow_register(eng) != 0) {
+		(void)holt_filter_unregister_provider(eng, "dyknow");
+	}
+	if (holt_fp_impero_register(eng) != 0) {
+		(void)holt_filter_unregister_provider(eng, "impero");
+	}
+	if (holt_fp_mobileguardian_register(eng) != 0) {
+		(void)holt_filter_unregister_provider(eng, "mobileguardian");
+	}
+	if (holt_fp_netsupport_register(eng) != 0) {
+		(void)holt_filter_unregister_provider(eng, "netsupport");
+	}
+	if (holt_fp_prisma_register(eng) != 0) {
+		(void)holt_filter_unregister_provider(eng, "prisma");
+	}
+
+	const char *ws_key = holt_cred_get("HOLT_WEBSHRINKER_KEY");
+	const char *ws_sec = holt_cred_get("HOLT_WEBSHRINKER_SECRET");
+	if (ws_key && ws_key[0] && ws_sec && ws_sec[0]) {
+		holt_filter_provider_ops ws_ops = {
+			.name = "webshrinker-v3",
+			.auth = "env",
+			.check = webshrinker_probe_check,
+			.destroy = NULL,
+		};
+		(void)holt_filter_register_provider(eng, "dnsfilter", &ws_ops, NULL);
+	} else if (holt_fp_dnsfilter_register(eng) != 0) {
+		(void)holt_filter_unregister_provider(eng, "dnsfilter");
+	}
+
+	if (holt_fp_loilo_register(eng) != 0) {
+		(void)holt_filter_unregister_provider(eng, "loilo");
+	}
+
+	if (holt_fp_forcepoint_register(eng) != 0) {
+		(void)holt_filter_unregister_provider(eng, "forcepoint");
+	}
+	if (holt_fp_akamai_sia_register(eng) != 0) {
+		(void)holt_filter_unregister_provider(eng, "akamai-sia");
+	}
+	if (holt_fp_netspark_register(eng) != 0) {
+		(void)holt_filter_unregister_provider(eng, "netspark");
+	}
+
+	const char *cdp_url = holt_cred_get("HOLT_CDP_URL");
+	if (cdp_url && cdp_url[0]) {
+		holt_filter_provider_ops cdp_ops = {
+			.name = "chrome-cdp",
+			.check = chrome_cdp_probe_check,
+			.destroy = NULL,
+		};
+		(void)holt_filter_register_provider(eng, "*", &cdp_ops, NULL);
+	} else {
+		(void)holt_filter_unregister_provider(eng, "*");
+	}
+#endif
 }

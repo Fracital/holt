@@ -26,6 +26,8 @@ static char g_loaded_path[512] = { 0 };
 static time_t g_loaded_mtime = 0;
 static off_t g_loaded_size = -1;
 static int g_loaded_ok = 0;
+static int g_loaded_exists = -1;
+static uint64_t g_cred_gen = 1;
 
 static char *trim_ascii(char *s) {
 	while (*s && isspace((unsigned char)*s)) s++;
@@ -45,10 +47,18 @@ static void cred_load_locked(const char *path) {
 
 	struct stat st;
 	if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) {
+		if (g_loaded_exists != 0) {
+			g_cred_gen++;
+		}
+		g_loaded_exists = 0;
+		g_loaded_ok = 1;
 		return;
 	}
 	FILE *fp = fopen(path, "r");
-	if (!fp) return;
+	if (!fp) {
+		g_loaded_exists = 0;
+		return;
+	}
 
 	char line[HOLT_CRED_KEY_MAX + HOLT_CRED_VAL_MAX + 64];
 	while (fgets(line, sizeof(line), fp) != NULL) {
@@ -90,7 +100,28 @@ static void cred_load_locked(const char *path) {
 	fclose(fp);
 	g_loaded_mtime = st.st_mtime;
 	g_loaded_size = st.st_size;
+	g_loaded_exists = 1;
 	g_loaded_ok = 1;
+	g_cred_gen++;
+}
+
+static void cred_sync_locked(void) {
+	const char *path = getenv(HOLT_CREDENTIALS_FILE_ENV);
+	if (!path || !path[0]) path = HOLT_CREDENTIALS_DEFAULT_PATH;
+
+	int need_reload = (!g_loaded_ok || strcmp(g_loaded_path, path) != 0);
+	if (!need_reload) {
+		struct stat st;
+		int exists = (stat(path, &st) == 0 && S_ISREG(st.st_mode)) ? 1 : 0;
+		if (exists != g_loaded_exists) {
+			need_reload = 1;
+		} else if (exists && (st.st_mtime != g_loaded_mtime || st.st_size != g_loaded_size)) {
+			need_reload = 1;
+		}
+	}
+	if (need_reload) {
+		cred_load_locked(path);
+	}
 }
 
 const char *holt_cred_get(const char *name) {
@@ -100,20 +131,8 @@ const char *holt_cred_get(const char *name) {
 	const char *env_val = getenv(name);
 	if (env_val && env_val[0]) return env_val;
 
-	const char *path = getenv(HOLT_CREDENTIALS_FILE_ENV);
-	if (!path || !path[0]) path = HOLT_CREDENTIALS_DEFAULT_PATH;
-
 	pthread_mutex_lock(&g_cred_mu);
-	int need_reload = (!g_loaded_ok || strcmp(g_loaded_path, path) != 0);
-	if (!need_reload) {
-		struct stat st;
-		if (stat(path, &st) != 0 || st.st_mtime != g_loaded_mtime || st.st_size != g_loaded_size) {
-			need_reload = 1;
-		}
-	}
-	if (need_reload) {
-		cred_load_locked(path);
-	}
+	cred_sync_locked();
 
 	const char *found = NULL;
 	for (size_t i = 0; i < g_entry_count; i++) {
@@ -126,10 +145,20 @@ const char *holt_cred_get(const char *name) {
 	return (found && found[0]) ? found : NULL;
 }
 
+uint64_t holt_cred_generation(void) {
+	pthread_mutex_lock(&g_cred_mu);
+	cred_sync_locked();
+	uint64_t gen = g_cred_gen;
+	pthread_mutex_unlock(&g_cred_mu);
+	return gen;
+}
+
 void holt_cred_reload(void) {
 	pthread_mutex_lock(&g_cred_mu);
 	g_loaded_ok = 0;
 	g_loaded_size = -1;
+	g_loaded_exists = -1;
+	g_cred_gen++;
 	pthread_mutex_unlock(&g_cred_mu);
 }
 
@@ -140,5 +169,7 @@ void holt_cred_clear(void) {
 	g_loaded_path[0] = '\0';
 	g_loaded_mtime = 0;
 	g_loaded_size = -1;
+	g_loaded_exists = -1;
+	g_cred_gen++;
 	pthread_mutex_unlock(&g_cred_mu);
 }
