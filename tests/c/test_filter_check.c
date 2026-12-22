@@ -1690,6 +1690,11 @@ static void test_block_detect_civil_corpus(void) {
 }
 
 static void test_imtlazarus_offline_list(void) {
+	const char *live = getenv("HOLT_LIVE_TESTS");
+	if (!live || !live[0]) {
+		printf("  (skipping test_imtlazarus_offline_list: set HOLT_LIVE_TESTS=1 to scan staging file)\n");
+		return;
+	}
 	const char *list_path = "/home/dev/.local/share/holt/extensions-staging/imtlazarus/bl/categories.js";
 	if (access(list_path, R_OK) != 0) {
 		printf("  (skipping test_imtlazarus_offline_list: %s not present)\n", list_path);
@@ -1760,15 +1765,18 @@ static void test_securly_env_gate(void) {
 	CHECK(strstr(entry, "\"probe\":\"securly-broker\"") != NULL, "securly probe name");
 	CHECK(strstr(entry, "\"auth\":\"none\"") != NULL, "securly auth none");
 
-	/* Default email returns a real verdict on example.com, never a missing-env error. */
-	holt_filter_req req = { .url = "example.com", .vendor_slug = "securly", .nocache = 1 };
-	holt_filter_report rep;
-	CHECK_EQ(holt_filter_check(eng_off, &req, &rep), 0);
-	CHECK_EQ(rep.result_count, 1);
-	CHECK(rep.results[0].verdict != HOLT_VERDICT_ERROR, "securly default email returns real verdict");
-	CHECK(strstr(rep.results[0].category, "not set") == NULL, "securly must not report missing env");
-	printf("  (securly default check -> verdict=%d category=%s)\n",
-	       (int)rep.results[0].verdict, rep.results[0].category);
+	const char *live = getenv("HOLT_LIVE_TESTS");
+	if (live && live[0]) {
+		/* Default email returns a real verdict on example.com, never a missing-env error. */
+		holt_filter_req req = { .url = "example.com", .vendor_slug = "securly", .nocache = 1 };
+		holt_filter_report rep;
+		CHECK_EQ(holt_filter_check(eng_off, &req, &rep), 0);
+		CHECK_EQ(rep.result_count, 1);
+		CHECK(rep.results[0].verdict != HOLT_VERDICT_ERROR, "securly default email returns real verdict");
+		CHECK(strstr(rep.results[0].category, "not set") == NULL, "securly must not report missing env");
+		printf("  (securly default check -> verdict=%d category=%s)\n",
+		       (int)rep.results[0].verdict, rep.results[0].category);
+	}
 
 	/* Empty HOLT_SECURLY_EMAIL also falls back to default email and stays configured. */
 	setenv("HOLT_SECURLY_EMAIL", "", 1);
@@ -1787,13 +1795,17 @@ static void test_securly_env_gate(void) {
 	CHECK(strstr(entry, "\"configured\":true") != NULL, "securly configured when empty");
 	holt_filter_engine_free(eng_empty);
 
-	/* Synthetic env override still takes effect and does not block example.com. */
-	setenv("HOLT_SECURLY_EMAIL", "probe@example.invalid", 1);
-	CHECK_EQ(holt_filter_check(eng_off, &req, &rep), 0);
-	CHECK_EQ(rep.result_count, 1);
-	CHECK(rep.results[0].verdict != HOLT_VERDICT_BLOCK, "synthetic probe@example.invalid must not block example.com");
-	printf("  (securly override check with probe@example.invalid -> verdict=%d category=%s)\n",
-	       (int)rep.results[0].verdict, rep.results[0].category);
+	if (live && live[0]) {
+		/* Synthetic env override still takes effect and does not block example.com. */
+		holt_filter_req req = { .url = "example.com", .vendor_slug = "securly", .nocache = 1 };
+		holt_filter_report rep;
+		setenv("HOLT_SECURLY_EMAIL", "probe@example.invalid", 1);
+		CHECK_EQ(holt_filter_check(eng_off, &req, &rep), 0);
+		CHECK_EQ(rep.result_count, 1);
+		CHECK(rep.results[0].verdict != HOLT_VERDICT_BLOCK, "synthetic probe@example.invalid must not block example.com");
+		printf("  (securly override check with probe@example.invalid -> verdict=%d category=%s)\n",
+		       (int)rep.results[0].verdict, rep.results[0].category);
+	}
 
 	holt_filter_engine_free(eng_off);
 
@@ -1863,14 +1875,17 @@ static void check_vendor_env_gate(const env_gate_spec *spec) {
 	}
 
 	/* 2. Live check with no env vars set returns a real verdict (never missing-env error). */
-	holt_filter_req req = { .url = "example.com", .vendor_slug = spec->slug, .nocache = 1 };
-	holt_filter_report rep;
-	CHECK_EQ(holt_filter_check(eng_off, &req, &rep), 0);
-	CHECK_EQ(rep.result_count, 1);
-	CHECK(rep.results[0].verdict != HOLT_VERDICT_ERROR, "restored vendor returns real verdict");
-	CHECK(strstr(rep.results[0].category, "not set") == NULL, "restored vendor must not report missing env");
-	printf("  (%s default check -> verdict=%d category=%s)\n",
-	       spec->slug, (int)rep.results[0].verdict, rep.results[0].category);
+	const char *live = getenv("HOLT_LIVE_TESTS");
+	if (live && live[0]) {
+		holt_filter_req req = { .url = "example.com", .vendor_slug = spec->slug, .nocache = 1 };
+		holt_filter_report rep;
+		CHECK_EQ(holt_filter_check(eng_off, &req, &rep), 0);
+		CHECK_EQ(rep.result_count, 1);
+		CHECK(rep.results[0].verdict != HOLT_VERDICT_ERROR, "restored vendor returns real verdict");
+		CHECK(strstr(rep.results[0].category, "not set") == NULL, "restored vendor must not report missing env");
+		printf("  (%s default check -> verdict=%d category=%s)\n",
+		       spec->slug, (int)rep.results[0].verdict, rep.results[0].category);
+	}
 	holt_filter_engine_free(eng_off);
 
 	/* 3. Empty env vars -> still registers unconditionally with configured:true and auth:"none". */

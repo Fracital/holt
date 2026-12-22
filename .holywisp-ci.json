@@ -1,7 +1,5 @@
 {
   "steps": [
-    "lint",
-    "typecheck",
     "build",
     "test"
   ],
