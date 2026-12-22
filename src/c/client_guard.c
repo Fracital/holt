@@ -1679,6 +1679,14 @@ static int pb_put_bytes(uint8_t *buf, size_t cap, size_t *pos, uint32_t field,
 	return 0;
 }
 
+static int pb_put_str_bounded(uint8_t *buf, size_t cap, size_t *pos, uint32_t field,
+                              const char *s, size_t max_len) {
+	if (!s || max_len == 0 || !*s) return 0;
+	size_t n = strnlen(s, max_len);
+	if (n == 0) return 0;
+	return pb_put_bytes(buf, cap, pos, field, (const uint8_t *)s, n);
+}
+
 static int pb_put_str(uint8_t *buf, size_t cap, size_t *pos, uint32_t field, const char *s) {
 	if (!s || !*s) return 0;
 	return pb_put_bytes(buf, cap, pos, field, (const uint8_t *)s, strlen(s));
@@ -1892,6 +1900,7 @@ int holt_guard_wire_encode_ext_list(const holt_guard_ext_pair *primary, size_t p
                                     int deep, int legacy, uint64_t ts_ms,
                                     uint8_t *out, size_t out_cap) {
 	if (!out) return -1;
+	if ((primary_count > 0 && !primary) || (timed_count > 0 && !timed)) return -1;
 	size_t cap = (primary_count + timed_count) * 192 + 64;
 	uint8_t *plain = malloc(cap);
 	if (!plain) return -1;
@@ -1899,8 +1908,8 @@ int holt_guard_wire_encode_ext_list(const holt_guard_ext_pair *primary, size_t p
 	for (size_t i = 0; i < primary_count; i++) {
 		uint8_t entry[192];
 		size_t epos = 0;
-		if (pb_put_str(entry, sizeof(entry), &epos, 1u, primary[i].id) != 0 ||
-		    pb_put_str(entry, sizeof(entry), &epos, 2u, primary[i].path) != 0 ||
+		if (pb_put_str_bounded(entry, sizeof(entry), &epos, 1u, primary[i].id, sizeof(primary[i].id)) != 0 ||
+		    pb_put_str_bounded(entry, sizeof(entry), &epos, 2u, primary[i].path, sizeof(primary[i].path)) != 0 ||
 		    pb_put_bytes(plain, cap, &ppos, 1u, entry, epos) != 0) {
 			free(plain);
 			return -1;
@@ -1909,8 +1918,8 @@ int holt_guard_wire_encode_ext_list(const holt_guard_ext_pair *primary, size_t p
 	for (size_t i = 0; i < timed_count; i++) {
 		uint8_t entry[192];
 		size_t epos = 0;
-		if (pb_put_str(entry, sizeof(entry), &epos, 1u, timed[i].id) != 0 ||
-		    pb_put_str(entry, sizeof(entry), &epos, 2u, timed[i].path) != 0 ||
+		if (pb_put_str_bounded(entry, sizeof(entry), &epos, 1u, timed[i].id, sizeof(timed[i].id)) != 0 ||
+		    pb_put_str_bounded(entry, sizeof(entry), &epos, 2u, timed[i].path, sizeof(timed[i].path)) != 0 ||
 		    pb_put_bytes(plain, cap, &ppos, 2u, entry, epos) != 0) {
 			free(plain);
 			return -1;

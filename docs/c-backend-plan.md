@@ -1,0 +1,138 @@
+# Holt C backend rewrite plan
+
+Date: 2026-12-22
+Repository: `/home/dev/src/holt`
+Reference notes: `/home/dev/src/holt/docs/js2wasm-notes.md`
+
+## 1. Scope: TypeScript server modules moving to C
+
+Holt already has a substantial C11 core in `src/c/` (`holt.c`, `hw_module.c`, `auth.c`, `embed_policy.c`, `identity_token.c`, `bridge_db.c`, `chat_service.c`, `client_guard.c`, `guard_routes.c`, `room.c`, `byod_route.c`, `domain_gate.c`, `filter_check.c`, `filter_vendor_probes.c`, `filter_probe_*.c`, `giveaway_panel.c`, `lab_service.c`).
+
+The remaining TypeScript server endpoints and modules in `main/src/server/` are grouped into migration slices below:
+
+### Slice 1 (implemented: 10 new school-filter vendor probes + `hw_app_health_v1`)
+
+Ten new vendor probes were wired into `include/holt/filter_check.h` (`HOLT_FILTER_VENDOR_COUNT` bumped 82 -> 92), `src/c/filter_check.c` (`g_vendors[]` + `unconfigured_reason_for_slug()`), `src/c/filter_vendor_probes.c` (`holt_filter_install_live_probes()`), and `CMakeLists.txt` (each with a dedicated `tests/c/test_filter_<slug>.c` ctest target):
+
+- Phase A (archive-backed from `/home/dev/src/holt/tooling/scratch/filters/`, recipes in `docs/school-filters-gap-wiring.md`):
+  - `securly-non-cipa`: `src/c/filter_probe_securly_non_cipa.{h,c}`, `tests/c/test_filter_securly_non_cipa.c`
+  - `securly-iwf`: `src/c/filter_probe_securly_iwf.{h,c}`, `tests/c/test_filter_securly_iwf.c`
+  - `smoothwall-iwf-ctiru`: `src/c/filter_probe_smoothwall_iwf_ctiru.{h,c}`, `tests/c/test_filter_smoothwall_iwf_ctiru.c` (includes all 24 `categorydata.json` IDs)
+  - `gaggle-rules`: `src/c/filter_probe_gaggle_rules.{h,c}`, `tests/c/test_filter_gaggle_rules.c`
+  - `sophos-sxl4-t14`: `src/c/filter_probe_sophos_sxl4_t14.{h,c}`, `tests/c/test_filter_sophos_sxl4_t14.c` (also wired into `filter_vendor_probes.c` to resolve Sophos T14 IDs instead of raw `"Category %llu"`)
+- Phase B (school filter gaps):
+  - `ut1-toulouse`: `src/c/filter_probe_ut1_toulouse.{h,c}`, `tests/c/test_filter_ut1_toulouse.c` (backed by `src/c/filter_feed_index.c`)
+  - `dnsbl-feeds`: `src/c/filter_probe_dnsbl_feeds.{h,c}`, `tests/c/test_filter_dnsbl_feeds.c` (StevenBlack/OISD/Hagezi via `src/c/filter_feed_index.c`)
+  - `forcepoint`: `src/c/filter_probe_forcepoint.{h,c}`, `tests/c/test_filter_forcepoint.c` (dark unless credentials/feed URL set)
+  - `akamai-sia`: `src/c/filter_probe_akamai_sia.{h,c}`, `tests/c/test_filter_akamai_sia.c` (dark unless credentials set)
+  - `netspark`: `src/c/filter_probe_netspark.{h,c}`, `tests/c/test_filter_netspark.c` (dark unless credentials set)
+- Exported `hw_app_health_v1` in `src/c/hw_module.c` so `libhw_holt.so` passes `hw_libs_health`.
+- Shared-memory integration follows `/home/dev/src/holt/docs/shared-memory-plan.md` (`hw_shm_arena` + host service broker on `hw_app_host_ctx` for `libhw_holt.so` and `libhw_js2wasm.so`).
+
+### Slice 2 (next: proxy own-accounts API behind `HOLT_C_BACKEND_V2`)
+
+Moves the proxy-embedded own-accounts API from `main/src/server/holt-service.ts` (`handleOwnAccounts`, lines 482-542) and `main/src/server/holt-account-api.ts` (`handleAccount`, lines 63-103) into C11 backed by a POSIX shared memory region:
+
+- `GET /<platform>/_holt/api/auth/me` (`holt-service.ts:514-527`) -> `holt_c_backend_v2_handle_http()` in `src/c/c_backend_v2.c`.
+- `POST /<platform>/_holt/api/auth/presence` (`holt-service.ts:530-533`, `holt-account-api.ts:70-76`, `presence.ts`) -> validates status (`online`, `idle`, `dnd`, `invisible`, `offline`) and stores per-identity presence in `holt_shm_region`.
+- `GET /<platform>/_holt/api/account/guild-folders` and `POST /<platform>/_holt/api/account/guild-folders` (`holt-service.ts:530-533`, `holt-account-api.ts:78-101`, `guild-folders.ts`) -> validates and stores per-identity `guildFolders` JSON in `holt_shm_region` (and persists to Postgres when `pg` is attached).
+- `POST /<platform>/_holt/api/auth/resend-verification` (`holt-service.ts:534-536`) -> returns 400 with `{ error, verifyEmail }`.
+- `GET /<platform>/_holt/api/avatars/me` (`holt-service.ts:538-540`) -> returns `{ active, latest }` from verified session principal.
+- `GET /_holt/api/c-backend/status` -> diagnostic JSON reporting `c_backend_v2` flag state, shared memory mapping metadata, and JS2WASM cache slot counts.
+- Export `hw_app_health_v1` in `src/c/hw_module.c` so `hw_app_registry_health_json` (`holyWisp/src/server/app_registry.c:387`) reports live health and shared memory status.
+
+### Slice 2: Forward-auth and platform hooks
+
+- `main/src/server/forward-auth.ts` (`forwardedCookies`, `principalFromUserState`, `principalFromPlatform`) -> `src/c/forward_auth.c` using libcurl (`HOLT_HAVE_CURL`) with shared-memory TTL cache (`SIGNED_IN_TTL_MS = 30000`, `SIGNED_OUT_TTL_MS = 10000`, `redirect: manual`).
+- `main/src/server/holt-account-api.ts` (`handlePlatform`, lines 105-149: `/api/holt-platform/identities`, `/api/holt-platform/forget`) -> already partially in `src/c/chat_service.c` (`holt_chat_handle_http` lines 1609-1750); unify with `holt-service.ts` `handlePlatformPush` (lines 554-585) so no loopback proxy hop to port `8831` is needed.
+- `main/src/server/partner-avatars-api.ts` and `partner-avatars.ts` -> complete WebP serving and moderation queue state in `src/c/chat_service.c` (lines 1524-1560).
+
+### Slice 3: Chat realtime, sealed API crypto, and guard parity
+
+- `main/src/server/chat-rt.ts` -> unify `/<platform>/_holt/api/rt` WebSocket upgrade and event fan-out directly in `src/c/room.c` + `src/c/hw_module.c` (`mod_on_ws`, lines 1478-1516).
+- `main/src/server/api-crypto.ts` and `api-guard.ts` -> full parity with `src/c/client_guard.c` and `src/c/guard_routes.c`, including `/<platform>/_holt/api/captcha/*`.
+
+### Slice 4: Discord bridge API and gateway bot
+
+- `main/src/server/discord-bridge-api.ts`, `discord-bridge-db.ts`, `discord-channel-access.ts`, `discord-chat-perms.ts`, `discord-onboarding-api.ts` -> incremental migration into `src/c/bridge_db.c` and `src/c/chat_service.c`.
+- `main/src/server/discord-service.ts`, `discord-bridge-bot.ts`, `discord-platform-relay.ts` -> kept behind JS2WASM or migrated last after REST/WS endpoints are 100% C11.
+
+## 2. FFI and JS2WASM boundary
+
+Holt uses the same JS2WASM toolchain as PowerMouse (`/home/dev/src/powermouse/rust/js2wasm` and `rust/js2wasm_runner`) and publishes the standalone JS/WASM tooling package `js2wasm` on `https://pm.eli.gift`.
+
+- Build-time / CLI boundary (`tooling/js2wasm`):
+  - `js2wasm.wasm` exports `alloc`, `dealloc`, `compile_js`, `lift_scopes`, `out_ptr`, `out_len`, `meta_ptr`, `meta_len`, `memory`.
+  - Compiles JS helper modules (or extension/platform scripts) to MVP WASM (`\0asm\x01\0\0\0`) plus JSON debug metadata.
+- Native C FFI boundary (matching `powermouse/native/stomp-remote-worker/rw_js2wasm.h`):
+  - Compiler FFI (from `libjs2wasm.a` or `libjs2wasm.so`):
+    ```c
+    int32_t js2wasm_compile_c(const uint8_t *src, size_t src_len,
+                              const uint8_t *url, size_t url_len,
+                              uint8_t **out_ptr, size_t *out_len);
+    void js2wasm_free_buf(uint8_t *ptr, size_t len);
+    ```
+  - Execution FFI (from `libjs2wasm_runner.a` / Cranelift JIT):
+    ```c
+    int32_t js2wasm_runner_run(const uint8_t *src_ptr, size_t src_len,
+                               const uint8_t *url_ptr, size_t url_len);
+    int32_t js2wasm_runner_take_logs(uint8_t **out_ptr, size_t *out_len);
+    int32_t js2wasm_runner_take_error(uint8_t **out_ptr, size_t *out_len);
+    void js2wasm_runner_free(uint8_t *ptr, size_t len);
+    ```
+- Holt keeps all hot HTTP/WS request handling, licensing (`holt_check_license`), session crypto (`holt_verify_session`), and filter probes in pure C11. JS2WASM is used at the boundary for JS-authored scripts/hooks, with compiled WASM binaries stored in the shared memory cache (`holt_shm_region`) so they are compiled once and reused across threads and processes.
+
+## 3. Module loading and shared memory plan
+
+1. **holyWisp in-process `.so` loading**:
+   - `CMakeLists.txt` builds `libhw_holt.so` (`hw_holt` target, lines 175-183) and `libholt.a` (`holt` target, lines 163-172).
+   - holyWisp loads `/usr/lib/holywisp/apps/libhw_holt.so` via `hw_app_registry_load_so` (`dlopen(path, RTLD_NOW | RTLD_LOCAL)`, `app_registry.c:209`), resolving `hw_app_module_v1`, `hw_app_health_v1`, and `hw_app_filter_check_v1`.
+   - `libhw_holt.so` pins its own ELF mapping (`dlopen(info.dli_fname, RTLD_NOW | RTLD_NOLOAD)` in `hw_module.c:1111`) and shares holyWisp's `hw_app_redis` and `hw_app_pg_pool` directly in-process without duplicating connection pools.
+2. **Shared memory space (`include/holt/shm_region.h`, `src/c/shm_region.c`)**:
+   - Uses POSIX shared memory `shm_open(name, O_CREAT | O_RDWR, 0600)` + `ftruncate` + `mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0)` (with `MAP_SHARED | MAP_ANONYMOUS` fallback when `name == NULL` or `/dev/shm` is unavailable in a restricted sandbox).
+   - Synchronizes cross-thread and cross-process access with a `pthread_mutex_t` initialized with `PTHREAD_PROCESS_SHARED` (`pthread_mutexattr_setpshared`) and `PTHREAD_MUTEX_ROBUST` (`pthread_mutexattr_setrobust`, recovering via `pthread_mutex_consistent` if a peer exits mid-write), plus atomic `generation` counters in the header.
+   - Layout inside `holt_shm_header` (`src/c/shm_region.c`, aligned with `include/holt/hw_shm_contract.h`):
+     - `magic` (`0x484F4C54U`, `"HOLT"`), `version` (`1U`), `total_size`, `generation` (atomic `uint64_t`), `mu` (`pthread_mutex_t` with `PTHREAD_PROCESS_SHARED` and `PTHREAD_MUTEX_ROBUST`).
+     - `wasm_slots[32]` (`HOLT_SHM_WASM_SLOTS`, 64 KiB payload each, `HOLT_SHM_WASM_MAX_BYTES = 65536`): keyed by script name/hash (`char key[128]`), storing `uint32_t len` + `uint8_t data[65536]` for compiled JS2WASM MVP WebAssembly binaries (`holt_shm_wasm_put` / `holt_shm_wasm_get`). Verified cross-process via `fork()` in `tests/c/test_c_backend_v2.c`.
+     - `acct_slots[256]` (`HOLT_SHM_ACCT_SLOTS`): keyed by identity `ext_key` (`<namespace>:<id>`), storing `presence[16]`, `presence_ms`, and `guild_folders[2048]`.
+   - Host-side contract (`include/holt/hw_shm_contract.h`): defines `hw_shm_arena`, `hw_shm_slot_view`, `hw_shm_host_syms`, and canonical slot names (`holt.filter_lists`, `holt.filter_l1`, `holt.accounts`, `js2wasm.bytecode`, `js2wasm.linear_pool`). `src/c/hw_module.c` probes `dlsym(RTLD_DEFAULT, "hw_shm_arena_open")` at init and falls back to POSIX `shm_open()` until holyWisp exports the host arena symbols.
+   - Optional dynamic loading of `libjs2wasm.so` uses `dlopen(path, RTLD_NOW | RTLD_GLOBAL)` when explicitly configured via `HOLT_JS2WASM_SO`, placing its symbols in the shared process symbol table alongside `libhw_holt.so`.
+
+## 4. Build integration
+
+- `CMakeLists.txt`:
+  - Add `src/c/shm_region.c` and `src/c/c_backend_v2.c` to `HOLT_CORE_SOURCES` (lines 82-154), so both `libholt.a` (`holt`) and `libhw_holt.so` (`hw_holt`) and `holt-standalone` include them.
+  - Add CMake option `HOLT_ENABLE_C_BACKEND_V2` (default `ON` for compilation, gated at runtime by the feature flag so deployments opt in explicitly).
+  - Add test target `test_c_backend_v2` to `HOLT_TESTS` (lines 191-264).
+  - Keep `-Wall -Wextra -Wpedantic -Werror -Wstrict-prototypes -Wmissing-prototypes` clean with zero warnings.
+- Public headers:
+  - `include/holt/shm_region.h`
+  - `include/holt/c_backend_v2.h`
+
+## 5. Feature flag
+
+- Runtime environment variable: `HOLT_C_BACKEND_V2=1` (default `0` / disabled).
+- Shared memory segment name override: `HOLT_SHM_NAME=/holt_shared_v1` (default `/holt_shared_v1`; set to `anon` for anonymous `MAP_SHARED` in isolated tests).
+- Struct config flag: `holt_c_backend_v2_config.enabled` (0 or 1).
+- When `enabled == 0`, `holt_c_backend_v2_handle_http()` immediately returns `0` (pass-through) so every existing route and test behaves identically to before.
+- Licensing (`holt_check_license`) is always checked before any `/<platform>/_holt/*` route executes; the feature flag never bypasses `licenseRefusal`.
+
+## 6. Test plan
+
+1. **Unit and shared-memory tests (`tests/c/test_c_backend_v2.c`)**:
+   - Open two independent `holt_shm_region` handles on the same POSIX shm name (`shm_open` + `MAP_SHARED`), write a WASM artifact and an account presence/guild-folders record through handle A, and assert handle B reads the exact bytes and incremented `generation`.
+   - Verify feature flag OFF returns `0` (pass-through) on `/<platform>/_holt/api/auth/me` and `/_holt/api/c-backend/status`.
+   - Verify feature flag ON:
+     - Enforces `X-Holt-License` (403 when unlicensed).
+     - Enforces Bearer session auth (401 when missing/invalid).
+     - `GET /<platform>/_holt/api/auth/me` returns exact `user` JSON shape.
+     - `POST /<platform>/_holt/api/auth/presence` validates allowed statuses (200 on `dnd`, 400 on `invalid`, 405 on `GET`) and persists in shared memory.
+     - `POST` and `GET /<platform>/_holt/api/account/guild-folders` round-trip JSON through shared memory.
+     - `POST /<platform>/_holt/api/auth/resend-verification` returns 400 with `verifyEmail`.
+     - `GET /<platform>/_holt/api/avatars/me` returns `{active, latest}`.
+     - `GET /_holt/api/c-backend/status` reports `c_backend_v2: true`, `shm_mapped: true`, and slot counts.
+2. **Dynamic module ABI test (`tests/c/test_hw_app_module.c`)**:
+   - Confirm `libhw_holt.so` loads via `hw_app_registry_load_so` and exports `hw_app_module_v1`, `hw_app_health_v1`, and `hw_app_filter_check_v1`.
+3. **Full verification**:
+   - `cmake --build /home/dev/src/holt/build-c -j$(nproc) && ctest --test-dir /home/dev/src/holt/build-c -j$(nproc) --output-on-failure`
+   - `hw_verify` on `holt`.

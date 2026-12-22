@@ -15,7 +15,9 @@
  * Adapts host->redis, host->pg, host->now_ms, host->wall_sec, and host->arg without duplicating
  * connection pools and without destroying borrowed host pools in .destroy.
  */
+#include "holt/c_backend_v2.h"
 #include "holt/chat_service.h"
+#include "holt/hw_shm_contract.h"
 #include "holt/embed_policy.h"
 #include "holt/filter_check.h"
 #include "holt/holt.h"
@@ -221,6 +223,9 @@ typedef struct holt_mod_state {
 	holt_event_bus *events;
 	holt_rate_limiter *rate_limiter;
 	holt_jti_cache *jti_cache;
+	holt_shm_region *shm;
+	hw_shm_host_syms shm_host;
+	int c_backend_v2_enabled;
 	hw_ext_syms ext_syms;
 	ext_loader_ctx *ext_loader;
 
@@ -1295,6 +1300,17 @@ static void *mod_init(const hw_app_host_ctx *host, char *err, size_t err_cap) {
 	st->events = holt_event_bus_new(&ev_cfg);
 	st->rate_limiter = holt_rate_limiter_new(4096, 60, 60000);
 	st->jti_cache = holt_jti_cache_new(0);
+	st->c_backend_v2_enabled = holt_c_backend_v2_env_enabled();
+	dl_bind_sym(&st->shm_host.open, sizeof(st->shm_host.open), "hw_shm_arena_open");
+	dl_bind_sym(&st->shm_host.base, sizeof(st->shm_host.base), "hw_shm_arena_base");
+	dl_bind_sym(&st->shm_host.publish_slot, sizeof(st->shm_host.publish_slot), "hw_shm_arena_publish_slot");
+	dl_bind_sym(&st->shm_host.lookup_slot, sizeof(st->shm_host.lookup_slot), "hw_shm_arena_lookup_slot");
+	dl_bind_sym(&st->shm_host.close, sizeof(st->shm_host.close), "hw_shm_arena_close");
+	if (st->c_backend_v2_enabled) {
+		const char *shm_name = getenv("HOLT_SHM_NAME");
+		if (!shm_name || !shm_name[0]) shm_name = "/holt_shared_v1";
+		st->shm = holt_shm_open(shm_name, 0);
+	}
 	try_wire_hw_ext_bridge(st);
 	start_auto_load_ext_dir(st);
 	(void)holt_filter_install_live_probes(holt_get_filter_engine(st->holt));
@@ -1414,6 +1430,16 @@ static int mod_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp
 		chat_cfg.platforms = st->plat_count > 0 ? st->hook_plats : NULL;
 		chat_cfg.platform_count = st->plat_count;
 		rc = holt_chat_handle_http(&chat_cfg, &hreq, &hresp);
+	}
+
+	// 4b. Feature-flagged HOLT_C_BACKEND_V2 own-accounts & status routes
+	if (rc == 0 && st->c_backend_v2_enabled) {
+		holt_c_backend_v2_cfg v2 = {
+			.enabled = st->c_backend_v2_enabled,
+			.holt = st->holt,
+			.shm = st->shm,
+		};
+		rc = holt_c_backend_v2_handle_http(&v2, &hreq, &hresp);
 	}
 
 	// 5. Core holt routes (/healthz, /.well-known/acme-challenge/, /ask, /room/*, /<platform>/_holt/*)
@@ -1542,6 +1568,7 @@ static void mod_destroy(void *state) {
 	holt_mod_state *st = (holt_mod_state *)state;
 	if (!st) return;
 	stop_auto_load_ext_dir(st);
+	holt_shm_close(st->shm);
 	holt_jti_cache_free(st->jti_cache);
 	holt_rate_limiter_free(st->rate_limiter);
 	holt_event_bus_free(st->events);
@@ -1590,6 +1617,22 @@ HOLT_EXPORT const hw_app_module *hw_app_module_v1(void);
 
 HOLT_EXPORT const hw_app_module *hw_app_module_v1(void) {
 	return &HOLT_MODULE;
+}
+
+HOLT_EXPORT int hw_app_health_v1(void *state, char *detail, size_t detail_cap);
+
+HOLT_EXPORT int hw_app_health_v1(void *state, char *detail, size_t detail_cap) {
+	holt_mod_state *st = (holt_mod_state *)state;
+	if (!st || !st->holt) {
+		if (detail && detail_cap) snprintf(detail, detail_cap, "uninitialized");
+		return -1;
+	}
+	if (detail && detail_cap) {
+		snprintf(detail, detail_cap, "ok vendors=%d platforms=%zu c_backend_v2=%d shm=%d",
+		         HOLT_FILTER_VENDOR_COUNT, st->plat_count,
+		         st->c_backend_v2_enabled, st->shm ? 1 : 0);
+	}
+	return 0;
 }
 
 /*

@@ -58,7 +58,7 @@ static int has_crlf(const char *s) {
 
 // Standard Base64 (RFC 4648 section 4, with '=' padding) required by CSP hash-source grammar.
 static void b64_encode_sha256(const uint8_t digest[HOLT_SHA256_LEN], char out[45]) {
-	static const char tbl[64] =
+	static const char tbl[65] =
 		"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 	size_t o = 0;
 	for (size_t i = 0; i < HOLT_SHA256_LEN; i += 3) {

@@ -124,6 +124,23 @@ set(HOLT_CORE_SOURCES
   src/c/filter_probe_googlesb.c
   src/c/filter_probe_sinkingyachts.c
   src/c/filter_probe_walshy.c
+  src/c/filter_probe_securly_non_cipa.c
+  src/c/filter_probe_securly_iwf.c
+  src/c/filter_probe_smoothwall_iwf_ctiru.c
+  src/c/filter_probe_gaggle_rules.c
+  src/c/filter_probe_sophos_sxl4_t14.c
+  src/c/filter_probe_ut1_toulouse.c
+  src/c/filter_probe_dnsbl_feeds.c
+  src/c/filter_probe_forcepoint.c
+  src/c/filter_probe_akamai_sia.c
+  src/c/filter_probe_netspark.c
+  src/c/filter_probe_securly_pmatch.c
+  src/c/filter_probe_gaggle_easylist.c
+  src/c/filter_probe_dnsfilter_doh.c
+  src/c/filter_probe_cisco_umbrella_doh.c
+  src/c/filter_probe_fortiguard_vrquery.c
+  src/c/shm_region.c
+  src/c/c_backend_v2.c
   src/c/filter_probe_prisma.c
   src/c/filter_probe_scamadviser.c
   src/c/filter_probe_secondtenant.c
@@ -158,6 +175,9 @@ if(EXISTS "${HOLYWISP_DIR}/include/holywisp/app.h")
   set(HOLT_HAS_HW_APP TRUE)
   list(APPEND HOLT_CORE_SOURCES src/c/hw_module.c)
   message(STATUS "holt: holyWisp App ABI enabled (${HOLYWISP_DIR}/include/holywisp/app.h)")
+endif()
+if(EXISTS "${HOLYWISP_DIR}/include/holywisp/shm_arena.h")
+  target_compile_definitions(holt_flags INTERFACE HOLT_HAVE_HOLYWISP_SHM_ARENA=1)
 endif()
 
 add_library(holt STATIC ${HOLT_CORE_SOURCES})
@@ -256,6 +276,24 @@ if(HOLT_BUILD_TESTS)
     test_filter_wot
     test_filter_zeroroute
     test_filter_zscaler
+    test_filter_securly_non_cipa
+    test_filter_securly_iwf
+    test_filter_smoothwall_iwf_ctiru
+    test_filter_gaggle_rules
+    test_filter_sophos_sxl4_t14
+    test_filter_ut1_toulouse
+    test_filter_dnsbl_feeds
+    test_filter_forcepoint
+    test_filter_akamai_sia
+    test_filter_netspark
+    test_filter_securly_pmatch
+    test_filter_gaggle_easylist
+    test_filter_dnsfilter_doh
+    test_filter_cisco_umbrella_doh
+    test_filter_fortiguard_vrquery
+    test_c_backend_v2
+    test_filter_catalog_consistency
+    test_hw_shm_contract
     test_filter_settle
     test_chat_service
     test_client_guard

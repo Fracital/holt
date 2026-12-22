@@ -73,6 +73,21 @@
 #include "filter_probe_vionika.h"
 #include "filter_probe_walshy.h"
 #include "filter_probe_googlesb.h"
+#include "filter_probe_securly_non_cipa.h"
+#include "filter_probe_securly_iwf.h"
+#include "filter_probe_smoothwall_iwf_ctiru.h"
+#include "filter_probe_gaggle_rules.h"
+#include "filter_probe_sophos_sxl4_t14.h"
+#include "filter_probe_ut1_toulouse.h"
+#include "filter_probe_dnsbl_feeds.h"
+#include "filter_probe_forcepoint.h"
+#include "filter_probe_akamai_sia.h"
+#include "filter_probe_netspark.h"
+#include "filter_probe_securly_pmatch.h"
+#include "filter_probe_gaggle_easylist.h"
+#include "filter_probe_dnsfilter_doh.h"
+#include "filter_probe_cisco_umbrella_doh.h"
+#include "filter_probe_fortiguard_vrquery.h"
 #include "filter_probe_vocab.h"
 #include "filter_probe_wot.h"
 #include "filter_probe_zeroroute.h"
@@ -1471,6 +1486,9 @@ int holt_fp_fortiguard_parse_response(const char *body, size_t len, holt_filter_
 
 	int vkind = 0;
 	const char *cname = fortiguard_cat_name(cat_id, &vkind);
+	if (!cname && cat_id > 0) {
+		cname = holt_fp_fortiguard_vr_cat_name(cat_id);
+	}
 	if (cname) {
 		snprintf(out->category, sizeof(out->category), "%s", cname);
 	} else if (cat_id == 0 || cat_id < 0 || vkind == 3) {
@@ -4047,6 +4065,14 @@ int holt_fp_sophos_parse_lookup(const char *body, size_t len, holt_filter_result
 
 	int vkind = 0;
 	const char *cname = sophos_prod_cat_name(prod_cat, &vkind);
+	if (!cname && prod_cat > 0) {
+		cname = holt_fp_sophos_sxl4_t14_cat_name((int)prod_cat);
+		if (cname) vkind = 1;
+	}
+	if (!cname && univ_cat > 0) {
+		cname = holt_fp_sophos_sxl4_t14_universal_name((int)univ_cat);
+		if (cname) vkind = 1;
+	}
 	if (cname) {
 		snprintf(out->category, sizeof(out->category), "%s", cname);
 	} else {
@@ -6509,6 +6535,57 @@ int holt_filter_install_live_probes(holt_filter_engine *eng) {
 
 	/* ScamAdviser trust score rating lookup. */
 	if (holt_fp_scamadviser_register(eng) == 0) {
+		registered++;
+	}
+
+	/* Phase A archive-backed probes (Securly Non-CIPA/IWF, Smoothwall IWF/CTIRU,
+	 * Gaggle DNR rules, Sophos SXL4 T14 taxonomy). */
+	if (holt_fp_securly_non_cipa_register(eng) == 0) {
+		registered++;
+	}
+	if (holt_fp_securly_iwf_register(eng) == 0) {
+		registered++;
+	}
+	if (holt_fp_smoothwall_iwf_ctiru_register(eng) == 0) {
+		registered++;
+	}
+	if (holt_fp_gaggle_rules_register(eng) == 0) {
+		registered++;
+	}
+	if (holt_fp_sophos_sxl4_t14_register(eng) == 0) {
+		registered++;
+	}
+	if (holt_fp_securly_pmatch_register(eng) == 0) {
+		registered++;
+	}
+	if (holt_fp_gaggle_easylist_register(eng) == 0) {
+		registered++;
+	}
+	if (holt_fp_dnsfilter_doh_register(eng) == 0) {
+		registered++;
+	}
+	if (holt_fp_cisco_umbrella_doh_register(eng) == 0) {
+		registered++;
+	}
+	if (holt_fp_fortiguard_vrquery_register(eng) == 0) {
+		registered++;
+	}
+
+	/* Phase B gap probes (UT1 Toulouse feed, DNSBL feeds, plus credential-gated
+	 * Forcepoint, Akamai SIA, and NetSpark which stay dark unless configured). */
+	if (holt_fp_ut1_toulouse_register(eng) == 0) {
+		registered++;
+	}
+	if (holt_fp_dnsbl_feeds_register(eng) == 0) {
+		registered++;
+	}
+	if (holt_fp_forcepoint_register(eng) == 0) {
+		registered++;
+	}
+	if (holt_fp_akamai_sia_register(eng) == 0) {
+		registered++;
+	}
+	if (holt_fp_netspark_register(eng) == 0) {
 		registered++;
 	}
 

@@ -146,7 +146,22 @@ static const holt_filter_vendor_info g_vendors[HOLT_FILTER_VENDOR_COUNT] = {
 	{ HOLT_FV_CLEANBROWSING_SECURITY,"cleanbrowsing-security","CleanBrowsing Security", "Check against CleanBrowsing Security", 0, 1 },
 	{ HOLT_FV_ADGUARD_DEFAULT,    "adguard-default",      "AdGuard Default DoH",  "Check against AdGuard Default DoH",       0, 1 },
 	{ HOLT_FV_CLEANBROWSING_FAMILY,"cleanbrowsing-family","CleanBrowsing Family DoH", "Check against CleanBrowsing Family DoH", 0, 1 },
-	{ HOLT_FV_CLEANBROWSING_ADULT_DOH,"cleanbrowsing-adult-doh","CleanBrowsing Adult DoH", "Check against CleanBrowsing Adult DoH", 0, 1 }
+	{ HOLT_FV_CLEANBROWSING_ADULT_DOH,"cleanbrowsing-adult-doh","CleanBrowsing Adult DoH", "Check against CleanBrowsing Adult DoH", 0, 1 },
+	{ HOLT_FV_SECURLY_NON_CIPA,   "securly-non-cipa",     "Securly Non-CIPA",      "Check against Securly Non-CIPA SHA-1 list", 0, 1 },
+	{ HOLT_FV_SECURLY_IWF,        "securly-iwf",          "Securly IWF",           "Check against Securly IWF SHA-1 list", 0, 1 },
+	{ HOLT_FV_SMOOTHWALL_IWF_CTIRU,"smoothwall-iwf-ctiru","Smoothwall IWF/CTIRU",  "Check against Smoothwall IWF/CTIRU SHA-1 lists", 0, 1 },
+	{ HOLT_FV_GAGGLE_RULES,       "gaggle-rules",         "Gaggle DNR Rules",      "Check against Gaggle offline DNR rulesets", 0, 1 },
+	{ HOLT_FV_SOPHOS_SXL4_T14,    "sophos-sxl4-t14",      "Sophos SXL4 T14",       "Check against Sophos SXL4 T14 taxonomy", 0, 1 },
+	{ HOLT_FV_UT1_TOULOUSE,       "ut1-toulouse",         "UT1 Toulouse",          "Check against UT1 Toulouse blocklist feed", 0, 1 },
+	{ HOLT_FV_DNSBL_FEEDS,        "dnsbl-feeds",          "DNSBL Feeds",           "Check against StevenBlack / OISD / Hagezi DNSBL feeds", 0, 1 },
+	{ HOLT_FV_FORCEPOINT,         "forcepoint",           "Forcepoint",            "Check against Forcepoint URL Database", 0, 1 },
+	{ HOLT_FV_AKAMAI_SIA,         "akamai-sia",           "Akamai SIA",            "Check against Akamai Secure Internet Access", 0, 1 },
+	{ HOLT_FV_NETSPARK,           "netspark",             "NetSpark",              "Check against NetSpark dynamic content filter", 0, 1 },
+	{ HOLT_FV_SECURLY_PMATCH,     "securly-pmatch",       "Securly PhraseMatch",   "Check against Securly AES phrase match list", 0, 1 },
+	{ HOLT_FV_GAGGLE_EASYLIST,    "gaggle-easylist",      "Gaggle EasyList",       "Check against Gaggle bundled EasyList engine", 0, 1 },
+	{ HOLT_FV_DNSFILTER_DOH,      "dnsfilter-doh",        "DNSFilter DoH",         "Check against DNSFilter extension DoH blockpage IPs", 0, 1 },
+	{ HOLT_FV_CISCO_UMBRELLA_DOH, "cisco-umbrella-doh",   "Cisco Umbrella DoH",    "Check against Cisco Security for Chromebook Umbrella DoH", 0, 1 },
+	{ HOLT_FV_FORTIGUARD_VRQUERY, "fortiguard-vrquery",   "FortiGuard Video Rating","Check against FortiGuard YouTube vrquery API", 0, 1 }
 };
 
 static int vendor_is_dns(enum holt_filter_vendor id) {
@@ -1051,7 +1066,7 @@ static void cache_write_all_bundle(holt_ctx *h, const char *host,
                                    const holt_filter_result *results, size_t ntarget,
                                    const int *should_cache) {
 	if (!h || !h->app || !h->app->redis || !h->app->redis->ops || !h->app->redis->ops->set) return;
-	char buf[4096];
+	char buf[16384];
 	size_t off = 0;
 	size_t written = 0;
 	for (size_t i = 0; i < ntarget; i++) {
@@ -2182,6 +2197,36 @@ static const char *unconfigured_reason_for_slug(const char *slug) {
 	}
 	if (strcmp(slug, "netsupport") == 0) {
 		return "Needs HOLT_NETSUPPORT_ACCOUNT_ID and HOLT_NETSUPPORT_DEVICE_ID (classroom.cloud getInternetRestrictionsConfig; optional HOLT_NETSUPPORT_REGION); NetSupport School Student filters tabs locally against tutor-pushed lists";
+	}
+	if (strcmp(slug, "ut1-toulouse") == 0) {
+		return "Uses UT1 Toulouse offline feed index files (ut1_*.idx under HOLT_UT1_FEED_DIR or HOLT_FEED_INDEX_DIR)";
+	}
+	if (strcmp(slug, "dnsbl-feeds") == 0) {
+		return "Uses StevenBlack/OISD/Hagezi offline feed index files under HOLT_DNSBL_FEED_DIR or HOLT_FEED_INDEX_DIR";
+	}
+	if (strcmp(slug, "forcepoint") == 0) {
+		return "Needs HOLT_FORCEPOINT_API_KEY + HOLT_FORCEPOINT_ENDPOINT or HOLT_FORCEPOINT_FEED_URL (public sitelookup.forcepoint.com is NXDOMAIN)";
+	}
+	if (strcmp(slug, "akamai-sia") == 0) {
+		return "Needs HOLT_AKAMAI_SIA_HOST and HOLT_AKAMAI_SIA_TOKEN (or HOLT_AKAMAI_SIA_CLIENT_TOKEN)";
+	}
+	if (strcmp(slug, "netspark") == 0) {
+		return "Needs HOLT_NETSPARK_API_KEY (or HOLT_NETSPARK_TOKEN)";
+	}
+	if (strcmp(slug, "securly-pmatch") == 0) {
+		return "Uses Securly AES-encrypted pmatch.json (set HOLT_SECURLY_PMATCH_FILE)";
+	}
+	if (strcmp(slug, "gaggle-easylist") == 0) {
+		return "Uses Gaggle bundled EasyList export (set HOLT_GAGGLE_EASYLIST_FILE)";
+	}
+	if (strcmp(slug, "dnsfilter-doh") == 0) {
+		return "Uses DNSFilter extension DoH resolver (doh.dnsfilter.com) and blockpage IP list";
+	}
+	if (strcmp(slug, "cisco-umbrella-doh") == 0) {
+		return "Uses Cisco Security for Chromebook DoH resolver (doh.umbrella.com)";
+	}
+	if (strcmp(slug, "fortiguard-vrquery") == 0) {
+		return "Uses FortiGuard YouTube video rating API (wsfgd1.fortiguard.net:3400/service/vrquery)";
 	}
 	return "No public API";
 }

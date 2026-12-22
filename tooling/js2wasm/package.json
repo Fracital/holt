@@ -1,0 +1,23 @@
+{
+  "name": "js2wasm",
+  "version": "0.1.0",
+  "description": "OXC-powered JavaScript-to-WebAssembly AOT compiler and AST scope-lifter CLI and ESM library",
+  "type": "module",
+  "main": "./index.mjs",
+  "exports": {
+    ".": "./index.mjs"
+  },
+  "bin": {
+    "js2wasm": "./bin/js2wasm.mjs"
+  },
+  "files": [
+    "bin/",
+    "index.mjs",
+    "wasm/js2wasm.wasm",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "license": "GPL-3.0-only"
+}
