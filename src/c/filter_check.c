@@ -2340,16 +2340,23 @@ int holt_filter_report_to_discord_embed_json(const holt_filter_report *report,
 	}
 	if (append_discord_description(report, out, cap, &pos) != 0) return -1;
 
+	char ts_buf[32];
+	time_t now_t = time(NULL);
+	struct tm tm_utc;
+	gmtime_r(&now_t, &tm_utc);
+	strftime(ts_buf, sizeof(ts_buf), "%Y-%m-%dT%H:%M:%SZ", &tm_utc);
+
 	if (is_ext_scope || is_dns_scope) {
 		const char *scope_param = is_ext_scope ? "extensions" : "dns";
 		return json_append(out, cap, &pos,
 		                   "\",\"fields\":[{\"name\":\"Public API\",\"value\":\"```sh\\ncurl \\\"https://fracit.al/_holt/api/filter/check?url=%s&vendor=%s\\\"\\n```\"},"
 		                   "{\"name\":\"AI Agent Prompt\",\"value\":\"```\\nInstall the holt MCP from github.com/Fracital/holt and pull up results for %s\\n```\"}],"
-		                   "\"footer\":{\"text\":\"%sFilters use default settings \xC2\xB7 %zu/%zu blocked\"}}],"
+		                   "\"footer\":{\"text\":\"%sFilters use default settings \xC2\xB7 %zu/%zu blocked\"},"
+		                   "\"timestamp\":\"%s\"}],"
 		                   "\"components\":[]}",
 		                   host_esc, scope_param, host_esc,
 		                   report->cached ? "Cached \xC2\xB7 " : "",
-		                   report->blocked_count, report->total_count);
+		                   report->blocked_count, report->total_count, ts_buf);
 	}
 
 	if (report->result_count == 1 && report->results[0].slug[0]) {
@@ -2358,20 +2365,22 @@ int holt_filter_report_to_discord_embed_json(const holt_filter_report *report,
 		return json_append(out, cap, &pos,
 		                   "\",\"fields\":[{\"name\":\"Public API\",\"value\":\"```sh\\ncurl \\\"https://fracit.al/_holt/api/filter/check?url=%s&vendor=%s\\\"\\n```\"},"
 		                   "{\"name\":\"AI Agent Prompt\",\"value\":\"```\\nInstall the holt MCP from github.com/Fracital/holt and pull up results for %s\\n```\"}],"
-		                   "\"footer\":{\"text\":\"%sFilters use default settings \xC2\xB7 %zu/%zu blocked\"}}],"
+		                   "\"footer\":{\"text\":\"%sFilters use default settings \xC2\xB7 %zu/%zu blocked\"},"
+		                   "\"timestamp\":\"%s\"}],"
 		                   "\"components\":[]}",
 		                   host_esc, slug_esc, host_esc,
 		                   report->cached ? "Cached \xC2\xB7 " : "",
-		                   report->blocked_count, report->total_count);
+		                   report->blocked_count, report->total_count, ts_buf);
 	}
 	return json_append(out, cap, &pos,
 	                   "\",\"fields\":[{\"name\":\"Public API\",\"value\":\"```sh\\ncurl \\\"https://fracit.al/_holt/api/filter/check?url=%s\\\"\\n```\"},"
 	                   "{\"name\":\"AI Agent Prompt\",\"value\":\"```\\nInstall the holt MCP from github.com/Fracital/holt and pull up results for %s\\n```\"}],"
-	                   "\"footer\":{\"text\":\"%sFilters use default settings \xC2\xB7 %zu/%zu blocked\"}}],"
+	                   "\"footer\":{\"text\":\"%sFilters use default settings \xC2\xB7 %zu/%zu blocked\"},"
+	                   "\"timestamp\":\"%s\"}],"
 	                   "\"components\":[]}",
 	                   host_esc, host_esc,
 	                   report->cached ? "Cached \xC2\xB7 " : "",
-	                   report->blocked_count, report->total_count);
+	                   report->blocked_count, report->total_count, ts_buf);
 }
 
 int holt_filter_bulk_to_discord_embed_json(const holt_filter_bulk_report *bulk,

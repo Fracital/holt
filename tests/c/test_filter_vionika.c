@@ -1,6 +1,6 @@
 /*
  * tests/c/test_filter_vionika.c - Unit tests for Vionika Web Filter probe.
- * Network-free: exercises 57-entry category table, parser, and registration.
+ * Network-free: exercises 66-entry category table, parser, and registration.
  */
 #include "test.h"
 #include "filter_probe_vionika.h"
@@ -9,7 +9,7 @@
 #include <string.h>
 
 static void test_vionika_table_and_parse(void) {
-	CHECK_EQ(holt_fp_vionika_cat_count(), 57);
+	CHECK_EQ(holt_fp_vionika_cat_count(), 66);
 	CHECK_STR(holt_fp_vionika_cat_name(1), "Video & Streaming");
 	CHECK_STR(holt_fp_vionika_cat_name(11), "Education");
 	CHECK_STR(holt_fp_vionika_cat_name(1003), "Finance & Banking");
