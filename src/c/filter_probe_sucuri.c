@@ -2,6 +2,7 @@
  * src/c/filter_probe_sucuri.c - Sucuri SiteCheck v3 URL probe.
  */
 #include "filter_probe_sucuri.h"
+#include "holt/filter_creds.h"
 #include "internal.h"
 
 #include <ctype.h>
@@ -70,7 +71,7 @@ static const char *sc_find_object_key(const char *obj, const char *key) {
 int holt_fp_sucuri_build_url(const char *host, char *url_out, size_t cap) {
 	if (!host || !host[0] || !url_out || cap == 0 || !sc_is_safe_host(host)) return -1;
 
-	const char *endpoint = getenv("HOLT_SUCURI_ENDPOINT");
+	const char *endpoint = holt_cred_get("HOLT_SUCURI_ENDPOINT");
 	if (!endpoint || !endpoint[0]) endpoint = HOLT_SUCURI_ENDPOINT;
 
 	int un = snprintf(url_out, cap, "%s?scan=%s", endpoint, host);

@@ -30,6 +30,7 @@
  * reports Prisma Browser as unconfigured.
  */
 #include "filter_probe_prisma.h"
+#include "holt/filter_creds.h"
 #include "filter_probe_urlguard.h"
 #include "internal.h"
 
@@ -51,9 +52,9 @@
 #define PRISMA_USER_AGENT         "holt-prisma-auf/1.0"
 
 int holt_fp_prisma_is_configured(void) {
-	const char *jwt = getenv("HOLT_PRISMA_AUF_JWT");
+	const char *jwt = holt_cred_get("HOLT_PRISMA_AUF_JWT");
 	if (jwt && jwt[0]) return 1;
-	const char *key = getenv("HOLT_PRISMA_AUF_KEY");
+	const char *key = holt_cred_get("HOLT_PRISMA_AUF_KEY");
 	if (key && key[0]) return 1;
 	return 0;
 }
@@ -521,12 +522,12 @@ int holt_fp_prisma_probe_check(void *ud, const holt_filter_vendor_info *vendor,
 	if (!host || !host[0] || !out) return -1;
 
 	char jwt_buf[4096];
-	const char *env_jwt = getenv("HOLT_PRISMA_AUF_JWT");
+	const char *env_jwt = holt_cred_get("HOLT_PRISMA_AUF_JWT");
 	if (env_jwt && env_jwt[0]) {
 		int n = snprintf(jwt_buf, sizeof(jwt_buf), "%s", env_jwt);
 		if (n <= 0 || (size_t)n >= sizeof(jwt_buf)) return -1;
 	} else {
-		const char *env_key = getenv("HOLT_PRISMA_AUF_KEY");
+		const char *env_key = holt_cred_get("HOLT_PRISMA_AUF_KEY");
 		if (!env_key || !env_key[0]) return -1;
 		if (holt_fp_prisma_mint_auf_jwt(env_key, (int64_t)time(NULL),
 		                                jwt_buf, sizeof(jwt_buf)) != 0) {
@@ -534,7 +535,7 @@ int holt_fp_prisma_probe_check(void *ud, const holt_filter_vendor_info *vendor,
 		}
 	}
 
-	const char *base = getenv("HOLT_PRISMA_AUF_URL");
+	const char *base = holt_cred_get("HOLT_PRISMA_AUF_URL");
 	if (!base || !base[0]) base = HOLT_PRISMA_DEFAULT_AUF_URL;
 	if (!holt_fp_urlguard_check_https_url_impl(base)) {
 		holt_secure_zero(jwt_buf, sizeof(jwt_buf));

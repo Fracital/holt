@@ -11,6 +11,7 @@
  *   - Empty categories and domain_grey == false -> HOLT_VERDICT_UNKNOWN
  */
 #include "filter_probe_bitdefender.h"
+#include "holt/filter_creds.h"
 #include "internal.h"
 
 #include <ctype.h>
@@ -358,7 +359,7 @@ int holt_fp_bitdefender_probe_check(void *ud, const holt_filter_vendor_info *ven
 
 	snprintf(out->source, sizeof(out->source), "%s", HOLT_BITDEFENDER_SOURCE);
 
-	const char *endpoint = getenv("HOLT_BITDEFENDER_ENDPOINT");
+	const char *endpoint = holt_cred_get("HOLT_BITDEFENDER_ENDPOINT");
 	if (!endpoint || !endpoint[0]) endpoint = HOLT_BITDEFENDER_ENDPOINT;
 
 	char url[512];

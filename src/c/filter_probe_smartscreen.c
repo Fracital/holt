@@ -5,6 +5,7 @@
  * (bkbeeeffjjeopflfhgeknacdieedcoml/libs/PatentHash.js).
  */
 #include "filter_probe_smartscreen.h"
+#include "holt/filter_creds.h"
 #include "internal.h"
 
 #include <ctype.h>
@@ -194,7 +195,7 @@ int holt_fp_smartscreen_probe_check(void *ud, const holt_filter_vendor_info *ven
 
 	snprintf(out->source, sizeof(out->source), "%s", HOLT_SMARTSCREEN_SOURCE);
 
-	const char *endpoint = getenv("HOLT_SMARTSCREEN_ENDPOINT");
+	const char *endpoint = holt_cred_get("HOLT_SMARTSCREEN_ENDPOINT");
 	if (!endpoint || !endpoint[0]) endpoint = HOLT_SMARTSCREEN_ENDPOINT;
 
 	char payload[512];

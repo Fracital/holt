@@ -45,6 +45,7 @@
  * provider so holt reports Zscaler as unconfigured.
  */
 #include "filter_probe_zscaler.h"
+#include "holt/filter_creds.h"
 #include "filter_probe_urlguard.h"
 #include "internal.h"
 
@@ -562,9 +563,9 @@ void holt_fp_zscaler_token_cache_free(void) {
 }
 
 int holt_fp_zscaler_is_configured(void) {
-	const char *tenant = getenv("HOLT_ZSCALER_TENANT");
-	const char *cid = getenv("HOLT_ZSCALER_CLIENT_ID");
-	const char *csec = getenv("HOLT_ZSCALER_CLIENT_SECRET");
+	const char *tenant = holt_cred_get("HOLT_ZSCALER_TENANT");
+	const char *cid = holt_cred_get("HOLT_ZSCALER_CLIENT_ID");
+	const char *csec = holt_cred_get("HOLT_ZSCALER_CLIENT_SECRET");
 	return (tenant && tenant[0] && cid && cid[0] && csec && csec[0]) ? 1 : 0;
 }
 
@@ -1281,7 +1282,7 @@ static int zs_get_token(const char *tenant, const char *cid, const char *csec,
 }
 
 static int zs_build_api_url(const char *path, char *out, size_t cap) {
-	const char *base = getenv("HOLT_ZSCALER_API_BASE");
+	const char *base = holt_cred_get("HOLT_ZSCALER_API_BASE");
 	if (!base || !base[0]) base = HOLT_ZSCALER_DEFAULT_API_BASE;
 	if (!holt_fp_urlguard_check_https_url_impl(base)) return -1;
 	size_t blen = strlen(base);
@@ -1333,9 +1334,9 @@ int holt_fp_zscaler_probe_check(void *ud, const holt_filter_vendor_info *vendor,
 	(void)canonical_url;
 	if (!host || !out || !zs_is_safe_host(host, strlen(host))) return -1;
 
-	const char *tenant = getenv("HOLT_ZSCALER_TENANT");
-	const char *cid = getenv("HOLT_ZSCALER_CLIENT_ID");
-	const char *csec = getenv("HOLT_ZSCALER_CLIENT_SECRET");
+	const char *tenant = holt_cred_get("HOLT_ZSCALER_TENANT");
+	const char *cid = holt_cred_get("HOLT_ZSCALER_CLIENT_ID");
+	const char *csec = holt_cred_get("HOLT_ZSCALER_CLIENT_SECRET");
 	if (!tenant || !tenant[0] || !cid || !cid[0] || !csec || !csec[0]) {
 		out->verdict = HOLT_VERDICT_UNKNOWN;
 		snprintf(out->category, sizeof(out->category),

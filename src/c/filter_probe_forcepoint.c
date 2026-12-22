@@ -2,6 +2,7 @@
  * src/c/filter_probe_forcepoint.c - Forcepoint URL Database category lookup probe.
  */
 #include "filter_probe_forcepoint.h"
+#include "holt/filter_creds.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -13,10 +14,10 @@
 #endif
 
 int holt_fp_forcepoint_is_configured(void) {
-	const char *feed = getenv("HOLT_FORCEPOINT_FEED_URL");
+	const char *feed = holt_cred_get("HOLT_FORCEPOINT_FEED_URL");
 	if (feed && feed[0]) return 1;
-	const char *key = getenv("HOLT_FORCEPOINT_API_KEY");
-	const char *ep = getenv("HOLT_FORCEPOINT_ENDPOINT");
+	const char *key = holt_cred_get("HOLT_FORCEPOINT_API_KEY");
+	const char *ep = holt_cred_get("HOLT_FORCEPOINT_ENDPOINT");
 	return (key && key[0] && ep && ep[0]) ? 1 : 0;
 }
 
@@ -221,9 +222,9 @@ int holt_fp_forcepoint_check(void *ud, const holt_filter_vendor_info *vendor,
 		return -1;
 	}
 #ifdef HOLT_HAVE_CURL
-	const char *ep = getenv("HOLT_FORCEPOINT_FEED_URL");
-	if (!ep || !ep[0]) ep = getenv("HOLT_FORCEPOINT_ENDPOINT");
-	const char *key = getenv("HOLT_FORCEPOINT_API_KEY");
+	const char *ep = holt_cred_get("HOLT_FORCEPOINT_FEED_URL");
+	if (!ep || !ep[0]) ep = holt_cred_get("HOLT_FORCEPOINT_ENDPOINT");
+	const char *key = holt_cred_get("HOLT_FORCEPOINT_API_KEY");
 	char url[768];
 	int n = snprintf(url, sizeof(url), "%s?host=%s", ep, host);
 	if (n <= 0 || (size_t)n >= sizeof(url)) return -1;

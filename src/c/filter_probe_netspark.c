@@ -2,6 +2,7 @@
  * src/c/filter_probe_netspark.c - NetSpark dynamic content filtering probe.
  */
 #include "filter_probe_netspark.h"
+#include "holt/filter_creds.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -13,8 +14,8 @@
 #endif
 
 int holt_fp_netspark_is_configured(void) {
-	const char *key = getenv("HOLT_NETSPARK_API_KEY");
-	const char *tok = getenv("HOLT_NETSPARK_TOKEN");
+	const char *key = holt_cred_get("HOLT_NETSPARK_API_KEY");
+	const char *tok = holt_cred_get("HOLT_NETSPARK_TOKEN");
 	return ((key && key[0]) || (tok && tok[0])) ? 1 : 0;
 }
 
@@ -160,10 +161,10 @@ int holt_fp_netspark_check(void *ud, const holt_filter_vendor_info *vendor,
 		return -1;
 	}
 #ifdef HOLT_HAVE_CURL
-	const char *ep = getenv("HOLT_NETSPARK_ENDPOINT");
+	const char *ep = holt_cred_get("HOLT_NETSPARK_ENDPOINT");
 	if (!ep || !ep[0]) ep = HOLT_NETSPARK_DEFAULT_ENDPOINT;
-	const char *key = getenv("HOLT_NETSPARK_API_KEY");
-	if (!key || !key[0]) key = getenv("HOLT_NETSPARK_TOKEN");
+	const char *key = holt_cred_get("HOLT_NETSPARK_API_KEY");
+	if (!key || !key[0]) key = holt_cred_get("HOLT_NETSPARK_TOKEN");
 	char url[768];
 	int n = snprintf(url, sizeof(url), "%s?url=https://%s/", ep, host);
 	if (n <= 0 || (size_t)n >= sizeof(url)) return -1;

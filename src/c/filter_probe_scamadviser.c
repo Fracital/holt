@@ -2,6 +2,7 @@
  * src/c/filter_probe_scamadviser.c - ScamAdviser trust-score HTML probe.
  */
 #include "filter_probe_scamadviser.h"
+#include "holt/filter_creds.h"
 #include "internal.h"
 
 #include <ctype.h>
@@ -72,7 +73,7 @@ static const char *sa_skip_delim(const char *p, const char *end) {
 int holt_fp_scamadviser_build_url(const char *host, char *url_out, size_t cap) {
 	if (!host || !host[0] || !url_out || cap == 0 || !sa_is_safe_host(host)) return -1;
 
-	const char *endpoint = getenv("HOLT_SCAMADVISER_ENDPOINT");
+	const char *endpoint = holt_cred_get("HOLT_SCAMADVISER_ENDPOINT");
 	if (!endpoint || !endpoint[0]) endpoint = HOLT_SCAMADVISER_ENDPOINT;
 
 	int n = snprintf(url_out, cap, "%s/%s", endpoint, host);

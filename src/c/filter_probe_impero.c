@@ -13,6 +13,7 @@
  * returns 1 without registering a provider so holt reports Impero as unconfigured.
  */
 #include "filter_probe_impero.h"
+#include "holt/filter_creds.h"
 #include "filter_probe_urlguard.h"
 #include "internal.h"
 
@@ -53,10 +54,10 @@ void holt_fp_impero_cache_free(void) {
 }
 
 int holt_fp_impero_is_configured(void) {
-	const char *twin_json = getenv("HOLT_IMPERO_TWIN_JSON");
+	const char *twin_json = holt_cred_get("HOLT_IMPERO_TWIN_JSON");
 	if (twin_json && twin_json[0]) return 1;
-	const char *school = getenv("HOLT_IMPERO_SCHOOL_CODE");
-	const char *user = getenv("HOLT_IMPERO_USERNAME");
+	const char *school = holt_cred_get("HOLT_IMPERO_SCHOOL_CODE");
+	const char *user = holt_cred_get("HOLT_IMPERO_USERNAME");
 	return (school && school[0] && user && user[0]) ? 1 : 0;
 }
 
@@ -467,7 +468,7 @@ static int impero_http_request(const char *method, const char *url, const char *
 	hdrs = curl_slist_append(hdrs, "Accept: application/json");
 	char auth_hdr[256] = { 0 };
 	if (with_backdrop_auth) {
-		const char *client_tok = getenv(HOLT_IMPERO_CLIENT_TOKEN_ENV);
+		const char *client_tok = holt_cred_get(HOLT_IMPERO_CLIENT_TOKEN_ENV);
 		if (!client_tok || !client_tok[0]) {
 			client_tok = HOLT_IMPERO_CLIENT_TOKEN;
 		}
@@ -781,7 +782,7 @@ int holt_fp_impero_probe_check(void *ud, const holt_filter_vendor_info *vendor,
 	}
 
 	/* Mode 1: Direct Backdrop twin JSON override via HOLT_IMPERO_TWIN_JSON. */
-	const char *twin_json = getenv("HOLT_IMPERO_TWIN_JSON");
+	const char *twin_json = holt_cred_get("HOLT_IMPERO_TWIN_JSON");
 	if (twin_json && twin_json[0]) {
 		holt_impero_twin twin;
 		if (holt_fp_impero_parse_twin(twin_json, strlen(twin_json), &twin) != 0) {
@@ -792,8 +793,8 @@ int holt_fp_impero_probe_check(void *ud, const holt_filter_vendor_info *vendor,
 	}
 
 	/* Mode 2: Live Backdrop tenant login + WebSocket hub twin. */
-	const char *school = getenv("HOLT_IMPERO_SCHOOL_CODE");
-	const char *user = getenv("HOLT_IMPERO_USERNAME");
+	const char *school = holt_cred_get("HOLT_IMPERO_SCHOOL_CODE");
+	const char *user = holt_cred_get("HOLT_IMPERO_USERNAME");
 	if (!school || !school[0] || !user || !user[0]) {
 		out->verdict = HOLT_VERDICT_UNKNOWN;
 		snprintf(out->category, sizeof(out->category),
@@ -802,8 +803,8 @@ int holt_fp_impero_probe_check(void *ud, const holt_filter_vendor_info *vendor,
 	}
 
 #ifdef HOLT_HAVE_CURL
-	const char *access_code = getenv("HOLT_IMPERO_ACCESS_CODE");
-	const char *device_id = getenv("HOLT_IMPERO_DEVICE_ID");
+	const char *access_code = holt_cred_get("HOLT_IMPERO_ACCESS_CODE");
+	const char *device_id = holt_cred_get("HOLT_IMPERO_DEVICE_ID");
 	if (!device_id || !device_id[0]) device_id = IMPERO_DEFAULT_DEVICE_ID;
 
 	holt_impero_twin twin;
@@ -828,7 +829,7 @@ int holt_fp_impero_register(holt_filter_engine *eng) {
 		return 1;
 	}
 #ifndef HOLT_HAVE_CURL
-	const char *twin_json = getenv("HOLT_IMPERO_TWIN_JSON");
+	const char *twin_json = holt_cred_get("HOLT_IMPERO_TWIN_JSON");
 	if (!twin_json || !twin_json[0]) {
 		return 1;
 	}

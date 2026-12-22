@@ -9,6 +9,7 @@
  * phishing domains.
  */
 #include "filter_probe_sinkingyachts.h"
+#include "holt/filter_creds.h"
 #include "internal.h"
 
 #include <ctype.h>
@@ -32,7 +33,7 @@ static int sy_is_safe_host(const char *host) {
 int holt_fp_sinkingyachts_build_url(const char *host, char *url_out, size_t cap) {
 	if (!host || !host[0] || !url_out || cap == 0 || !sy_is_safe_host(host)) return -1;
 
-	const char *endpoint = getenv("HOLT_SINKINGYACHTS_ENDPOINT");
+	const char *endpoint = holt_cred_get("HOLT_SINKINGYACHTS_ENDPOINT");
 	if (!endpoint || !endpoint[0]) endpoint = HOLT_SINKINGYACHTS_ENDPOINT;
 
 	int n = snprintf(url_out, cap, "%s/%s", endpoint, host);
@@ -103,7 +104,7 @@ int holt_fp_sinkingyachts_check(void *ud, const holt_filter_vendor_info *vendor,
 	if (holt_fp_sinkingyachts_build_url(host, url, sizeof(url)) != 0) return -1;
 
 	/* The API asks callers to say who they are. It is optional on REST. */
-	const char *identity = getenv("HOLT_SINKINGYACHTS_IDENTITY");
+	const char *identity = holt_cred_get("HOLT_SINKINGYACHTS_IDENTITY");
 	if (!identity || !identity[0]) identity = HOLT_SINKINGYACHTS_IDENTITY;
 
 	CURL *curl = curl_easy_init();

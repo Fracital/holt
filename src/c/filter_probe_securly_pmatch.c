@@ -2,6 +2,7 @@
  * src/c/filter_probe_securly_pmatch.c - Securly AES-encrypted phrase match list probe.
  */
 #include "filter_probe_securly_pmatch.h"
+#include "holt/filter_creds.h"
 
 #include <ctype.h>
 #include <stdint.h>
@@ -170,7 +171,7 @@ int holt_fp_securly_pmatch_check(void *ud, const holt_filter_vendor_info *vendor
 	(void)vendor;
 	if (!out) return -1;
 	snprintf(out->source, sizeof(out->source), "%s", HOLT_SECURLY_PMATCH_SOURCE);
-	const char *fpath = getenv("HOLT_SECURLY_PMATCH_FILE");
+	const char *fpath = holt_cred_get("HOLT_SECURLY_PMATCH_FILE");
 	if (!fpath || !fpath[0]) {
 		out->verdict = HOLT_VERDICT_UNKNOWN;
 		snprintf(out->category, sizeof(out->category), "PhraseMatch list not staged");

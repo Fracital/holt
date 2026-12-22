@@ -10,6 +10,7 @@
  * Unmapped IDs are reported as "Vionika category <id>".
  */
 #include "filter_probe_vionika.h"
+#include "holt/filter_creds.h"
 #include "internal.h"
 
 #include <ctype.h>
@@ -285,9 +286,9 @@ int holt_fp_vionika_probe_check(void *ud, const holt_filter_vendor_info *vendor,
 
 	snprintf(out->source, sizeof(out->source), "%s", HOLT_VIONIKA_SOURCE);
 
-	const char *endpoint = getenv("HOLT_VIONIKA_ENDPOINT");
+	const char *endpoint = holt_cred_get("HOLT_VIONIKA_ENDPOINT");
 	if (!endpoint || !endpoint[0]) endpoint = HOLT_VIONIKA_ENDPOINT;
-	const char *key = getenv(HOLT_VIONIKA_KEY_ENV);
+	const char *key = holt_cred_get(HOLT_VIONIKA_KEY_ENV);
 	if (!key || !key[0]) key = HOLT_VIONIKA_DEFAULT_KEY;
 
 	char key_esc[256];

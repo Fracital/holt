@@ -2,6 +2,7 @@
  * src/c/filter_probe_wot.c - WOT (Web of Trust) URL classification probe.
  */
 #include "filter_probe_wot.h"
+#include "holt/filter_creds.h"
 #include "internal.h"
 
 #include <ctype.h>
@@ -446,7 +447,7 @@ int holt_fp_wot_probe_check(void *ud, const holt_filter_vendor_info *vendor,
 	rb.len = 0;
 	rb.data[0] = '\0';
 
-	const char *endpoint = getenv("HOLT_WOT_SCORE_URL");
+	const char *endpoint = holt_cred_get("HOLT_WOT_SCORE_URL");
 	if (!endpoint || !endpoint[0]) endpoint = HOLT_WOT_SCORE_URL;
 
 	curl_easy_setopt(curl, CURLOPT_URL, endpoint);

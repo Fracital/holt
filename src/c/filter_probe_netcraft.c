@@ -2,6 +2,7 @@
  * src/c/filter_probe_netcraft.c - Netcraft Extension v4 risk-rating URL probe.
  */
 #include "filter_probe_netcraft.h"
+#include "holt/filter_creds.h"
 #include "internal.h"
 
 #include <ctype.h>
@@ -34,7 +35,7 @@ int holt_fp_netcraft_build_url(const char *host, char *url_out, size_t cap) {
 	int bn = holt_b64url_encode((const uint8_t *)scheme_host, (size_t)sn, b64, sizeof(b64));
 	if (bn <= 0) return -1;
 
-	const char *endpoint = getenv("HOLT_NETCRAFT_ENDPOINT");
+	const char *endpoint = holt_cred_get("HOLT_NETCRAFT_ENDPOINT");
 	if (!endpoint || !endpoint[0]) endpoint = HOLT_NETCRAFT_ENDPOINT;
 
 	int un = snprintf(url_out, cap, "%s/%s/dodns/info", endpoint, b64);

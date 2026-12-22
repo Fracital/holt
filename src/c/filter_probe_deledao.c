@@ -17,6 +17,7 @@
  *     Evaluates all IDs in "Cats" against the K-12 policy table.
  */
 #include "filter_probe_deledao.h"
+#include "holt/filter_creds.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -268,7 +269,7 @@ int holt_fp_deledao_probe_check(void *ud, const holt_filter_vendor_info *vendor,
 	/* HOLT_DELEDAO_DEFAULT_AUTH is a vendor-wide public API key shared by all
 	 * Deledao deployments (verified 2026-12-20 across shayderrr/idk,
 	 * zaka13alt/zakalinkbot, and Sablinova/Sablinova-Cogs), not a per-tenant secret. */
-	const char *auth = getenv("HOLT_DELEDAO_AUTH");
+	const char *auth = holt_cred_get("HOLT_DELEDAO_AUTH");
 	if (!auth || !auth[0]) auth = HOLT_DELEDAO_DEFAULT_AUTH;
 	if (!dl_host_is_safe_json(auth)) {
 		out->verdict = HOLT_VERDICT_ERROR;

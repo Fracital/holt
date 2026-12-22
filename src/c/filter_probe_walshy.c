@@ -10,6 +10,7 @@
  * "discord".
  */
 #include "filter_probe_walshy.h"
+#include "holt/filter_creds.h"
 #include "internal.h"
 
 #include <ctype.h>
@@ -163,7 +164,7 @@ int holt_fp_walshy_check(void *ud, const holt_filter_vendor_info *vendor,
 
 	snprintf(out->source, sizeof(out->source), "%s", HOLT_WALSHY_SOURCE);
 
-	const char *endpoint = getenv("HOLT_WALSHY_ENDPOINT");
+	const char *endpoint = holt_cred_get("HOLT_WALSHY_ENDPOINT");
 	if (!endpoint || !endpoint[0]) endpoint = HOLT_WALSHY_ENDPOINT;
 
 	char req_body[512];

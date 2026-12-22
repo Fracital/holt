@@ -11,6 +11,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "filter_probe_deledao.h"
+#include "holt/filter_creds.h"
 #include "filter_probe_hapara.h"
 #include "filter_probe_urlguard.h"
 
@@ -36,7 +37,7 @@
 #define HP_WHITELIST_MAX_PAT_LEN 256u
 
 int holt_fp_hapara_is_configured(void) {
-	const char *email = getenv("HOLT_HAPARA_EMAIL");
+	const char *email = holt_cred_get("HOLT_HAPARA_EMAIL");
 	return (email && email[0]) ? 1 : 0;
 }
 
@@ -885,7 +886,7 @@ static int hp_http_post_json(const char *url, const char *body, char *out, size_
 }
 
 static int hp_api_base(char *out, size_t cap) {
-	const char *env = getenv("HOLT_HAPARA_API_BASE");
+	const char *env = holt_cred_get("HOLT_HAPARA_API_BASE");
 	const char *base = (env && env[0]) ? env : HOLT_HAPARA_DEFAULT_API_BASE;
 	size_t n = strlen(base);
 	while (n > 0 && base[n - 1u] == '/') n--;
@@ -906,7 +907,7 @@ int holt_fp_hapara_probe_check(void *ud, const holt_filter_vendor_info *vendor,
 
 	/* Default zero-key path: Hapara Filter is white-labeled Deledao and queries
 	 * cc.deledao.com/GetCategory with the vendor-global demo constant. */
-	const char *email = getenv("HOLT_HAPARA_EMAIL");
+	const char *email = holt_cred_get("HOLT_HAPARA_EMAIL");
 	if (!email || !email[0]) {
 		int rc = holt_fp_deledao_probe_check(ud, vendor, canonical_url, host, out);
 		if (rc != 0) {

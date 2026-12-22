@@ -3,6 +3,7 @@
  * (StevenBlack hosts, OISD, Hagezi) backed by filter_feed_index.c.
  */
 #include "filter_probe_dnsbl_feeds.h"
+#include "holt/filter_creds.h"
 #include "filter_feed_index.h"
 
 #include <ctype.h>
@@ -126,8 +127,8 @@ int holt_fp_dnsbl_feeds_check(void *ud, const holt_filter_vendor_info *vendor,
 	(void)ud;
 	(void)vendor;
 	(void)canonical_url;
-	const char *dir = getenv("HOLT_DNSBL_FEED_DIR");
-	if (!dir || !dir[0]) dir = getenv(HOLT_FEED_INDEX_ENV_DIR);
+	const char *dir = holt_cred_get("HOLT_DNSBL_FEED_DIR");
+	if (!dir || !dir[0]) dir = holt_cred_get(HOLT_FEED_INDEX_ENV_DIR);
 	if (!dir || !dir[0]) dir = HOLT_FEED_INDEX_DEFAULT_DIR;
 	return holt_fp_dnsbl_feeds_check_dir(dir, host, out);
 }

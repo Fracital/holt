@@ -3,6 +3,7 @@
  * category lookup probe.
  */
 #include "filter_probe_akamai_sia.h"
+#include "holt/filter_creds.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -14,9 +15,9 @@
 #endif
 
 int holt_fp_akamai_sia_is_configured(void) {
-	const char *host = getenv("HOLT_AKAMAI_SIA_HOST");
-	const char *tok = getenv("HOLT_AKAMAI_SIA_TOKEN");
-	const char *ctok = getenv("HOLT_AKAMAI_SIA_CLIENT_TOKEN");
+	const char *host = holt_cred_get("HOLT_AKAMAI_SIA_HOST");
+	const char *tok = holt_cred_get("HOLT_AKAMAI_SIA_TOKEN");
+	const char *ctok = holt_cred_get("HOLT_AKAMAI_SIA_CLIENT_TOKEN");
 	return (host && host[0] && ((tok && tok[0]) || (ctok && ctok[0]))) ? 1 : 0;
 }
 
@@ -173,9 +174,9 @@ int holt_fp_akamai_sia_check(void *ud, const holt_filter_vendor_info *vendor,
 		return -1;
 	}
 #ifdef HOLT_HAVE_CURL
-	const char *api_host = getenv("HOLT_AKAMAI_SIA_HOST");
-	const char *tok = getenv("HOLT_AKAMAI_SIA_TOKEN");
-	if (!tok || !tok[0]) tok = getenv("HOLT_AKAMAI_SIA_CLIENT_TOKEN");
+	const char *api_host = holt_cred_get("HOLT_AKAMAI_SIA_HOST");
+	const char *tok = holt_cred_get("HOLT_AKAMAI_SIA_TOKEN");
+	if (!tok || !tok[0]) tok = holt_cred_get("HOLT_AKAMAI_SIA_CLIENT_TOKEN");
 	char url[768];
 	int n = snprintf(url, sizeof(url), "https://%s/etp-report/v3/domains/%s", api_host, host);
 	if (n <= 0 || (size_t)n >= sizeof(url)) return -1;

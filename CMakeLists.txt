@@ -89,6 +89,7 @@ set(HOLT_CORE_SOURCES
   src/c/domain_gate.c
   src/c/embed_policy.c
   src/c/filter_check.c
+  src/c/filter_creds.c
   src/c/filter_feed_index.c
   src/c/filter_probes.c
   src/c/filter_probe_avast.c
@@ -293,6 +294,7 @@ if(HOLT_BUILD_TESTS)
     test_filter_cisco_umbrella_doh
     test_filter_fortiguard_vrquery
     test_c_backend_v2
+    test_filter_creds
     test_filter_catalog_consistency
     test_hw_shm_contract
     test_filter_settle

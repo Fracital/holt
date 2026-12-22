@@ -2,6 +2,7 @@
  * src/c/filter_probe_fortiguard_vrquery.c - FortiGuard YouTube Video Rating API probe.
  */
 #include "filter_probe_fortiguard_vrquery.h"
+#include "holt/filter_creds.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -21,7 +22,7 @@ static int valid_yt_id(const char *vid) {
 int holt_fp_fortiguard_vrquery_build_url(const char *video_id, const char *cltkey,
                                          char *url_out, size_t cap) {
 	if (!valid_yt_id(video_id) || !url_out || cap == 0) return -1;
-	const char *base = getenv("HOLT_FORTIGUARD_VRQUERY_URL");
+	const char *base = holt_cred_get("HOLT_FORTIGUARD_VRQUERY_URL");
 	if (!base || !base[0]) base = HOLT_FORTIGUARD_VRQUERY_URL;
 	const char *key = (cltkey && cltkey[0]) ? cltkey : "";
 	int n = snprintf(url_out, cap,

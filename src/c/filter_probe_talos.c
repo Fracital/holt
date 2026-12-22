@@ -2,6 +2,7 @@
  * src/c/filter_probe_talos.c - Cisco Talos Intelligence public AUP category probe.
  */
 #include "filter_probe_talos.h"
+#include "holt/filter_creds.h"
 #include "internal.h"
 
 #include <ctype.h>
@@ -177,7 +178,7 @@ int holt_fp_talos_probe_check(void *ud, const holt_filter_vendor_info *vendor,
 
 	snprintf(out->source, sizeof(out->source), "%s", HOLT_TALOS_SOURCE);
 
-	const char *endpoint = getenv("HOLT_TALOS_ENDPOINT");
+	const char *endpoint = holt_cred_get("HOLT_TALOS_ENDPOINT");
 	if (!endpoint || !endpoint[0]) endpoint = HOLT_TALOS_ENDPOINT;
 
 	char url[512];

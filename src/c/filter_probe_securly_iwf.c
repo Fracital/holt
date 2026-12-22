@@ -2,6 +2,7 @@
  * src/c/filter_probe_securly_iwf.c - Securly IWF SHA-1 blocklist probe.
  */
 #include "filter_probe_securly_iwf.h"
+#include "holt/filter_creds.h"
 #include "filter_probe_securly_non_cipa.h"
 
 #include <stdio.h>
@@ -42,7 +43,7 @@ int holt_fp_securly_iwf_check(void *ud, const holt_filter_vendor_info *vendor,
 	(void)canonical_url;
 	if (!host || !out) return -1;
 	snprintf(out->source, sizeof(out->source), "%s", HOLT_SECURLY_IWF_SOURCE);
-	const char *fpath = getenv("HOLT_SECURLY_IWF_FILE");
+	const char *fpath = holt_cred_get("HOLT_SECURLY_IWF_FILE");
 	if (!fpath || !fpath[0]) {
 		out->verdict = HOLT_VERDICT_UNKNOWN;
 		snprintf(out->category, sizeof(out->category), "IWF list not staged");

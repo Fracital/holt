@@ -187,3 +187,43 @@ Production `edge` currently runs with `HOLT_C_BACKEND_V2` unset (`0`), so `/_hol
      ```
   2. Restart `abulxt-edge-wisp.service` via `hw_service_control(service="abulxt-edge-wisp.service", action="restart", validateFirst=false)`.
   3. Confirm `curl -sS -w " [HTTP %{http_code}]\n" https://fracit.al/_holt/api/c-backend/status` returns `403 {"code":"unlicensed","error":"unlicensed"}`.
+
+## 9. Edge platform licensing config gap and fix
+
+On `edge`, `GET /<platform>/_holt/api/account/profile` and `GET /<platform>/_holt/api/byod/resolve` return `403 {"code":"unlicensed","error":"unlicensed"}` and `GET /embed?platform=systemya` returns `404 unknown platform`. This is a config gap on `edge`, not a bug in `c_backend_v2.c`.
+
+### Why it happens
+
+- `edge:/etc/holywisp/sites-available/fracital.conf:29` mounts bare `use holt;` with no `config=<path>` argument.
+- `edge:/etc/holywisp/fracital.env` sets `HOLT_LICENSE` (Fracital's client license token), `HOLT_ORIGIN`, `HOLT_HOOK_SECRET`, `HOLT_HOOK_PORT`, `HOLT_C_BACKEND_V2=1`, and `HOLT_CREDENTIALS_FILE=/etc/holywisp/holt-credentials.env`, but does not set `HOLT_CONFIG_JSON`, `HOLT_LICENSE_SECRET`, `HOLT_SESSION_SECRET`, or `HOLT_LICENSING`.
+- Because `apply_host_arg()` (`src/c/hw_module.c:565-610`) starts from `holt_config_defaults()`, `cfg->licensing_enabled` stays `1`, `cfg->platform_count` stays `0`, and `cfg->license_secret` stays empty. Every `/<platform>/_holt/*` route runs `holt_check_license()` first and fails with `403 unlicensed`, and `/embed?platform=<id>` cannot match any platform.
+
+### Exact fix (requires a real platform config file first)
+
+`HOLT_LICENSE` / `X-Holt-License` tokens can only verify once a platform config JSON exists with the real platform list and signing secrets. Without that file, setting `HOLT_LICENSE` alone has no effect.
+
+1. Create `edge:/etc/holywisp/holt.json` (owned `abulxt-wisp:abulxt-wisp`, mode `0600`) with the real signing secrets and platform entries read by `load_config_json_file()` (`src/c/hw_module.c:483-563`):
+   ```json
+   {
+     "licensing": true,
+     "license_secret": "<real HS256 license secret, >=32 bytes>",
+     "session_secret": "<real HS256 session secret, >=32 bytes>",
+     "byod_token": "<real X-BYOD-Token shared secret>",
+     "public_origin": "https://fracit.al",
+     "platforms": [
+       {
+         "id": "fracital",
+         "name": "Fracital",
+         "identityNamespace": "fracital",
+         "trusted": true,
+         "chat": true
+       }
+     ]
+   }
+   ```
+   Add each licensed partner platform (such as `systemya`) to `platforms[]` with its `id`, `name`, `identityNamespace`, `trusted`, and `chat` flags (plus optional `defaultGuild`, `issuer`, `secret`, `hookSecret`, and link URLs).
+2. Wire the config path in either (or both) of:
+   - `edge:/etc/holywisp/fracital.env`: add `HOLT_CONFIG_JSON=/etc/holywisp/holt.json` (optionally also `HOLT_LICENSE_SECRET`, `HOLT_SESSION_SECRET`, `HOLT_BYOD_TOKEN` as env overrides).
+   - `edge:/etc/holywisp/sites-available/fracital.conf:29`: change `use holt;` to `use holt config=/etc/holywisp/holt.json;`.
+3. Validate with `hw_config_test` and restart `abulxt-edge-wisp.service` via `hw_service_control`.
+4. Verify with a real `X-Holt-License` token for a configured platform: `GET /<platform>/_holt/api/account/profile` returns `401 {"error":"Sign in to continue."}` without a Bearer session (instead of `403 unlicensed`), and `GET /embed?platform=<id>` enforces `403` without `license=` and `200` with a valid license.

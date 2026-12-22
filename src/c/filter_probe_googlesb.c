@@ -12,6 +12,7 @@
  * 3 is partial (the site is not fully loaded in Google's data).
  */
 #include "filter_probe_googlesb.h"
+#include "holt/filter_creds.h"
 #include "internal.h"
 
 #include <ctype.h>
@@ -35,7 +36,7 @@ static int gsb_is_safe_host(const char *host) {
 int holt_fp_googlesb_build_url(const char *host, char *url_out, size_t cap) {
 	if (!host || !host[0] || !url_out || cap == 0 || !gsb_is_safe_host(host)) return -1;
 
-	const char *endpoint = getenv("HOLT_GOOGLESB_ENDPOINT");
+	const char *endpoint = holt_cred_get("HOLT_GOOGLESB_ENDPOINT");
 	if (!endpoint || !endpoint[0]) endpoint = HOLT_GOOGLESB_ENDPOINT;
 
 	/* The site parameter is percent encoded, the transparency report route

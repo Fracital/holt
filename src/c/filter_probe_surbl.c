@@ -2,6 +2,7 @@
  * src/c/filter_probe_surbl.c - SURBL Multi DNSBL probe via Google DoH.
  */
 #include "filter_probe_surbl.h"
+#include "holt/filter_creds.h"
 #include "internal.h"
 
 #include <ctype.h>
@@ -37,7 +38,7 @@ static void surbl_append_flag(char *dst, size_t cap, const char *flag) {
 int holt_fp_surbl_build_url(const char *host, char *url_out, size_t cap) {
 	if (!host || !host[0] || !url_out || cap == 0 || !surbl_is_safe_host(host)) return -1;
 
-	const char *endpoint = getenv("HOLT_SURBL_ENDPOINT");
+	const char *endpoint = holt_cred_get("HOLT_SURBL_ENDPOINT");
 	if (!endpoint || !endpoint[0]) endpoint = HOLT_SURBL_DOH_ENDPOINT;
 
 	int n = snprintf(url_out, cap, "%s?name=%s.multi.surbl.org&type=A", endpoint, host);

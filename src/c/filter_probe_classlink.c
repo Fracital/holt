@@ -9,6 +9,7 @@
  * honestly as HOLT_VERDICT_UNKNOWN.
  */
 #include "filter_probe_classlink.h"
+#include "holt/filter_creds.h"
 #include "filter_probe_urlguard.h"
 #include "internal.h"
 
@@ -27,8 +28,8 @@
 #define CL_USER_AGENT         "holt-classlink-analytics/1.0"
 
 int holt_fp_classlink_is_configured(void) {
-	const char *gws = getenv("HOLT_CLASSLINK_GWS_TOKEN");
-	const char *anon = getenv("HOLT_CLASSLINK_ANON_TOKEN");
+	const char *gws = holt_cred_get("HOLT_CLASSLINK_GWS_TOKEN");
+	const char *anon = holt_cred_get("HOLT_CLASSLINK_ANON_TOKEN");
 	return ((gws && gws[0]) || (anon && anon[0])) ? 1 : 0;
 }
 
@@ -353,8 +354,8 @@ int holt_fp_classlink_probe_check(void *ud, const holt_filter_vendor_info *vendo
 	(void)canonical_url;
 	if (!host || !out || !cl_is_safe_host(host, strlen(host))) return -1;
 
-	const char *gws = getenv("HOLT_CLASSLINK_GWS_TOKEN");
-	const char *anon = getenv("HOLT_CLASSLINK_ANON_TOKEN");
+	const char *gws = holt_cred_get("HOLT_CLASSLINK_GWS_TOKEN");
+	const char *anon = holt_cred_get("HOLT_CLASSLINK_ANON_TOKEN");
 	int use_gws = (gws && gws[0]) ? 1 : 0;
 	int use_anon = (!use_gws && anon && anon[0]) ? 1 : 0;
 
@@ -367,7 +368,7 @@ int holt_fp_classlink_probe_check(void *ud, const holt_filter_vendor_info *vendo
 	}
 
 #ifdef HOLT_HAVE_CURL
-	const char *api_base = getenv("HOLT_CLASSLINK_API_URL");
+	const char *api_base = holt_cred_get("HOLT_CLASSLINK_API_URL");
 	char url[1024];
 	if (holt_fp_classlink_build_launch_url(api_base, use_anon ? anon : NULL, url, sizeof(url)) !=
 	    0) {
@@ -397,7 +398,7 @@ int holt_fp_classlink_probe_check(void *ud, const holt_filter_vendor_info *vendo
 			holt_secure_zero(auth_hdr, sizeof(auth_hdr));
 			return -1;
 		}
-		const char *note = getenv("HOLT_CLASSLINK_ATTRIBUTION_NOTE");
+		const char *note = holt_cred_get("HOLT_CLASSLINK_ATTRIBUTION_NOTE");
 		if (note && note[0]) {
 			if (!holt_fp_urlguard_header_val_ok_impl(note)) {
 				holt_secure_zero(auth_hdr, sizeof(auth_hdr));

@@ -3,6 +3,7 @@
  * category ruleset probe.
  */
 #include "filter_probe_gaggle_rules.h"
+#include "holt/filter_creds.h"
 
 #include <ctype.h>
 #include <limits.h>
@@ -169,7 +170,7 @@ int holt_fp_gaggle_rules_check(void *ud, const holt_filter_vendor_info *vendor,
 	(void)ud;
 	(void)vendor;
 	(void)canonical_url;
-	const char *dir = getenv("HOLT_GAGGLE_RULES_DIR");
+	const char *dir = holt_cred_get("HOLT_GAGGLE_RULES_DIR");
 	if (!dir || !dir[0]) {
 		out->verdict = HOLT_VERDICT_UNKNOWN;
 		snprintf(out->source, sizeof(out->source), "%s", HOLT_GAGGLE_RULES_SOURCE);

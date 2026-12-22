@@ -2,6 +2,7 @@
  * src/c/filter_probe_emsisoft.c - Emsisoft Browser Security (Alomar) URL probe.
  */
 #include "filter_probe_emsisoft.h"
+#include "holt/filter_creds.h"
 #include "internal.h"
 
 #include <ctype.h>
@@ -185,7 +186,7 @@ int holt_fp_emsisoft_probe_check(void *ud, const holt_filter_vendor_info *vendor
 	char hex[33];
 	if (holt_fp_emsisoft_hash_host(host, hex) != 0) return -1;
 
-	const char *endpoint = getenv("HOLT_EMSISOFT_ENDPOINT");
+	const char *endpoint = holt_cred_get("HOLT_EMSISOFT_ENDPOINT");
 	if (!endpoint || !endpoint[0]) endpoint = HOLT_EMSISOFT_ENDPOINT;
 
 	char url[512];

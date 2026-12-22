@@ -2,6 +2,7 @@
  * src/c/filter_probe_securly_non_cipa.c - Securly Non-CIPA SHA-1 + bitmask blocklist probe.
  */
 #include "filter_probe_securly_non_cipa.h"
+#include "holt/filter_creds.h"
 
 #include <ctype.h>
 #include <stdint.h>
@@ -164,7 +165,7 @@ int holt_fp_securly_non_cipa_check(void *ud, const holt_filter_vendor_info *vend
 	(void)canonical_url;
 	if (!host || !out) return -1;
 	snprintf(out->source, sizeof(out->source), "%s", HOLT_SECURLY_NON_CIPA_SOURCE);
-	const char *fpath = getenv("HOLT_SECURLY_NON_CIPA_FILE");
+	const char *fpath = holt_cred_get("HOLT_SECURLY_NON_CIPA_FILE");
 	if (!fpath || !fpath[0]) {
 		out->verdict = HOLT_VERDICT_UNKNOWN;
 		snprintf(out->category, sizeof(out->category), "Non-CIPA list not staged");

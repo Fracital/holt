@@ -2,6 +2,7 @@
  * src/c/filter_probe_avast.c - Avast / Avira URLite v3 security classification probe.
  */
 #include "filter_probe_avast.h"
+#include "holt/filter_creds.h"
 #include "internal.h"
 
 #include <ctype.h>
@@ -149,7 +150,7 @@ int holt_fp_avast_probe_check(void *ud, const holt_filter_vendor_info *vendor,
 
 	snprintf(out->source, sizeof(out->source), "%s", HOLT_AVAST_SOURCE);
 
-	const char *endpoint = getenv("HOLT_AVAST_ENDPOINT");
+	const char *endpoint = holt_cred_get("HOLT_AVAST_ENDPOINT");
 	if (!endpoint || !endpoint[0]) endpoint = HOLT_AVAST_ENDPOINT;
 
 	char payload[512];

@@ -14,6 +14,7 @@
  * reports NetSupport as unconfigured until credentials are supplied.
  */
 #include "filter_probe_netsupport.h"
+#include "holt/filter_creds.h"
 #include "filter_probe_urlguard.h"
 
 #include <ctype.h>
@@ -52,8 +53,8 @@ void holt_fp_netsupport_cache_free(void) {
 }
 
 int holt_fp_netsupport_is_configured(void) {
-	const char *acct = getenv("HOLT_NETSUPPORT_ACCOUNT_ID");
-	const char *dev = getenv("HOLT_NETSUPPORT_DEVICE_ID");
+	const char *acct = holt_cred_get("HOLT_NETSUPPORT_ACCOUNT_ID");
+	const char *dev = holt_cred_get("HOLT_NETSUPPORT_DEVICE_ID");
 	return (acct && acct[0] && dev && dev[0]) ? 1 : 0;
 }
 
@@ -791,9 +792,9 @@ int holt_fp_netsupport_probe_check(void *ud, const holt_filter_vendor_info *vend
 	const char *target = (canonical_url && canonical_url[0]) ? canonical_url : host;
 	if (!target || !target[0]) return -1;
 
-	const char *acct = getenv("HOLT_NETSUPPORT_ACCOUNT_ID");
-	const char *dev = getenv("HOLT_NETSUPPORT_DEVICE_ID");
-	const char *region = getenv("HOLT_NETSUPPORT_REGION");
+	const char *acct = holt_cred_get("HOLT_NETSUPPORT_ACCOUNT_ID");
+	const char *dev = holt_cred_get("HOLT_NETSUPPORT_DEVICE_ID");
+	const char *region = holt_cred_get("HOLT_NETSUPPORT_REGION");
 	if (!acct || !acct[0] || !dev || !dev[0]) return -1;
 
 #ifdef HOLT_HAVE_CURL
@@ -1154,7 +1155,7 @@ static int ns_ctiru_ensure_loaded(void) {
 	}
 
 	g_ctiru_missing_path[0] = '\0';
-	const char *env = getenv(HOLT_NETSUPPORT_CTIRU_ENV_PATH);
+	const char *env = holt_cred_get(HOLT_NETSUPPORT_CTIRU_ENV_PATH);
 	if (env && env[0]) {
 		/* Do not fall back silently when the operator configured an explicit path. */
 		int rc = ns_ctiru_load_file(env);

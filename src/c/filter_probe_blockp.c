@@ -6,6 +6,7 @@
  *   Authorization: Bearer <vendor-shipped token or HOLT_BLOCKP_TOKEN>
  */
 #include "filter_probe_blockp.h"
+#include "holt/filter_creds.h"
 #include "internal.h"
 
 #include <ctype.h>
@@ -229,9 +230,9 @@ int holt_fp_blockp_probe_check(void *ud, const holt_filter_vendor_info *vendor,
 
 	snprintf(out->source, sizeof(out->source), "%s", HOLT_BLOCKP_SOURCE);
 
-	const char *endpoint = getenv("HOLT_BLOCKP_ENDPOINT");
+	const char *endpoint = holt_cred_get("HOLT_BLOCKP_ENDPOINT");
 	if (!endpoint || !endpoint[0]) endpoint = HOLT_BLOCKP_ENDPOINT;
-	const char *token = getenv(HOLT_BLOCKP_TOKEN_ENV);
+	const char *token = holt_cred_get(HOLT_BLOCKP_TOKEN_ENV);
 	if (!token || !token[0]) token = HOLT_BLOCKP_DEFAULT_TOKEN;
 
 	char url[512];

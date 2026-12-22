@@ -25,6 +25,7 @@
  *     stay well under Discord's 3-second interaction deadline.
  */
 #include "holt/filter_check.h"
+#include "holt/filter_creds.h"
 #include "holt/filter_probe_parsers.h"
 #include "holt/filter_block_detect.h"
 #include "holt/filter_settle.h"
@@ -180,7 +181,7 @@ static size_t parse_warp_marks_array(const char *json, const char *key,
 }
 
 uint32_t holt_warp_pick_mark(int is_v6) {
-	const char *disabled = getenv("HOLT_WARP_DISABLE");
+	const char *disabled = holt_cred_get("HOLT_WARP_DISABLE");
 	if (disabled && strcmp(disabled, "1") == 0) return 0u;
 
 	uint64_t now = warp_mono_ms();
@@ -193,7 +194,7 @@ uint32_t holt_warp_pick_mark(int is_v6) {
 		g_warp_expires_ms = now + WARP_CACHE_TTL_MS;
 		g_warp_loaded = 1;
 
-		const char *path = getenv("HOLT_WARP_STATE_PATH");
+		const char *path = holt_cred_get("HOLT_WARP_STATE_PATH");
 		if (!path || !path[0]) path = WARP_STATE_DEFAULT_PATH;
 
 		int fd = open(path, O_RDONLY | O_CLOEXEC);
@@ -654,9 +655,9 @@ static int ck_derive_key_iv(const uint8_t *password, size_t password_len,
  * then standard base64. Returns 0 on success, -1 on failure. */
 int holt_fp_ck_encrypt_container(const char *plaintext, char *out, size_t out_cap) {
 	if (!plaintext || !out || out_cap == 0) return -1;
-	const char *ck_pass = getenv("HOLT_CONTENTKEEPER_PASSWORD");
+	const char *ck_pass = holt_cred_get("HOLT_CONTENTKEEPER_PASSWORD");
 	if (!ck_pass || !ck_pass[0]) ck_pass = CK_PASSWORD;
-	const char *ck_pub = getenv("HOLT_CONTENTKEEPER_PUBLIC_KEY");
+	const char *ck_pub = holt_cred_get("HOLT_CONTENTKEEPER_PUBLIC_KEY");
 	if (!ck_pub || !ck_pub[0]) ck_pub = CK_PUBLIC_KEY;
 
 	uint8_t salt[8];
@@ -702,9 +703,9 @@ int holt_fp_ck_encrypt_container(const char *plaintext, char *out, size_t out_ca
  * salted blob. */
 int holt_fp_ck_decrypt_container(const char *b64, char *out, size_t out_cap) {
 	if (!b64 || !out || out_cap == 0) return -1;
-	const char *ck_pass = getenv("HOLT_CONTENTKEEPER_PASSWORD");
+	const char *ck_pass = holt_cred_get("HOLT_CONTENTKEEPER_PASSWORD");
 	if (!ck_pass || !ck_pass[0]) ck_pass = CK_PASSWORD;
-	const char *ck_pub = getenv("HOLT_CONTENTKEEPER_PUBLIC_KEY");
+	const char *ck_pub = holt_cred_get("HOLT_CONTENTKEEPER_PUBLIC_KEY");
 	if (!ck_pub || !ck_pub[0]) ck_pub = CK_PUBLIC_KEY;
 
 	uint8_t raw[1024];
@@ -1031,7 +1032,7 @@ static size_t write_cb(void *ptr, size_t size, size_t nmemb, void *ud) {
 
 static void apply_mullvad_proxy(CURL *curl, const char *url, int use_warp) {
 	if (!curl || !use_warp || !url) return;
-	const char *proxy = getenv("HOLT_MULLVAD_SOCKS5");
+	const char *proxy = holt_cred_get("HOLT_MULLVAD_SOCKS5");
 	if (!proxy || !proxy[0]) return;
 	/* Never route loopback CDP/local traffic through an external SOCKS5 proxy. */
 	if (strncmp(url, "http://127.0.0.1", 16) == 0 ||
@@ -1319,7 +1320,7 @@ static int blocksi_probe_check(void *ud, const holt_filter_vendor_info *vendor,
 	if (!host || !out || !is_safe_host(host)) return -1;
 
 	/* service1.blocksi.net/getRating.json ignores x-api-key; send it only when explicitly set. */
-	const char *api_key = getenv("HOLT_BLOCKSI_API_KEY");
+	const char *api_key = holt_cred_get("HOLT_BLOCKSI_API_KEY");
 
 	char target[512];
 	int tn = snprintf(target, sizeof(target), "https://%s", host);
@@ -1791,7 +1792,7 @@ static int linewize_probe_check(void *ud, const holt_filter_vendor_info *vendor,
 	char enc_host[512];
 	if (url_encode_component(host, enc_host, sizeof(enc_host)) != 0) return -1;
 
-	const char *email = getenv("HOLT_LINEWIZE_EMAIL");
+	const char *email = holt_cred_get("HOLT_LINEWIZE_EMAIL");
 	char base_url[256] = "https://mvgateway.syd-1.linewize.net";
 	char device_id[128] = "otorohanga.college.nz";
 	char identity[256] = "null";
@@ -2431,9 +2432,9 @@ static int lightspeed_probe_check(void *ud, const holt_filter_vendor_info *vendo
 	(void)vendor;
 	(void)canonical_url;
 
-	const char *customer_id = getenv("HOLT_LIGHTSPEED_CUSTOMER_ID");
+	const char *customer_id = holt_cred_get("HOLT_LIGHTSPEED_CUSTOMER_ID");
 	if (!customer_id || !customer_id[0]) customer_id = HOLT_LSTENANT_DEFAULT_CUSTOMER_ID;
-	const char *agent_id = getenv("HOLT_LIGHTSPEED_AGENT_ID");
+	const char *agent_id = holt_cred_get("HOLT_LIGHTSPEED_AGENT_ID");
 	if (!agent_id || !agent_id[0]) agent_id = HOLT_LSTENANT_DEFAULT_AGENT_ID;
 
 	return holt_fp_lightspeed_check_tenant(customer_id, agent_id, host, out);
@@ -2790,7 +2791,7 @@ static int securly_probe_check(void *ud, const holt_filter_vendor_info *vendor,
                                holt_filter_result *out) {
 	if (!host || !out || !is_safe_host(host)) return -1;
 
-	const char *email = getenv("HOLT_SECURLY_EMAIL");
+	const char *email = holt_cred_get("HOLT_SECURLY_EMAIL");
 	if (email && (strcasecmp(email, "none") == 0 || strcasecmp(email, "zeroauth") == 0)) {
 		return holt_fp_securly_squid_probe_check(ud, vendor, canonical_url, host, out);
 	}
@@ -3072,9 +3073,9 @@ static int aristotle_probe_check(void *ud, const holt_filter_vendor_info *vendor
 	(void)vendor;
 	(void)canonical_url;
 
-	const char *api_host = getenv("HOLT_ARISTOTLE_HOST");
+	const char *api_host = holt_cred_get("HOLT_ARISTOTLE_HOST");
 	if (!api_host || !api_host[0]) api_host = "lenape.aristotleinsight.com";
-	const char *secret = getenv("HOLT_ARISTOTLE_SECRET");
+	const char *secret = holt_cred_get("HOLT_ARISTOTLE_SECRET");
 	if (!secret || !secret[0]) {
 		secret = "dec18994c0964e2c38508ee4abd7b46c1bf6ef32de1d03c7202236896335a934"
 		         "a3d8e7e3e755de31f2dd1f8291d59be3504ab02358b212a61c5652c3f6f37a04";
@@ -3596,14 +3597,14 @@ int holt_fp_goguardian_parse_categories(const char *body, size_t len, holt_filte
 }
 
 static int gg_resolve_primary_org_rand(char out[33]) {
-	const char *org_env = getenv("HOLT_GOGUARDIAN_ORGRAND");
+	const char *org_env = holt_cred_get("HOLT_GOGUARDIAN_ORGRAND");
 	if (org_env && org_env[0]) {
 		size_t n = strlen(org_env);
 		if (n >= 33u) return -1;
 		memcpy(out, org_env, n + 1u);
 		return 0;
 	}
-	const char *license_key = getenv("HOLT_GOGUARDIAN_LICENSE_KEY");
+	const char *license_key = holt_cred_get("HOLT_GOGUARDIAN_LICENSE_KEY");
 	if (license_key && license_key[0]) {
 		return gg_compute_ext_id(license_key, out);
 	}
@@ -3758,7 +3759,7 @@ static int goguardian_probe_check(void *ud, const holt_filter_vendor_info *vendo
 	if (!host || !out || !is_safe_host(host)) return -1;
 
 	/* Explicit compRandUuid token override: query Panther directly. */
-	const char *gg_tok = getenv("HOLT_GOGUARDIAN_TOKEN");
+	const char *gg_tok = holt_cred_get("HOLT_GOGUARDIAN_TOKEN");
 	if (gg_tok && gg_tok[0]) {
 		return goguardian_try_token_check(gg_tok, canonical_url, host, out);
 	}
@@ -4459,13 +4460,13 @@ static int iboss_probe_check(void *ud, const holt_filter_vendor_info *vendor,
                              holt_filter_result *out) {
 	(void)ud;
 	(void)vendor;
-	const char *key = getenv("HOLT_IBOSS_SECURITY_KEY");
-	if (!key || !key[0]) key = getenv("IBOSS_SECURITY_KEY");
+	const char *key = holt_cred_get("HOLT_IBOSS_SECURITY_KEY");
+	if (!key || !key[0]) key = holt_cred_get("IBOSS_SECURITY_KEY");
 	if (!key || !key[0]) key = HOLT_IBOSS_DEFAULT_KEY;
 
-	const char *cluster = getenv("HOLT_IBOSS_CLUSTER");
+	const char *cluster = holt_cred_get("HOLT_IBOSS_CLUSTER");
 	if (!cluster || !cluster[0]) cluster = "cn1759617341-vnsg10840.ibosscloud.com";
-	const char *email = getenv("HOLT_IBOSS_EMAIL");
+	const char *email = holt_cred_get("HOLT_IBOSS_EMAIL");
 	if (!email || !email[0]) email = "whydoihavetoputthisherelmfao";
 
 	return holt_fp_iboss_check_cluster(cluster, key, email, canonical_url, host, out);
@@ -4504,11 +4505,11 @@ static int lanschool_probe_check(void *ud, const holt_filter_vendor_info *vendor
 
 	/* Honor legacy single-host overrides first; otherwise use the first node
 	 * from HOLT_LANSCHOOL_NODES or the verified default wavenetcloud host. */
-	const char *node = getenv("HOLT_LANSCHOOL_HOST");
-	if (!node || !node[0]) node = getenv("CIVIL_REP_LANSCHOOL_URL");
+	const char *node = holt_cred_get("HOLT_LANSCHOOL_HOST");
+	if (!node || !node[0]) node = holt_cred_get("CIVIL_REP_LANSCHOOL_URL");
 	char resolved[1][128];
 	if (!node || !node[0]) {
-		const char *nodes_env = getenv("HOLT_LANSCHOOL_NODES");
+		const char *nodes_env = holt_cred_get("HOLT_LANSCHOOL_NODES");
 		if (nodes_env && nodes_env[0] &&
 		    holt_fp_nsw_resolve_nodes(nodes_env, resolved, 1u) > 0) {
 			node = resolved[0];
@@ -4517,7 +4518,7 @@ static int lanschool_probe_check(void *ud, const holt_filter_vendor_info *vendor
 		}
 	}
 
-	const char *group_id = getenv("HOLT_LANSCHOOL_GROUP_ID");
+	const char *group_id = holt_cred_get("HOLT_LANSCHOOL_GROUP_ID");
 	if (!group_id || !group_id[0]) group_id = HOLT_NSW_DEFAULT_GROUP_ID;
 
 	holt_fp_nsw_deny_info info;
@@ -4683,7 +4684,7 @@ static int cdp_refresh_discovery_locked(const char *norm_base, uint64_t now,
 
 int holt_filter_cdp_has_vendor(const char *vendor_slug) {
 	if (!vendor_slug || !vendor_slug[0]) return 0;
-	const char *base = getenv("HOLT_CDP_URL");
+	const char *base = holt_cred_get("HOLT_CDP_URL");
 	if (!base || !base[0]) return 0;
 	size_t blen = strlen(base);
 	while (blen > 0 && base[blen - 1u] == '/') blen--;
@@ -4706,7 +4707,7 @@ static int chrome_cdp_probe_check(void *ud, const holt_filter_vendor_info *vendo
                                   holt_filter_result *out) {
 	(void)ud;
 	if (!vendor || !vendor->slug || !out) return -1;
-	const char *base = getenv("HOLT_CDP_URL");
+	const char *base = holt_cred_get("HOLT_CDP_URL");
 	if (!base || !base[0]) return -1;
 	ensure_curl_ready();
 
@@ -5021,8 +5022,8 @@ static int palo_probe_check(void *ud, const holt_filter_vendor_info *vendor,
 	(void)vendor;
 	(void)canonical_url;
 	if (!host || !out || !is_safe_host(host)) return -1;
-	const char *base = getenv("HOLT_PALO_API_URL");
-	const char *key = getenv("HOLT_PALO_API_KEY");
+	const char *base = holt_cred_get("HOLT_PALO_API_URL");
+	const char *key = holt_cred_get("HOLT_PALO_API_KEY");
 	if (!base || !base[0] || !key || !key[0]) return -1;
 
 	size_t blen = strlen(base);
@@ -5113,8 +5114,8 @@ static int webshrinker_probe_check(void *ud, const holt_filter_vendor_info *vend
 	(void)ud;
 	(void)vendor;
 	if (!host || !out || !is_safe_host(host)) return -1;
-	const char *key = getenv("HOLT_WEBSHRINKER_KEY");
-	const char *sec = getenv("HOLT_WEBSHRINKER_SECRET");
+	const char *key = holt_cred_get("HOLT_WEBSHRINKER_KEY");
+	const char *sec = holt_cred_get("HOLT_WEBSHRINKER_SECRET");
 	if (!key || !key[0] || !sec || !sec[0]) return -1;
 
 	char target[512];
@@ -5287,7 +5288,7 @@ static int gaggle_probe_check(void *ud, const holt_filter_vendor_info *vendor,
 	(void)canonical_url;
 	if (!host || !out || !is_safe_host(host)) return -1;
 
-	const char *auth = getenv("HOLT_GAGGLE_AUTH");
+	const char *auth = holt_cred_get("HOLT_GAGGLE_AUTH");
 	if (!auth || !auth[0]) auth = GAGGLE_GUEST_AUTH;
 
 	char req_body[512];
@@ -5326,9 +5327,9 @@ static int contentkeeper_probe_check(void *ud, const holt_filter_vendor_info *ve
 	(void)canonical_url;
 	if (!host || !out || !is_safe_host(host)) return -1;
 
-	const char *ck_server = getenv("HOLT_CONTENTKEEPER_SERVER");
+	const char *ck_server = holt_cred_get("HOLT_CONTENTKEEPER_SERVER");
 	if (!ck_server || !ck_server[0]) ck_server = CK_SERVER;
-	const char *ck_pub = getenv("HOLT_CONTENTKEEPER_PUBLIC_KEY");
+	const char *ck_pub = holt_cred_get("HOLT_CONTENTKEEPER_PUBLIC_KEY");
 	if (!ck_pub || !ck_pub[0]) ck_pub = CK_PUBLIC_KEY;
 
 #if !defined(HOLT_HAVE_OPENSSL_CRYPTO)
@@ -5646,7 +5647,7 @@ static void imt_init_once(void) {
 	}
 
 	char path[1024];
-	const char *env = getenv("HOLT_IMT_LIST_PATH");
+	const char *env = holt_cred_get("HOLT_IMT_LIST_PATH");
 	if (env && env[0]) {
 		int n = snprintf(path, sizeof(path), "%s", env);
 		if (n > 0 && (size_t)n < sizeof(path) && imt_load_file(path) == 0) {
@@ -5952,7 +5953,7 @@ static int sw_try_load_dir(const char *dir) {
 }
 
 static void sw_init_once(void) {
-	const char *env_dir = getenv("HOLT_EXTENSIONS_DIR");
+	const char *env_dir = holt_cred_get("HOLT_EXTENSIONS_DIR");
 	char env_sw[512];
 	if (env_dir && env_dir[0]) {
 		int n = snprintf(env_sw, sizeof(env_sw), "%s/smoothwall/mini-blocklist-data/assets", env_dir);
@@ -6324,8 +6325,8 @@ int holt_filter_install_live_probes(holt_filter_engine *eng) {
 		registered++;
 	}
 
-	const char *palo_url = getenv("HOLT_PALO_API_URL");
-	const char *palo_key = getenv("HOLT_PALO_API_KEY");
+	const char *palo_url = holt_cred_get("HOLT_PALO_API_URL");
+	const char *palo_key = holt_cred_get("HOLT_PALO_API_KEY");
 	if (palo_url && palo_url[0] && palo_key && palo_key[0]) {
 		holt_filter_provider_ops palo_ops = {
 			.name = "palo-xml-api",
@@ -6338,9 +6339,9 @@ int holt_filter_install_live_probes(holt_filter_engine *eng) {
 		}
 	}
 
-	const char *zs_tenant = getenv("HOLT_ZSCALER_TENANT");
-	const char *zs_cid = getenv("HOLT_ZSCALER_CLIENT_ID");
-	const char *zs_sec = getenv("HOLT_ZSCALER_CLIENT_SECRET");
+	const char *zs_tenant = holt_cred_get("HOLT_ZSCALER_TENANT");
+	const char *zs_cid = holt_cred_get("HOLT_ZSCALER_CLIENT_ID");
+	const char *zs_sec = holt_cred_get("HOLT_ZSCALER_CLIENT_SECRET");
 	if (zs_tenant && zs_tenant[0] && zs_cid && zs_cid[0] && zs_sec && zs_sec[0]) {
 		if (holt_fp_zscaler_register(eng) == 0) {
 			registered++;
@@ -6371,8 +6372,8 @@ int holt_filter_install_live_probes(holt_filter_engine *eng) {
 		registered++;
 	}
 
-	const char *ws_key = getenv("HOLT_WEBSHRINKER_KEY");
-	const char *ws_sec = getenv("HOLT_WEBSHRINKER_SECRET");
+	const char *ws_key = holt_cred_get("HOLT_WEBSHRINKER_KEY");
+	const char *ws_sec = holt_cred_get("HOLT_WEBSHRINKER_SECRET");
 	if (ws_key && ws_key[0] && ws_sec && ws_sec[0]) {
 		holt_filter_provider_ops ws_ops = {
 			.name = "webshrinker-v3",
@@ -6389,7 +6390,7 @@ int holt_filter_install_live_probes(holt_filter_engine *eng) {
 		registered++;
 	}
 
-	const char *cdp_url = getenv("HOLT_CDP_URL");
+	const char *cdp_url = holt_cred_get("HOLT_CDP_URL");
 	if (cdp_url && cdp_url[0]) {
 		holt_filter_provider_ops cdp_ops = {
 			.name = "chrome-cdp",

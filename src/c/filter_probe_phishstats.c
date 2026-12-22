@@ -2,6 +2,7 @@
  * src/c/filter_probe_phishstats.c - PhishStats API phishing host probe.
  */
 #include "filter_probe_phishstats.h"
+#include "holt/filter_creds.h"
 #include "filter_http_ratelimit.h"
 #include "internal.h"
 
@@ -27,7 +28,7 @@ static int ps_is_safe_host(const char *host) {
 int holt_fp_phishstats_build_url(const char *host, char *url_out, size_t cap) {
 	if (!host || !host[0] || !url_out || cap == 0 || !ps_is_safe_host(host)) return -1;
 
-	const char *endpoint = getenv("HOLT_PHISHSTATS_ENDPOINT");
+	const char *endpoint = holt_cred_get("HOLT_PHISHSTATS_ENDPOINT");
 	if (!endpoint || !endpoint[0]) endpoint = HOLT_PHISHSTATS_ENDPOINT;
 
 	int n = snprintf(url_out, cap, "%s?_where=(host,eq,%s)&_size=3", endpoint, host);

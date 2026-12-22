@@ -3,6 +3,7 @@
  * and ContentKeeper, plus the ContentKeeper re_u.cgi HTML verdict parser.
  */
 #include "filter_probe_goguardian.h"
+#include "holt/filter_creds.h"
 #include "filter_probe_lstenant.h"
 #include "filter_probe_netsupport.h"
 #include "filter_probe_secondtenant.h"
@@ -192,9 +193,9 @@ int holt_fp_aristotle2_probe_check(void *ud, const holt_filter_vendor_info *vend
 	(void)vendor;
 	(void)canonical_url;
 
-	const char *api_host = getenv("HOLT_ARISTOTLE_HOST2");
+	const char *api_host = holt_cred_get("HOLT_ARISTOTLE_HOST2");
 	if (!api_host || !api_host[0]) api_host = HOLT_ARISTOTLE2_DEFAULT_HOST;
-	const char *secret = getenv("HOLT_ARISTOTLE_SECRET2");
+	const char *secret = holt_cred_get("HOLT_ARISTOTLE_SECRET2");
 	if (!secret || !secret[0]) secret = HOLT_ARISTOTLE2_DEFAULT_SECRET;
 
 	int rc = holt_fp_aristotle_check_tenant(api_host, secret, host, out);
@@ -211,9 +212,9 @@ int holt_fp_aristotle3_probe_check(void *ud, const holt_filter_vendor_info *vend
 	(void)vendor;
 	(void)canonical_url;
 
-	const char *api_host = getenv("HOLT_ARISTOTLE_HOST3");
+	const char *api_host = holt_cred_get("HOLT_ARISTOTLE_HOST3");
 	if (!api_host || !api_host[0]) api_host = HOLT_ARISTOTLE3_DEFAULT_HOST;
-	const char *secret = getenv("HOLT_ARISTOTLE_SECRET3");
+	const char *secret = holt_cred_get("HOLT_ARISTOTLE_SECRET3");
 	if (!secret || !secret[0]) secret = HOLT_ARISTOTLE3_DEFAULT_SECRET;
 
 	int rc = holt_fp_aristotle_check_tenant(api_host, secret, host, out);
@@ -253,7 +254,7 @@ int holt_fp_contentkeeper2_probe_check(void *ud, const holt_filter_vendor_info *
 
 	if (!host || !out || !st_is_safe_host(host)) return -1;
 
-	const char *ck_host = getenv("HOLT_CONTENTKEEPER_HOST2");
+	const char *ck_host = holt_cred_get("HOLT_CONTENTKEEPER_HOST2");
 	if (!ck_host || !ck_host[0]) ck_host = HOLT_CONTENTKEEPER2_DEFAULT_HOST;
 	if (!st_is_safe_host(ck_host)) {
 		out->verdict = HOLT_VERDICT_ERROR;
@@ -390,7 +391,7 @@ static int ck_sync_check_server(const char *ck_server, const char *source_tag,
 		base_url = server_buf;
 	}
 
-	const char *ck_pub = getenv("HOLT_CONTENTKEEPER_PUBLIC_KEY");
+	const char *ck_pub = holt_cred_get("HOLT_CONTENTKEEPER_PUBLIC_KEY");
 	if (!ck_pub || !ck_pub[0]) ck_pub = HOLT_CONTENTKEEPER_SYNC_PUBLIC_KEY;
 
 	char plaintext[512];
@@ -490,7 +491,7 @@ int holt_fp_contentkeeper3_probe_check(void *ud, const holt_filter_vendor_info *
 	(void)vendor;
 	(void)canonical_url;
 
-	const char *ck_server = getenv("HOLT_CONTENTKEEPER_SERVER3");
+	const char *ck_server = holt_cred_get("HOLT_CONTENTKEEPER_SERVER3");
 	if (!ck_server || !ck_server[0]) ck_server = HOLT_CONTENTKEEPER3_DEFAULT_SERVER;
 	return ck_sync_check_server(ck_server, "contentkeeper-sync-c", host, out);
 }
@@ -502,7 +503,7 @@ int holt_fp_contentkeeper_uk_probe_check(void *ud, const holt_filter_vendor_info
 	(void)vendor;
 	(void)canonical_url;
 
-	const char *override = getenv("HOLT_CONTENTKEEPER_SERVER_UK");
+	const char *override = holt_cred_get("HOLT_CONTENTKEEPER_SERVER_UK");
 	if (override && override[0]) {
 		return ck_sync_check_server(override, "contentkeeper-sync-uk", host, out);
 	}
@@ -525,10 +526,10 @@ int holt_fp_netsweeper_demo_probe_check(void *ud, const holt_filter_vendor_info 
 	(void)vendor;
 	(void)canonical_url;
 
-	const char *node = getenv("HOLT_NETSWEEPER_DEMO_HOST");
-	if (!node || !node[0]) node = getenv("HOLT_LANSCHOOL_DEMO_HOST");
+	const char *node = holt_cred_get("HOLT_NETSWEEPER_DEMO_HOST");
+	if (!node || !node[0]) node = holt_cred_get("HOLT_LANSCHOOL_DEMO_HOST");
 	if (!node || !node[0]) node = HOLT_NETSWEEPER_DEMO_HOST;
-	const char *group_id = getenv("HOLT_LANSCHOOL_GROUP_ID");
+	const char *group_id = holt_cred_get("HOLT_LANSCHOOL_GROUP_ID");
 	if (!group_id || !group_id[0]) group_id = HOLT_NSW_DEFAULT_GROUP_ID;
 
 	/* demo.netsweeper.com:3431 verifies strictly over TLS. */

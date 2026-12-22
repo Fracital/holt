@@ -3,6 +3,7 @@
  * deny URL parser, full category vocabulary, and second-tenant registration.
  */
 #include "filter_probe_nsw.h"
+#include "holt/filter_creds.h"
 #include "filter_probe_secondtenant.h"
 
 #include <ctype.h>
@@ -1476,7 +1477,7 @@ static int nsw_tenant_probe_check_idx(size_t idx, const char *host,
 	size_t n = sizeof(g_nsw_tenants) / sizeof(g_nsw_tenants[0]);
 	if (idx >= n || !host || !out) return -1;
 
-	const char *group_id = getenv("HOLT_LANSCHOOL_GROUP_ID");
+	const char *group_id = holt_cred_get("HOLT_LANSCHOOL_GROUP_ID");
 	if (!group_id || !group_id[0]) group_id = HOLT_NSW_DEFAULT_GROUP_ID;
 
 	const holt_fp_nsw_tenant *t = &g_nsw_tenants[idx];

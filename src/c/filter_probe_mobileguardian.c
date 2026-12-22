@@ -23,6 +23,7 @@
  * so holt reports Mobile Guardian as unconfigured.
  */
 #include "filter_probe_mobileguardian.h"
+#include "holt/filter_creds.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -39,7 +40,7 @@
 #define MG_USER_AGENT         "holt-mobileguardian/1.0"
 
 int holt_fp_mobileguardian_is_configured(void) {
-	const char *sig = getenv("HOLT_MOBILEGUARDIAN_DEVICE_SIG");
+	const char *sig = holt_cred_get("HOLT_MOBILEGUARDIAN_DEVICE_SIG");
 	return (sig && sig[0]) ? 1 : 0;
 }
 
@@ -424,7 +425,7 @@ int holt_fp_mobileguardian_probe_check(void *ud, const holt_filter_vendor_info *
 	(void)vendor;
 	if (!host || !out || !mg_is_safe_host(host, strlen(host))) return -1;
 
-	const char *sig = getenv("HOLT_MOBILEGUARDIAN_DEVICE_SIG");
+	const char *sig = holt_cred_get("HOLT_MOBILEGUARDIAN_DEVICE_SIG");
 	if (!sig || !sig[0]) {
 		out->verdict = HOLT_VERDICT_UNKNOWN;
 		snprintf(out->category, sizeof(out->category),
@@ -444,7 +445,7 @@ int holt_fp_mobileguardian_probe_check(void *ud, const holt_filter_vendor_info *
 		if (tn <= 0 || (size_t)tn >= sizeof(target)) return -1;
 	}
 
-	const char *api_base = getenv("HOLT_MOBILEGUARDIAN_API_BASE");
+	const char *api_base = holt_cred_get("HOLT_MOBILEGUARDIAN_API_BASE");
 	char url[2048];
 	if (holt_fp_mobileguardian_build_url(api_base, sig, target, url, sizeof(url)) != 0) {
 		snprintf(out->category, sizeof(out->category),

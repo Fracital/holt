@@ -4,6 +4,7 @@
  * cache, and multi-district probe entrypoints.
  */
 #include "filter_probe_goguardian.h"
+#include "holt/filter_creds.h"
 
 #include <ctype.h>
 #include <pthread.h>
@@ -964,7 +965,7 @@ int holt_fp_goguardian2_probe_check(void *ud, const holt_filter_vendor_info *ven
 	(void)ud;
 	(void)vendor;
 	(void)canonical_url;
-	const char *org_rand = getenv("HOLT_GOGUARDIAN_ORGRAND2");
+	const char *org_rand = holt_cred_get("HOLT_GOGUARDIAN_ORGRAND2");
 	if (!org_rand || !org_rand[0]) org_rand = HOLT_GG_ORGRAND_ALBUQUERQUE;
 	return holt_fp_goguardian_check_district(org_rand, "goguardian-panther-b", host, out);
 }
@@ -975,7 +976,7 @@ int holt_fp_goguardian3_probe_check(void *ud, const holt_filter_vendor_info *ven
 	(void)ud;
 	(void)vendor;
 	(void)canonical_url;
-	const char *org_rand = getenv("HOLT_GOGUARDIAN_ORGRAND3");
+	const char *org_rand = holt_cred_get("HOLT_GOGUARDIAN_ORGRAND3");
 	if (!org_rand || !org_rand[0]) org_rand = HOLT_GG_ORGRAND_BOERNE;
 	return holt_fp_goguardian_check_district(org_rand, "goguardian-panther-c", host, out);
 }
@@ -986,7 +987,7 @@ int holt_fp_goguardian4_probe_check(void *ud, const holt_filter_vendor_info *ven
 	(void)ud;
 	(void)vendor;
 	(void)canonical_url;
-	const char *org_rand = getenv("HOLT_GOGUARDIAN_ORGRAND4");
+	const char *org_rand = holt_cred_get("HOLT_GOGUARDIAN_ORGRAND4");
 	if (!org_rand || !org_rand[0]) org_rand = HOLT_GG_ORGRAND_MILWAUKEE;
 	return holt_fp_goguardian_check_district(org_rand, "goguardian-panther-d", host, out);
 }
@@ -997,7 +998,7 @@ int holt_fp_goguardian5_probe_check(void *ud, const holt_filter_vendor_info *ven
 	(void)ud;
 	(void)vendor;
 	(void)canonical_url;
-	const char *org_rand = getenv("HOLT_GOGUARDIAN_ORGRAND5");
+	const char *org_rand = holt_cred_get("HOLT_GOGUARDIAN_ORGRAND5");
 	if (!org_rand || !org_rand[0]) org_rand = HOLT_GG_ORGRAND_EXPLORE;
 	return holt_fp_goguardian_check_district(org_rand, "goguardian-panther-e", host, out);
 }
@@ -1008,7 +1009,7 @@ int holt_fp_goguardian6_probe_check(void *ud, const holt_filter_vendor_info *ven
 	(void)ud;
 	(void)vendor;
 	(void)canonical_url;
-	const char *org_rand = getenv("HOLT_GOGUARDIAN_ORGRAND6");
+	const char *org_rand = holt_cred_get("HOLT_GOGUARDIAN_ORGRAND6");
 	if (!org_rand || !org_rand[0]) org_rand = HOLT_GG_ORGRAND_HOOVER;
 	return holt_fp_goguardian_check_district(org_rand, "goguardian-panther-f", host, out);
 }

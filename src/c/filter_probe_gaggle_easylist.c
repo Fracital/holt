@@ -2,6 +2,7 @@
  * src/c/filter_probe_gaggle_easylist.c - Gaggle bundled EasyList probe.
  */
 #include "filter_probe_gaggle_easylist.h"
+#include "holt/filter_creds.h"
 #include "filter_feed_index.h"
 
 #include <ctype.h>
@@ -79,7 +80,7 @@ int holt_fp_gaggle_easylist_check(void *ud, const holt_filter_vendor_info *vendo
 	(void)canonical_url;
 	if (!host || !out) return -1;
 	snprintf(out->source, sizeof(out->source), "%s", HOLT_GAGGLE_EASYLIST_SOURCE);
-	const char *fpath = getenv("HOLT_GAGGLE_EASYLIST_FILE");
+	const char *fpath = holt_cred_get("HOLT_GAGGLE_EASYLIST_FILE");
 	if (!fpath || !fpath[0]) {
 		out->verdict = HOLT_VERDICT_UNKNOWN;
 		snprintf(out->category, sizeof(out->category), "Gaggle EasyList not staged");

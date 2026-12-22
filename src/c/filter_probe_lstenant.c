@@ -2,6 +2,7 @@
  * src/c/filter_probe_lstenant.c - Per-tenant Lightspeed taxonomy and policy cache.
  */
 #include "filter_probe_lstenant.h"
+#include "holt/filter_creds.h"
 #include "filter_probe_lswire.h"
 #include "internal.h"
 
@@ -1212,7 +1213,7 @@ int holt_fp_lstenant_load_policy(const char *customer_id) {
 	slot->policy_expires_ms = now + HOLT_LSTENANT_FAIL_BACKOFF_MS;
 	pthread_mutex_unlock(&g_lst_mu);
 
-	const char *api_key = getenv("HOLT_LIGHTSPEED_API_KEY");
+	const char *api_key = holt_cred_get("HOLT_LIGHTSPEED_API_KEY");
 	if (!api_key || !api_key[0]) api_key = HOLT_LSTENANT_DEFAULT_API_KEY;
 
 	char key_hdr[256];
@@ -1308,9 +1309,9 @@ int holt_fp_lightspeed2_probe_check(void *ud, const holt_filter_vendor_info *ven
 	(void)vendor;
 	(void)canonical_url;
 
-	const char *customer_id = getenv("HOLT_LIGHTSPEED2_CUSTOMER_ID");
+	const char *customer_id = holt_cred_get("HOLT_LIGHTSPEED2_CUSTOMER_ID");
 	if (!customer_id || !customer_id[0]) customer_id = HOLT_LSTENANT2_CUSTOMER_ID;
-	const char *agent_id = getenv("HOLT_LIGHTSPEED2_AGENT_ID");
+	const char *agent_id = holt_cred_get("HOLT_LIGHTSPEED2_AGENT_ID");
 	if (!agent_id || !agent_id[0]) agent_id = HOLT_LSTENANT_DEFAULT_AGENT_ID;
 
 	int rc = holt_fp_lightspeed_check_tenant(customer_id, agent_id, host, out);
@@ -1329,9 +1330,9 @@ int holt_fp_lightspeed3_probe_check(void *ud, const holt_filter_vendor_info *ven
 	(void)vendor;
 	(void)canonical_url;
 
-	const char *customer_id = getenv("HOLT_LIGHTSPEED3_CUSTOMER_ID");
+	const char *customer_id = holt_cred_get("HOLT_LIGHTSPEED3_CUSTOMER_ID");
 	if (!customer_id || !customer_id[0]) customer_id = HOLT_LSTENANT3_CUSTOMER_ID;
-	const char *agent_id = getenv("HOLT_LIGHTSPEED3_AGENT_ID");
+	const char *agent_id = holt_cred_get("HOLT_LIGHTSPEED3_AGENT_ID");
 	if (!agent_id || !agent_id[0]) agent_id = HOLT_LSTENANT_DEFAULT_AGENT_ID;
 
 	int rc = holt_fp_lightspeed_check_tenant(customer_id, agent_id, host, out);

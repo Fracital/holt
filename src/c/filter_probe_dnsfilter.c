@@ -13,6 +13,7 @@
  * unconfigured and fails closed with HOLT_VERDICT_ERROR.
  */
 #include "filter_probe_dnsfilter.h"
+#include "holt/filter_creds.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -588,7 +589,7 @@ int holt_fp_dnsfilter_load_token(char *out, size_t cap) {
 	if (!out || cap < 2u) return -1;
 	out[0] = '\0';
 
-	const char *env_tok = getenv("HOLT_DNSFILTER_TOKEN");
+	const char *env_tok = holt_cred_get("HOLT_DNSFILTER_TOKEN");
 	if (env_tok && env_tok[0]) {
 		size_t n = strlen(env_tok);
 		if (n >= cap || !df_token_is_clean(env_tok)) return -1;
@@ -596,7 +597,7 @@ int holt_fp_dnsfilter_load_token(char *out, size_t cap) {
 		return 0;
 	}
 
-	const char *tok_path = getenv("HOLT_DNSFILTER_TOKEN_FILE");
+	const char *tok_path = holt_cred_get("HOLT_DNSFILTER_TOKEN_FILE");
 	if (!tok_path || !tok_path[0]) return -1;
 
 	FILE *fp = fopen(tok_path, "r");

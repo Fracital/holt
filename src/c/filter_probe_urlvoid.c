@@ -2,6 +2,7 @@
  * src/c/filter_probe_urlvoid.c - URLVoid multi-engine scan HTML probe.
  */
 #include "filter_probe_urlvoid.h"
+#include "holt/filter_creds.h"
 #include "internal.h"
 
 #include <ctype.h>
@@ -37,7 +38,7 @@ static const char *uv_find_bytes(const char *hay, size_t hay_len, const char *ne
 int holt_fp_urlvoid_build_url(const char *host, char *url_out, size_t cap) {
 	if (!host || !host[0] || !url_out || cap == 0 || !uv_is_safe_host(host)) return -1;
 
-	const char *endpoint = getenv("HOLT_URLVOID_ENDPOINT");
+	const char *endpoint = holt_cred_get("HOLT_URLVOID_ENDPOINT");
 	if (!endpoint || !endpoint[0]) endpoint = HOLT_URLVOID_ENDPOINT;
 
 	int n = snprintf(url_out, cap, "%s/%s/", endpoint, host);

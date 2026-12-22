@@ -2,6 +2,7 @@
  * src/c/filter_probe_ut1_toulouse.c - UT1 Toulouse offline blocklist feed probe.
  */
 #include "filter_probe_ut1_toulouse.h"
+#include "holt/filter_creds.h"
 #include "filter_feed_index.h"
 
 #include <ctype.h>
@@ -189,8 +190,8 @@ int holt_fp_ut1_toulouse_check(void *ud, const holt_filter_vendor_info *vendor,
 	(void)ud;
 	(void)vendor;
 	(void)canonical_url;
-	const char *dir = getenv("HOLT_UT1_FEED_DIR");
-	if (!dir || !dir[0]) dir = getenv(HOLT_FEED_INDEX_ENV_DIR);
+	const char *dir = holt_cred_get("HOLT_UT1_FEED_DIR");
+	if (!dir || !dir[0]) dir = holt_cred_get(HOLT_FEED_INDEX_ENV_DIR);
 	if (!dir || !dir[0]) dir = HOLT_FEED_INDEX_DEFAULT_DIR;
 	return holt_fp_ut1_toulouse_check_dir(dir, host, out);
 }

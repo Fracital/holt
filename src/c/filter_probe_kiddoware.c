@@ -2,6 +2,7 @@
  * src/c/filter_probe_kiddoware.c - Kiddoware Safe Browser URL classification probe.
  */
 #include "filter_probe_kiddoware.h"
+#include "holt/filter_creds.h"
 #include "internal.h"
 
 #include <ctype.h>
@@ -178,11 +179,11 @@ int holt_fp_kiddoware_probe_check(void *ud, const holt_filter_vendor_info *vendo
 
 	snprintf(out->source, sizeof(out->source), "%s", HOLT_KIDDOWARE_SOURCE);
 
-	const char *endpoint = getenv("HOLT_KIDDOWARE_ENDPOINT");
+	const char *endpoint = holt_cred_get("HOLT_KIDDOWARE_ENDPOINT");
 	if (!endpoint || !endpoint[0]) endpoint = HOLT_KIDDOWARE_ENDPOINT;
-	const char *fb_id = getenv("HOLT_KIDDOWARE_FIREBASE_ID");
+	const char *fb_id = holt_cred_get("HOLT_KIDDOWARE_FIREBASE_ID");
 	if (!fb_id || !fb_id[0]) fb_id = HOLT_KIDDOWARE_FIREBASE_ID;
-	const char *key = getenv("HOLT_KIDDOWARE_KEY");
+	const char *key = holt_cred_get("HOLT_KIDDOWARE_KEY");
 	if (!key || !key[0]) key = HOLT_KIDDOWARE_KEY;
 
 	CURL *curl = curl_easy_init();

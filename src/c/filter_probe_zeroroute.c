@@ -4,6 +4,7 @@
  * Linewize.
  */
 #include "filter_probe_zeroroute.h"
+#include "holt/filter_creds.h"
 #include "holt/filter_probe_parsers.h"
 
 #include <ctype.h>
@@ -485,7 +486,7 @@ int holt_fp_blocksi_v2_build_request(const char *host, const char *canonical_url
 	if (bn <= 0 || (size_t)bn >= body_cap) return -1;
 
 	if (auth_hdr_out && auth_cap > 0) {
-		const char *auth = (auth_override && auth_override[0]) ? auth_override : getenv("HOLT_BLOCKSI_V2_AUTH");
+		const char *auth = (auth_override && auth_override[0]) ? auth_override : holt_cred_get("HOLT_BLOCKSI_V2_AUTH");
 		int an = 0;
 		if (auth && auth[0]) {
 			if (strncasecmp(auth, "Authorization:", 14u) == 0) {
@@ -556,11 +557,11 @@ int holt_fp_iboss2_probe_check(void *ud, const holt_filter_vendor_info *vendor,
                                holt_filter_result *out) {
 	(void)ud;
 	(void)vendor;
-	const char *cluster = getenv("HOLT_IBOSS_CLUSTER2");
+	const char *cluster = holt_cred_get("HOLT_IBOSS_CLUSTER2");
 	if (!cluster || !cluster[0]) cluster = HOLT_IBOSS2_DEFAULT_CLUSTER;
-	const char *key = getenv("HOLT_IBOSS_SECURITY_KEY");
+	const char *key = holt_cred_get("HOLT_IBOSS_SECURITY_KEY");
 	if (!key || !key[0]) key = HOLT_IBOSS_DEFAULT_KEY;
-	const char *email = getenv("HOLT_IBOSS_EMAIL");
+	const char *email = holt_cred_get("HOLT_IBOSS_EMAIL");
 	if (!email || !email[0]) email = "test@example.com";
 
 	int rc = holt_fp_iboss_check_cluster(cluster, key, email, canonical_url, host, out);
@@ -575,11 +576,11 @@ int holt_fp_iboss3_probe_check(void *ud, const holt_filter_vendor_info *vendor,
                                holt_filter_result *out) {
 	(void)ud;
 	(void)vendor;
-	const char *cluster = getenv("HOLT_IBOSS_CLUSTER3");
+	const char *cluster = holt_cred_get("HOLT_IBOSS_CLUSTER3");
 	if (!cluster || !cluster[0]) cluster = HOLT_IBOSS3_DEFAULT_CLUSTER;
-	const char *key = getenv("HOLT_IBOSS_SECURITY_KEY");
+	const char *key = holt_cred_get("HOLT_IBOSS_SECURITY_KEY");
 	if (!key || !key[0]) key = HOLT_IBOSS_DEFAULT_KEY;
-	const char *email = getenv("HOLT_IBOSS_EMAIL");
+	const char *email = holt_cred_get("HOLT_IBOSS_EMAIL");
 	if (!email || !email[0]) email = "test@example.com";
 
 	int rc = holt_fp_iboss_check_cluster(cluster, key, email, canonical_url, host, out);
@@ -775,9 +776,9 @@ int holt_fp_securly2_probe_check(void *ud, const holt_filter_vendor_info *vendor
 	(void)ud;
 	(void)vendor;
 	(void)canonical_url;
-	const char *cluster = getenv("HOLT_SECURLY_CLUSTER2");
+	const char *cluster = holt_cred_get("HOLT_SECURLY_CLUSTER2");
 	if (!cluster || !cluster[0]) cluster = HOLT_SECURLY2_DEFAULT_CLUSTER;
-	const char *email = getenv("HOLT_SECURLY_EMAIL2");
+	const char *email = holt_cred_get("HOLT_SECURLY_EMAIL2");
 	if (!email || !email[0]) email = HOLT_SECURLY2_DEFAULT_EMAIL;
 
 	int rc = holt_fp_securly_check_cluster(cluster, email, host, out);
@@ -1293,7 +1294,7 @@ int holt_fp_securly_squid_probe_check(void *ud, const holt_filter_vendor_info *v
 	(void)canonical_url;
 	if (!host || !out || !zr_is_safe_host(host)) return -1;
 
-	const char *override_ip = getenv("HOLT_SECURLY_SQUID_IP");
+	const char *override_ip = holt_cred_get("HOLT_SECURLY_SQUID_IP");
 	if (override_ip && override_ip[0]) {
 		if (securly_squid_try_ip(host, override_ip, out) == 0) {
 			return 0;
@@ -1369,9 +1370,9 @@ int holt_fp_linewize2_probe_check(void *ud, const holt_filter_vendor_info *vendo
 	(void)canonical_url;
 	if (!host || !out || !zr_is_safe_host(host)) return -1;
 
-	const char *base_url = getenv("HOLT_LINEWIZE_BASE_URL2");
+	const char *base_url = holt_cred_get("HOLT_LINEWIZE_BASE_URL2");
 	if (!base_url || !base_url[0]) base_url = HOLT_LINEWIZE_DEFAULT_BASE_URL;
-	const char *device_id = getenv("HOLT_LINEWIZE_DEVICE_ID2");
+	const char *device_id = holt_cred_get("HOLT_LINEWIZE_DEVICE_ID2");
 	if (!device_id || !device_id[0]) device_id = HOLT_LINEWIZE2_DEFAULT_DEVICE_ID;
 
 	return linewize_deviceid_check(base_url, device_id, "linewize-api-b", host, out);
@@ -1385,9 +1386,9 @@ int holt_fp_linewize_nz_probe_check(void *ud, const holt_filter_vendor_info *ven
 	(void)canonical_url;
 	if (!host || !out || !zr_is_safe_host(host)) return -1;
 
-	const char *base_url = getenv("HOLT_LINEWIZE_BASE_URL_NZ");
+	const char *base_url = holt_cred_get("HOLT_LINEWIZE_BASE_URL_NZ");
 	if (!base_url || !base_url[0]) base_url = HOLT_LINEWIZE_DEFAULT_BASE_URL;
-	const char *device_id = getenv("HOLT_LINEWIZE_DEVICE_ID_NZ");
+	const char *device_id = holt_cred_get("HOLT_LINEWIZE_DEVICE_ID_NZ");
 	if (!device_id || !device_id[0]) device_id = HOLT_LINEWIZE_NZ_DEFAULT_DEVICE_ID;
 
 	return linewize_deviceid_check(base_url, device_id, "linewize-api-nz", host, out);
@@ -1800,7 +1801,7 @@ static int zr_cipa_ensure_loaded(void) {
 	}
 
 	g_cipa_missing_path[0] = '\0';
-	const char *env = getenv(HOLT_SECURLY_CIPA_ENV_PATH);
+	const char *env = holt_cred_get(HOLT_SECURLY_CIPA_ENV_PATH);
 	if (env && env[0]) {
 		/* Do not silently fall back when the operator configured an explicit path. */
 		int rc = zr_cipa_load_file(env);
@@ -2162,7 +2163,7 @@ static int zr_lwfb_ensure_loaded(void) {
 	}
 
 	g_lwfb_missing_path[0] = '\0';
-	const char *env = getenv(HOLT_LINEWIZE_FALLBACK_ENV_PATH);
+	const char *env = holt_cred_get(HOLT_LINEWIZE_FALLBACK_ENV_PATH);
 	if (env && env[0]) {
 		int rc = zr_lwfb_load_file(env);
 		if (rc == 0) {

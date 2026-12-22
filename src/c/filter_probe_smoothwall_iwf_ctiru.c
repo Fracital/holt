@@ -3,6 +3,7 @@
  * (IWF cat 171 Child Abuse, CTIRU cat 207 Terrorism, and 24 categorydata.json IDs).
  */
 #include "filter_probe_smoothwall_iwf_ctiru.h"
+#include "holt/filter_creds.h"
 #include "filter_probe_securly_non_cipa.h"
 
 #include <limits.h>
@@ -178,7 +179,7 @@ int holt_fp_smoothwall_iwf_ctiru_check(void *ud, const holt_filter_vendor_info *
 	(void)ud;
 	(void)vendor;
 	(void)canonical_url;
-	const char *dir = getenv("HOLT_SMOOTHWALL_ASSETS_DIR");
+	const char *dir = holt_cred_get("HOLT_SMOOTHWALL_ASSETS_DIR");
 	if (!dir || !dir[0]) {
 		out->verdict = HOLT_VERDICT_UNKNOWN;
 		snprintf(out->source, sizeof(out->source), "%s", HOLT_SMOOTHWALL_IWF_CTIRU_SOURCE);

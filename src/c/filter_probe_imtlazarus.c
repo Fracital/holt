@@ -12,6 +12,7 @@
  * and education.
  */
 #include "filter_probe_imtlazarus.h"
+#include "holt/filter_creds.h"
 
 #include <ctype.h>
 #include <pthread.h>
@@ -274,7 +275,7 @@ static int imt_ensure_loaded(void) {
 		}
 	}
 
-	const char *env = getenv(HOLT_IMTLAZARUS_ENV_PATH);
+	const char *env = holt_cred_get(HOLT_IMTLAZARUS_ENV_PATH);
 	if (env && env[0]) {
 		/* When the operator explicitly configures HOLT_IMT_LIST_PATH, do not
 		 * silently fall back to another file on disk if that path is missing. */

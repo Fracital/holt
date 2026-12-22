@@ -2,6 +2,7 @@
  * src/c/filter_probe_phishdestroy.c - PhishDestroy domain check URL probe.
  */
 #include "filter_probe_phishdestroy.h"
+#include "holt/filter_creds.h"
 #include "internal.h"
 
 #include <ctype.h>
@@ -25,7 +26,7 @@ static int pd_is_safe_host(const char *host) {
 int holt_fp_phishdestroy_build_url(const char *host, char *url_out, size_t cap) {
 	if (!host || !host[0] || !url_out || cap == 0 || !pd_is_safe_host(host)) return -1;
 
-	const char *endpoint = getenv("HOLT_PHISHDESTROY_ENDPOINT");
+	const char *endpoint = holt_cred_get("HOLT_PHISHDESTROY_ENDPOINT");
 	if (!endpoint || !endpoint[0]) endpoint = HOLT_PHISHDESTROY_ENDPOINT;
 
 	int un = snprintf(url_out, cap, "%s?domain=%s", endpoint, host);

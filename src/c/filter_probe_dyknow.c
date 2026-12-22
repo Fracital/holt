@@ -6,6 +6,7 @@
  * OAuth + Core API client flow (js/mjs/clients/oauth.js, js/mjs/clients/core.js).
  */
 #include "filter_probe_dyknow.h"
+#include "holt/filter_creds.h"
 #include "filter_probe_urlguard.h"
 #include "internal.h"
 
@@ -42,14 +43,14 @@ void holt_fp_dyknow_token_cache_free(void) {
 }
 
 int holt_fp_dyknow_is_configured(void) {
-	const char *plan = getenv("HOLT_DYKNOW_PLAN_JSON");
+	const char *plan = holt_cred_get("HOLT_DYKNOW_PLAN_JSON");
 	if (plan && plan[0]) return 1;
 
-	const char *tok = getenv("HOLT_DYKNOW_ACCESS_TOKEN");
+	const char *tok = holt_cred_get("HOLT_DYKNOW_ACCESS_TOKEN");
 	if (tok && tok[0]) return 1;
 
-	const char *user = getenv("HOLT_DYKNOW_USERNAME");
-	const char *ctok = getenv("HOLT_DYKNOW_CUSTOMER_TOKEN");
+	const char *user = holt_cred_get("HOLT_DYKNOW_USERNAME");
+	const char *ctok = holt_cred_get("HOLT_DYKNOW_CUSTOMER_TOKEN");
 	if (user && user[0] && ctok && ctok[0]) return 1;
 
 	return 0;
@@ -573,7 +574,7 @@ static int dk_get_oauth_token(const char *username, const char *password,
 	}
 	pthread_mutex_unlock(&g_dk_mu);
 
-	const char *oauth_url = getenv("HOLT_DYKNOW_OAUTH_URL");
+	const char *oauth_url = holt_cred_get("HOLT_DYKNOW_OAUTH_URL");
 	if (!oauth_url || !oauth_url[0]) oauth_url = HOLT_DYKNOW_DEFAULT_OAUTH_URL;
 	if (!holt_fp_urlguard_check_https_url_impl(oauth_url)) return -1;
 
@@ -584,7 +585,7 @@ static int dk_get_oauth_token(const char *username, const char *password,
 		return -1;
 	}
 
-	const char *client_auth = getenv(HOLT_DYKNOW_CLIENT_BASIC_AUTH_ENV);
+	const char *client_auth = holt_cred_get(HOLT_DYKNOW_CLIENT_BASIC_AUTH_ENV);
 	if (!client_auth || !client_auth[0]) {
 		client_auth = HOLT_DYKNOW_CLIENT_BASIC_AUTH;
 	}
@@ -644,7 +645,7 @@ int holt_fp_dyknow_probe_check(void *ud, const holt_filter_vendor_info *vendor,
 	(void)vendor;
 	if (!host || !out || !dk_is_safe_host(host, strlen(host))) return -1;
 
-	const char *plan_env = getenv("HOLT_DYKNOW_PLAN_JSON");
+	const char *plan_env = holt_cred_get("HOLT_DYKNOW_PLAN_JSON");
 	if (plan_env && plan_env[0]) {
 		size_t plen = 0;
 		char *plan_buf = dk_load_plan_source(plan_env, &plen);
@@ -662,9 +663,9 @@ int holt_fp_dyknow_probe_check(void *ud, const holt_filter_vendor_info *vendor,
 		return rc;
 	}
 
-	const char *direct_tok = getenv("HOLT_DYKNOW_ACCESS_TOKEN");
-	const char *username = getenv("HOLT_DYKNOW_USERNAME");
-	const char *customer_token = getenv("HOLT_DYKNOW_CUSTOMER_TOKEN");
+	const char *direct_tok = holt_cred_get("HOLT_DYKNOW_ACCESS_TOKEN");
+	const char *username = holt_cred_get("HOLT_DYKNOW_USERNAME");
+	const char *customer_token = holt_cred_get("HOLT_DYKNOW_CUSTOMER_TOKEN");
 	if ((!direct_tok || !direct_tok[0]) &&
 	    (!username || !username[0] || !customer_token || !customer_token[0])) {
 		out->verdict = HOLT_VERDICT_UNKNOWN;
@@ -682,8 +683,8 @@ int holt_fp_dyknow_probe_check(void *ud, const holt_filter_vendor_info *vendor,
 			return -1;
 		}
 	} else {
-		const char *password = getenv("HOLT_DYKNOW_PASSWORD");
-		const char *vanity = getenv("HOLT_DYKNOW_VANITY");
+		const char *password = holt_cred_get("HOLT_DYKNOW_PASSWORD");
+		const char *vanity = holt_cred_get("HOLT_DYKNOW_VANITY");
 		if (dk_get_oauth_token(username, password, vanity, customer_token,
 		                       tok, sizeof(tok)) != 0) {
 			holt_secure_zero(tok, sizeof(tok));
@@ -692,7 +693,7 @@ int holt_fp_dyknow_probe_check(void *ud, const holt_filter_vendor_info *vendor,
 		}
 	}
 
-	const char *api_base = getenv("HOLT_DYKNOW_API_BASE");
+	const char *api_base = holt_cred_get("HOLT_DYKNOW_API_BASE");
 	if (!api_base || !api_base[0]) api_base = HOLT_DYKNOW_DEFAULT_API_BASE;
 	if (!holt_fp_urlguard_check_https_url_impl(api_base)) {
 		holt_secure_zero(tok, sizeof(tok));
