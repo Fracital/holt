@@ -4,7 +4,9 @@
  */
 #include "holt/c_backend_v2.h"
 #include "holt/shm_region.h"
+#if defined(HOLT_HAVE_HOLYWISP_APP)
 #include "holywisp/app.h"
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -211,6 +213,7 @@ static void test_slice3_filter_and_byod_routes(void) {
 	holt_free(h);
 }
 
+#if defined(HOLT_HAVE_HOLYWISP_APP)
 extern const hw_app_module *hw_app_module_v1(void);
 extern int hw_app_health_v1(void *state, char *detail, size_t detail_cap);
 
@@ -267,6 +270,7 @@ static void test_hw_module_feature_flag_states(void) {
 	unsetenv("HOLT_C_BACKEND_V2");
 	unsetenv("HOLT_SHM_NAME");
 }
+#endif /* HOLT_HAVE_HOLYWISP_APP */
 
 static void test_c_backend_v2_routes(void) {
 	hw_app_ctx app;
@@ -485,7 +489,9 @@ int main(void) {
 	test_c_backend_v2_routes();
 	test_slice2_forward_auth_and_session();
 	test_slice3_filter_and_byod_routes();
+#if defined(HOLT_HAVE_HOLYWISP_APP)
 	test_hw_module_feature_flag_states();
+#endif
 	printf("test_c_backend_v2: %s\n", g_failed ? "FAIL" : "PASS");
 	return g_failed ? 1 : 0;
 }
