@@ -49,8 +49,9 @@ going; `VENDOR.md` says what came from abulxt; this file says how to work here.
 - Chunk names (`s_*.js`, hashed `assets/*`) change every build. Never hardcode them. Never hand-edit
   `main/dist/`.
 
-## Verification before hand-off
+## Verification and CI
 
+- Local gate: `hw_verify` (auto-uses `@sysce/estrogen` fmt/lint/check/tidy when present, falls back to npm/make).
 - `make check` (`tsc -b`, `node --test`). `shield/module.test.mjs` "top-level await" is
   a known failure inherited from abulxt (the test harness transforms its fixture to `cjs`); it
   fails identically there and is fixed there first.
@@ -58,6 +59,7 @@ going; `VENDOR.md` says what came from abulxt; this file says how to work here.
 - A change to the embed page or loader: `make e2e` (real Chrome, compiled build, framed cross-site).
 - A server route change: run the service against a temporary config (`HOLT_CONFIG=…`) and hit the
   real endpoint.
+- CI runs on `holywisp ci` (`.holywisp-ci.json` -> `https://ci.eli.gift/`, webhook triggered on `git push`). Track runs via `holywisp ci latest holt`, `holywisp ci watch <runId>`, `holywisp ci logs <runId>`, or `hw_ci({ action: "latest"|"watch"|"logs"|"trigger", repo: "holt" })`. Deploy when green with `hw_ship` (or `hw_deploy`). Cross-target builds: `--steps cross:all`. No `runs-on: self-hosted` GitHub Actions workflows remain (`.github/workflows/deploy.yml` was removed in `053524c`).
 
 ## Style
 
