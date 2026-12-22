@@ -69,6 +69,9 @@ void holt_shm_close(holt_shm_region *r);
 /* Return "host_arena", "posix_shm", "anon", or "off" (when r is NULL). */
 const char *holt_shm_backend_name(const holt_shm_region *r);
 
+/* Return the active segment name (e.g. "/holt_shared_v1_arena", "/holt_shared_v1", "/anon", or "off"). */
+const char *holt_shm_segment_name(const holt_shm_region *r);
+
 /*
  * Look up a canonical slot published through the host hw_shm_arena_* contract
  * (e.g. HW_SHM_SLOT_JS2WASM_BYTECODE or HW_SHM_SLOT_HOLT_FILTER_LISTS).

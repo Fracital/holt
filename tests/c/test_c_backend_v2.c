@@ -4,6 +4,7 @@
  */
 #include "holt/c_backend_v2.h"
 #include "holt/shm_region.h"
+#include "internal.h"
 #if defined(HOLT_HAVE_HOLYWISP_APP)
 #include "holywisp/app.h"
 #endif
@@ -11,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -246,6 +248,36 @@ static void test_hw_module_feature_flag_states(void) {
 	resp.file_fd = -1;
 	(void)mod->on_http(st_off, &req, &resp);
 	CHECK(resp.status != 200, "flag OFF does not serve c-backend status 200");
+	printf("flag=OFF GET /_holt/api/c-backend/status -> %d %s\n",
+	       resp.status, resp.body ? (const char *)resp.body : "");
+	if (resp.body && resp.body != resp.inline_body) free(resp.body);
+
+	hw_app_header xh_hdr[1] = { { "X-Holt", "1" } };
+	hw_app_http_req off_r;
+	memset(&off_r, 0, sizeof(off_r));
+	off_r.method = "GET";
+	off_r.path = "/systemya/_holt/api/byod/resolve";
+	off_r.query = "host=example.com";
+	off_r.headers = xh_hdr;
+	off_r.header_count = 1;
+	memset(&resp, 0, sizeof(resp));
+	resp.body = resp.inline_body;
+	resp.body_cap = HW_APP_INLINE_BODY - 1u;
+	resp.file_fd = -1;
+	(void)mod->on_http(st_off, &off_r, &resp);
+	printf("flag=OFF GET /systemya/_holt/api/byod/resolve -> %d %s\n",
+	       resp.status, resp.body ? (const char *)resp.body : "");
+	if (resp.body && resp.body != resp.inline_body) free(resp.body);
+
+	off_r.path = "/systemya/_holt/api/account/profile";
+	off_r.query = "";
+	memset(&resp, 0, sizeof(resp));
+	resp.body = resp.inline_body;
+	resp.body_cap = HW_APP_INLINE_BODY - 1u;
+	resp.file_fd = -1;
+	(void)mod->on_http(st_off, &off_r, &resp);
+	printf("flag=OFF GET /systemya/_holt/api/account/profile -> %d %s\n",
+	       resp.status, resp.body ? (const char *)resp.body : "");
 	if (resp.body && resp.body != resp.inline_body) free(resp.body);
 	mod->destroy(st_off);
 
@@ -255,8 +287,9 @@ static void test_hw_module_feature_flag_states(void) {
 	void *st_on = mod->init(&host, err, sizeof(err));
 	CHECK(st_on != NULL, "hw_module init with flag ON");
 	CHECK(hw_app_health_v1(st_on, health, sizeof(health)) == 0 &&
-	      strstr(health, "c_backend_v2=1 shm=1 shm_mode=") != NULL,
-	      "health reports c_backend_v2=1 shm=1 shm_mode=...");
+	      strstr(health, "c_backend_v2=1 shm=1 shm_mode=") != NULL &&
+	      strstr(health, "shm_name=") != NULL,
+	      "health reports c_backend_v2=1 shm=1 shm_mode=... shm_name=...");
 
 	memset(&resp, 0, sizeof(resp));
 	resp.body = resp.inline_body;
@@ -266,7 +299,50 @@ static void test_hw_module_feature_flag_states(void) {
 	      resp.body != NULL && strstr((const char *)resp.body, "\"c_backend_v2\":true") != NULL &&
 	      strstr((const char *)resp.body, "\"shm_mapped\":true") != NULL,
 	      "flag ON serves /_holt/api/c-backend/status 200 through hw_module");
+	printf("flag=ON  GET /_holt/api/c-backend/status -> %d %s\n",
+	       resp.status, resp.body ? (const char *)resp.body : "");
 	if (resp.body && resp.body != resp.inline_body) free(resp.body);
+
+	/* Also verify ON vs OFF for /systemya/_holt/api/byod/resolve and /systemya/_holt/api/account/profile */
+	hw_app_host_ctx host_nolic;
+	memset(&host_nolic, 0, sizeof(host_nolic));
+	host_nolic.abi_version = HW_APP_ABI_VERSION;
+	host_nolic.arg = "licensing=0";
+	void *st_nolic_on = mod->init(&host_nolic, err, sizeof(err));
+	CHECK(st_nolic_on != NULL, "hw_module init with licensing=0 flag ON");
+
+	hw_app_http_req r2;
+	memset(&r2, 0, sizeof(r2));
+	r2.method = "GET";
+	r2.path = "/systemya/_holt/api/byod/resolve";
+	r2.query = "host=example.com";
+	r2.headers = xh_hdr;
+	r2.header_count = 1;
+	memset(&resp, 0, sizeof(resp));
+	resp.body = resp.inline_body;
+	resp.body_cap = HW_APP_INLINE_BODY - 1u;
+	resp.file_fd = -1;
+	CHECK(mod->on_http(st_nolic_on, &r2, &resp) == 1 && resp.status == 200 &&
+	      strstr((const char *)resp.body, "\"host\":\"example.com\"") != NULL,
+	      "flag ON serves /systemya/_holt/api/byod/resolve 200 through hw_module");
+	printf("flag=ON  GET /systemya/_holt/api/byod/resolve -> %d %s\n",
+	       resp.status, resp.body ? (const char *)resp.body : "");
+	if (resp.body && resp.body != resp.inline_body) free(resp.body);
+
+	r2.path = "/systemya/_holt/api/account/profile";
+	r2.query = "";
+	memset(&resp, 0, sizeof(resp));
+	resp.body = resp.inline_body;
+	resp.body_cap = HW_APP_INLINE_BODY - 1u;
+	resp.file_fd = -1;
+	CHECK(mod->on_http(st_nolic_on, &r2, &resp) == 1 && resp.status == 401 &&
+	      strstr((const char *)resp.body, "Sign in to continue.") != NULL,
+	      "flag ON serves /systemya/_holt/api/account/profile 401 without Bearer");
+	printf("flag=ON  GET /systemya/_holt/api/account/profile (no auth) -> %d %s\n",
+	       resp.status, resp.body ? (const char *)resp.body : "");
+	if (resp.body && resp.body != resp.inline_body) free(resp.body);
+	mod->destroy(st_nolic_on);
+
 	mod->destroy(st_on);
 	unsetenv("HOLT_C_BACKEND_V2");
 	unsetenv("HOLT_SHM_NAME");
@@ -633,6 +709,567 @@ static void test_slice4_guard_byod_and_account_routes(void) {
 	holt_free(h);
 }
 
+static void test_slice5_healthz_api_me_and_captcha_routes(void) {
+	hw_app_ctx app;
+	memset(&app, 0, sizeof(app));
+	app.abi_version = HOLT_ABI_VERSION;
+
+	holt_config hcfg;
+	holt_config_defaults(&hcfg);
+	snprintf(hcfg.session_secret, sizeof(hcfg.session_secret), "test-v2-slice5-session-secret");
+	hcfg.licensing_enabled = 0;
+
+	holt_ctx *h = holt_new(&hcfg, &app);
+	CHECK(h != NULL, "slice5 holt_new");
+	holt_c_backend_v2_cfg v2 = { .enabled = 1, .holt = h, .shm = NULL };
+
+	holt_http_req req;
+	holt_http_resp resp;
+
+	/* 1. GET /healthz -> 200 text/plain "ok"; POST /healthz -> 405 */
+	memset(&req, 0, sizeof(req));
+	req.method = "GET";
+	req.path = "/healthz";
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 200 &&
+	      resp.body_len == 2u && memcmp(resp.body, "ok", 2u) == 0 &&
+	      strstr(resp.content_type, "text/plain") != NULL,
+	      "GET /healthz -> 200 text/plain ok");
+	holt_http_resp_free(&resp);
+
+	req.method = "POST";
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 405,
+	      "POST /healthz -> 405");
+	holt_http_resp_free(&resp);
+
+	/* 2. GET /api/me -> 401 token-expired without Bearer, 200 with valid Bearer */
+	memset(&req, 0, sizeof(req));
+	req.method = "GET";
+	req.path = "/api/me";
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 401 &&
+	      strstr((const char *)resp.body, "\"code\":\"token-expired\"") != NULL,
+	      "GET /api/me without Bearer -> 401 token-expired");
+	holt_http_resp_free(&resp);
+
+	holt_principal pr;
+	memset(&pr, 0, sizeof(pr));
+	snprintf(pr.key, sizeof(pr.key), "fracital:u7");
+	snprintf(pr.platform_id, sizeof(pr.platform_id), "fracital");
+	snprintf(pr.name, sizeof(pr.name), "vida");
+	pr.email_verified = 1;
+	char tok[2048];
+	CHECK(holt_issue_session(h, &pr, 900, tok, sizeof(tok)) == 0, "issue slice5 session");
+	char auth_val[2100];
+	snprintf(auth_val, sizeof(auth_val), "Bearer %s", tok);
+	holt_http_header ah[1] = { { "Authorization", auth_val } };
+	req.headers = ah;
+	req.header_count = 1;
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 200 &&
+	      strstr((const char *)resp.body, "\"key\":\"fracital:u7\"") != NULL &&
+	      strstr((const char *)resp.body, "\"emailVerified\":true") != NULL,
+	      "GET /api/me with valid Bearer -> 200 principal");
+	holt_http_resp_free(&resp);
+
+	/* 3. GET /<platform>/_holt/api/captcha/config & POST /<platform>/_holt/api/captcha/verify */
+	holt_http_header xh[1] = { { "X-Holt", "1" } };
+	memset(&req, 0, sizeof(req));
+	req.method = "GET";
+	req.path = "/fracital/_holt/api/captcha/config";
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 403,
+	      "GET captcha/config without X-Holt -> 403");
+	holt_http_resp_free(&resp);
+
+	req.headers = xh;
+	req.header_count = 1;
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 200 &&
+	      strstr((const char *)resp.body, "\"provider\":\"holt-guard\"") != NULL,
+	      "GET captcha/config with X-Holt -> 200");
+	holt_http_resp_free(&resp);
+
+	req.method = "POST";
+	req.path = "/fracital/_holt/api/captcha/verify";
+	const char *empty_body = "{}";
+	req.body = (const uint8_t *)empty_body;
+	req.body_len = strlen(empty_body);
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 400,
+	      "POST captcha/verify missing token -> 400");
+	holt_http_resp_free(&resp);
+
+	const char *bad_tok = "{\"token\":\"invalid.token\"}";
+	req.body = (const uint8_t *)bad_tok;
+	req.body_len = strlen(bad_tok);
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 200 &&
+	      strstr((const char *)resp.body, "\"ok\":false") != NULL,
+	      "POST captcha/verify invalid token -> 200 ok:false");
+	holt_http_resp_free(&resp);
+
+	holt_free(h);
+}
+
+static void test_slice6_cors_session_and_avatars_routes(void) {
+	hw_app_ctx app;
+	memset(&app, 0, sizeof(app));
+	app.abi_version = HOLT_ABI_VERSION;
+
+	holt_config hcfg;
+	holt_config_defaults(&hcfg);
+	snprintf(hcfg.session_secret, sizeof(hcfg.session_secret), "test-v2-slice6-session-secret");
+	hcfg.licensing_enabled = 0;
+
+	holt_ctx *h = holt_new(&hcfg, &app);
+	CHECK(h != NULL, "slice6 holt_new");
+	holt_c_backend_v2_cfg v2 = { .enabled = 1, .holt = h, .shm = NULL };
+
+	holt_http_req req;
+	holt_http_resp resp;
+
+	/* 1. OPTIONS /api/session CORS preflight: https -> 204, http://evil -> 403 */
+	holt_http_header ok_orig[1] = { { "Origin", "https://fracit.al" } };
+	memset(&req, 0, sizeof(req));
+	req.method = "OPTIONS";
+	req.path = "/api/session";
+	req.headers = ok_orig;
+	req.header_count = 1;
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 204,
+	      "OPTIONS /api/session https origin -> 204");
+	holt_http_resp_free(&resp);
+
+	holt_http_header bad_orig[1] = { { "Origin", "http://evil.example" } };
+	req.headers = bad_orig;
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 403,
+	      "OPTIONS /api/session non-https origin -> 403");
+	holt_http_resp_free(&resp);
+
+	/* 2. POST /api/session: bad request, missing token, valid token exchange */
+	memset(&req, 0, sizeof(req));
+	req.method = "GET";
+	req.path = "/api/session";
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 405,
+	      "GET /api/session -> 405");
+	holt_http_resp_free(&resp);
+
+	req.method = "POST";
+	const char *no_tok = "{\"platform\":\"fracital\"}";
+	req.body = (const uint8_t *)no_tok;
+	req.body_len = strlen(no_tok);
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 400,
+	      "POST /api/session missing token -> 400");
+	holt_http_resp_free(&resp);
+
+	holt_principal pr;
+	memset(&pr, 0, sizeof(pr));
+	snprintf(pr.key, sizeof(pr.key), "fracital:u42");
+	snprintf(pr.platform_id, sizeof(pr.platform_id), "fracital");
+	snprintf(pr.name, sizeof(pr.name), "vida");
+	char tok[2048];
+	CHECK(holt_issue_session(h, &pr, 900, tok, sizeof(tok)) == 0, "issue slice6 token");
+	char sess_body[2300];
+	snprintf(sess_body, sizeof(sess_body), "{\"platform\":\"fracital\",\"token\":\"%s\"}", tok);
+	req.body = (const uint8_t *)sess_body;
+	req.body_len = strlen(sess_body);
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 200 &&
+	      strstr((const char *)resp.body, "\"session\":\"") != NULL &&
+	      strstr((const char *)resp.body, "\"key\":\"fracital:u42\"") != NULL,
+	      "POST /api/session valid token -> 200 session");
+	holt_http_resp_free(&resp);
+
+	/* 3. GET/HEAD /avatars/<64hex>.webp -> 404; POST -> 405 */
+	memset(&req, 0, sizeof(req));
+	req.method = "GET";
+	req.path = "/avatars/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.webp";
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 404,
+	      "GET /avatars/<64hex>.webp -> 404");
+	holt_http_resp_free(&resp);
+
+	req.method = "POST";
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 405,
+	      "POST /avatars/<64hex>.webp -> 405");
+	holt_http_resp_free(&resp);
+
+	holt_free(h);
+}
+
+static const char *resp_header_val(const holt_http_resp *resp, const char *name) {
+	size_t nlen = strlen(name);
+	for (size_t i = 0; i < resp->extra_header_count; i++) {
+		const char *line = resp->extra_headers[i];
+		if (strncasecmp(line, name, nlen) == 0 && line[nlen] == ':') {
+			const char *v = line + nlen + 1;
+			while (*v == ' ' || *v == '\t') v++;
+			return v;
+		}
+	}
+	return NULL;
+}
+
+static void test_slice7_embed_loader_and_proxy_routes(void) {
+	hw_app_ctx app;
+	memset(&app, 0, sizeof(app));
+	app.abi_version = HOLT_ABI_VERSION;
+
+	holt_config hcfg;
+	holt_config_defaults(&hcfg);
+	snprintf(hcfg.session_secret, sizeof(hcfg.session_secret), "test-v2-slice7-session-secret-012345");
+	snprintf(hcfg.license_secret, sizeof(hcfg.license_secret), "test-v2-slice7-license-secret-012345");
+	hcfg.licensing_enabled = 1;
+	hcfg.platform_count = 1;
+	snprintf(hcfg.platforms[0].id, sizeof(hcfg.platforms[0].id), "fracital");
+	snprintf(hcfg.platforms[0].name, sizeof(hcfg.platforms[0].name), "Fracital");
+	snprintf(hcfg.platforms[0].identity_namespace, sizeof(hcfg.platforms[0].identity_namespace), "fracital");
+	hcfg.platforms[0].trusted = 1;
+	hcfg.platforms[0].chat_enabled = 1;
+	snprintf(hcfg.platforms[0].default_guild, sizeof(hcfg.platforms[0].default_guild), "123456789012345678");
+
+	holt_ctx *h = holt_new(&hcfg, &app);
+	CHECK(h != NULL, "slice7 holt_new");
+	holt_shm_region *shm = holt_shm_open("/anon", 0);
+	CHECK(shm != NULL, "slice7 holt_shm_open");
+
+	char lic_tok[1024];
+	const char *lic_payload =
+		"{\"typ\":\"holt-license\",\"lid\":\"lic_slice7_1\",\"platform\":\"fracital\","
+		"\"iat\":1700000000,\"exp\":4102444800}";
+	CHECK(holt_jwt_sign_hs256(lic_payload, hcfg.license_secret, lic_tok, sizeof(lic_tok)) == 0,
+	      "issue slice7 license");
+
+	const char *loader_src = "window.HoltEmbed = true;\n";
+	const char *embed_doc = "<!doctype html><html><head><script>console.log(1)</script></head><body></body></html>";
+	holt_c_backend_v2_cfg v2 = {
+		.enabled = 1,
+		.holt = h,
+		.shm = shm,
+		.loader_js = loader_src,
+		.loader_js_len = strlen(loader_src),
+		.embed_html = embed_doc,
+		.embed_html_len = strlen(embed_doc),
+		.public_origin = "https://holt.example",
+	};
+
+	holt_http_req req;
+	holt_http_resp resp;
+
+	/* 1. GET /holt-embed.js -> 200 text/javascript + ACAO *; POST -> 405 */
+	memset(&req, 0, sizeof(req));
+	req.method = "POST";
+	req.path = "/holt-embed.js";
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 405,
+	      "POST /holt-embed.js -> 405");
+	holt_http_resp_free(&resp);
+
+	req.method = "GET";
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 200 &&
+	      strstr(resp.content_type, "text/javascript") != NULL &&
+	      resp_header_val(&resp, "Access-Control-Allow-Origin") != NULL &&
+	      strcmp(resp_header_val(&resp, "Access-Control-Allow-Origin"), "*") == 0 &&
+	      resp.body_len == strlen(loader_src),
+	      "GET /holt-embed.js -> 200 with ACAO * and loader body");
+	holt_http_resp_free(&resp);
+
+	/* 2. GET /embed: unknown platform -> 404; unlicensed -> 403; licensed -> 200 with CSP + platform block */
+	memset(&req, 0, sizeof(req));
+	req.method = "GET";
+	req.path = "/embed";
+	req.query = "platform=nonexistent";
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 404,
+	      "GET /embed?platform=nonexistent -> 404");
+	holt_http_resp_free(&resp);
+
+	req.query = "platform=fracital";
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 403,
+	      "GET /embed without license -> 403");
+	holt_http_resp_free(&resp);
+
+	char embed_q[1200];
+	snprintf(embed_q, sizeof(embed_q), "platform=fracital&license=%s", lic_tok);
+	req.query = embed_q;
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 200 &&
+	      resp_header_val(&resp, "Content-Security-Policy") != NULL &&
+	      strstr(resp_header_val(&resp, "Content-Security-Policy"), "'sha256-") != NULL &&
+	      strstr((const char *)resp.body, "id=\"holt-platform\"") != NULL &&
+	      strstr((const char *)resp.body, "\"mode\":\"iframe\"") != NULL,
+	      "GET /embed licensed -> 200 with CSP sha256 hash and iframe platform block");
+	holt_http_resp_free(&resp);
+
+	/* 3. GET /<platform> (no trailing slash): unlicensed -> 403; licensed -> 308 with Location */
+	memset(&req, 0, sizeof(req));
+	req.method = "GET";
+	req.path = "/fracital";
+	req.query = "tab=chat";
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 403,
+	      "GET /fracital unlicensed -> 403");
+	holt_http_resp_free(&resp);
+
+	holt_http_header lic_hdr[1] = { { "X-Holt-License", lic_tok } };
+	req.headers = lic_hdr;
+	req.header_count = 1;
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 308 &&
+	      resp_header_val(&resp, "Location") != NULL &&
+	      strcmp(resp_header_val(&resp, "Location"), "https://holt.example/fracital/?tab=chat") == 0,
+	      "GET /fracital licensed -> 308 Location https://holt.example/fracital/?tab=chat");
+	holt_http_resp_free(&resp);
+
+	/* 4. GET/HEAD /<platform>/ (proxy embed page): 403 unlicensed, 405 POST, 200 with COEP + homeGuild */
+	memset(&req, 0, sizeof(req));
+	req.method = "GET";
+	req.path = "/fracital/";
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 403,
+	      "GET /fracital/ unlicensed -> 403");
+	holt_http_resp_free(&resp);
+
+	req.headers = lic_hdr;
+	req.header_count = 1;
+	req.method = "POST";
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 405,
+	      "POST /fracital/ -> 405");
+	holt_http_resp_free(&resp);
+
+	req.method = "GET";
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 200 &&
+	      resp_header_val(&resp, "Cross-Origin-Embedder-Policy") != NULL &&
+	      strcmp(resp_header_val(&resp, "Cross-Origin-Embedder-Policy"), "credentialless") == 0 &&
+	      strstr((const char *)resp.body, "\"mode\":\"proxy\"") != NULL &&
+	      strstr((const char *)resp.body, "\"homeGuild\":\"123456789012345678\"") != NULL,
+	      "GET /fracital/ licensed -> 200 with COEP credentialless and proxy homeGuild");
+	holt_http_resp_free(&resp);
+
+	req.method = "HEAD";
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 200 &&
+	      resp.body_len == 0,
+	      "HEAD /fracital/ licensed -> 200 empty body");
+	holt_http_resp_free(&resp);
+
+	/* 5. Status & health JSON include distinct shm_name alongside shm_mode */
+	memset(&req, 0, sizeof(req));
+	req.method = "GET";
+	req.path = "/_holt/api/c-backend/status";
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 200 &&
+	      strstr((const char *)resp.body, "\"shm_mode\":\"anon\"") != NULL &&
+	      strstr((const char *)resp.body, "\"shm_name\":\"/anon\"") != NULL,
+	      "GET /_holt/api/c-backend/status reports shm_mode and shm_name");
+	holt_http_resp_free(&resp);
+
+	/* 6. POST /<platform>/_holt/session honors trusted platform flag */
+	holt_http_header sess_hdrs[3] = {
+		{ "X-Holt-License", lic_tok },
+		{ "X-Holt", "1" },
+		{ "Cookie", "sid=abc" },
+	};
+	const char *admin_state = "{\"id\":\"u1\",\"displayName\":\"Vida\",\"admin\":true}";
+	memset(&req, 0, sizeof(req));
+	req.method = "POST";
+	req.path = "/fracital/_holt/session";
+	req.headers = sess_hdrs;
+	req.header_count = 3;
+	req.body = (const uint8_t *)admin_state;
+	req.body_len = strlen(admin_state);
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 200 &&
+	      strstr((const char *)resp.body, "\"admin\":true") != NULL,
+	      "POST /fracital/_holt/session preserves admin:true for trusted platform");
+	holt_http_resp_free(&resp);
+
+	holt_shm_close(shm);
+	holt_free(h);
+}
+
+static void test_slice8_internal_account_and_onboarding_routes(void) {
+	hw_app_ctx app;
+	memset(&app, 0, sizeof(app));
+	app.abi_version = HOLT_ABI_VERSION;
+
+	holt_config hcfg;
+	holt_config_defaults(&hcfg);
+	snprintf(hcfg.session_secret, sizeof(hcfg.session_secret), "test-v2-slice8-session-secret-012345");
+	snprintf(hcfg.license_secret, sizeof(hcfg.license_secret), "test-v2-slice8-license-secret-012345");
+	hcfg.licensing_enabled = 1;
+	hcfg.platform_count = 1;
+	snprintf(hcfg.platforms[0].id, sizeof(hcfg.platforms[0].id), "fracital");
+	snprintf(hcfg.platforms[0].name, sizeof(hcfg.platforms[0].name), "Fracital");
+	snprintf(hcfg.platforms[0].identity_namespace, sizeof(hcfg.platforms[0].identity_namespace), "fracital");
+	hcfg.platforms[0].trusted = 1;
+	hcfg.platforms[0].chat_enabled = 1;
+
+	holt_ctx *h = holt_new(&hcfg, &app);
+	CHECK(h != NULL, "slice8 holt_new");
+	holt_shm_region *shm = holt_shm_open("/anon", 0);
+	CHECK(shm != NULL, "slice8 holt_shm_open");
+
+	char lic_tok[1024];
+	const char *lic_payload =
+		"{\"typ\":\"holt-license\",\"lid\":\"lic_slice8_1\",\"platform\":\"fracital\","
+		"\"iat\":1700000000,\"exp\":4102444800}";
+	CHECK(holt_jwt_sign_hs256(lic_payload, hcfg.license_secret, lic_tok, sizeof(lic_tok)) == 0,
+	      "issue slice8 license");
+
+	holt_principal pr;
+	memset(&pr, 0, sizeof(pr));
+	snprintf(pr.key, sizeof(pr.key), "fracital:u88");
+	snprintf(pr.platform_id, sizeof(pr.platform_id), "fracital");
+	snprintf(pr.name, sizeof(pr.name), "vida");
+	char sess_tok[2048];
+	CHECK(holt_issue_session(h, &pr, 900, sess_tok, sizeof(sess_tok)) == 0, "issue slice8 session");
+	char signed_pr[2048];
+	CHECK(holt_sign_principal(h, &pr, signed_pr, sizeof(signed_pr)) == 0, "sign slice8 principal");
+
+	holt_c_backend_v2_cfg v2 = { .enabled = 1, .holt = h, .shm = shm };
+	holt_http_req req;
+	holt_http_resp resp;
+
+	/* 1. Internal /api/holt-account/presence & guild-folders (X-Holt-Principal auth) */
+	memset(&req, 0, sizeof(req));
+	req.method = "POST";
+	req.path = "/api/holt-account/presence";
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 401,
+	      "POST /api/holt-account/presence without X-Holt-Principal -> 401");
+	holt_http_resp_free(&resp);
+
+	holt_http_header pr_hdr[1] = { { "X-Holt-Principal", signed_pr } };
+	const char *pbody = "{\"status\":\"invisible\"}";
+	req.headers = pr_hdr;
+	req.header_count = 1;
+	req.body = (const uint8_t *)pbody;
+	req.body_len = strlen(pbody);
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 200 &&
+	      strstr((const char *)resp.body, "\"status\":\"invisible\"") != NULL &&
+	      strstr((const char *)resp.body, "\"shown\":\"offline\"") != NULL,
+	      "POST /api/holt-account/presence invisible -> 200 shown:offline");
+	holt_http_resp_free(&resp);
+
+	const char *gf_body = "{\"guildFolders\":[{\"id\":9,\"guildIds\":[\"123456789012345678\"]}]}";
+	req.path = "/api/holt-account/guild-folders";
+	req.body = (const uint8_t *)gf_body;
+	req.body_len = strlen(gf_body);
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 200 &&
+	      strstr((const char *)resp.body, "\"id\":9") != NULL,
+	      "POST /api/holt-account/guild-folders -> 200");
+	holt_http_resp_free(&resp);
+
+	req.method = "GET";
+	req.body = NULL;
+	req.body_len = 0;
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 200 &&
+	      strstr((const char *)resp.body, "\"id\":9") != NULL,
+	      "GET /api/holt-account/guild-folders reads back shm payload");
+	holt_http_resp_free(&resp);
+
+	/* 2. Discord onboarding routes: license first, guild snowflake, guest GET, auth POST */
+	memset(&req, 0, sizeof(req));
+	req.method = "GET";
+	req.path = "/fracital/_holt/api/discord/bridge/onboarding";
+	req.query = "guild=123456789012345678";
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 403,
+	      "GET onboarding unlicensed -> 403");
+	holt_http_resp_free(&resp);
+
+	holt_http_header lic_hdr[1] = { { "X-Holt-License", lic_tok } };
+	req.headers = lic_hdr;
+	req.header_count = 1;
+	req.query = "guild=not-a-snowflake";
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 404 &&
+	      strstr((const char *)resp.body, "\"code\":10004") != NULL,
+	      "GET onboarding invalid guild -> 404 Unknown Guild 10004");
+	holt_http_resp_free(&resp);
+
+	req.query = "guild=123456789012345678";
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 200 &&
+	      strstr((const char *)resp.body, "\"showAllChannels\":true") != NULL,
+	      "GET onboarding guest with valid guild -> 200");
+	holt_http_resp_free(&resp);
+
+	/* POST channel-optin/show-all without Bearer -> 401; with Bearer -> 200 */
+	const char *sa_body = "{\"guild\":\"123456789012345678\",\"showAllChannels\":false}";
+	req.method = "POST";
+	req.path = "/fracital/_holt/api/discord/bridge/channel-optin/show-all";
+	req.query = "";
+	req.body = (const uint8_t *)sa_body;
+	req.body_len = strlen(sa_body);
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 401,
+	      "POST channel-optin/show-all without Bearer -> 401");
+	holt_http_resp_free(&resp);
+
+	char auth_val[2100];
+	snprintf(auth_val, sizeof(auth_val), "Bearer %s", sess_tok);
+	holt_http_header lic_auth[2] = {
+		{ "X-Holt-License", lic_tok },
+		{ "Authorization", auth_val },
+	};
+	req.headers = lic_auth;
+	req.header_count = 2;
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 200 &&
+	      strstr((const char *)resp.body, "\"showAllChannels\":false") != NULL,
+	      "POST channel-optin/show-all with Bearer -> 200 showAllChannels:false");
+	holt_http_resp_free(&resp);
+
+	/* POST channel-optin: invalid channel -> 404 10003; valid channel -> 200 */
+	const char *bad_ch = "{\"guild\":\"123456789012345678\",\"channelId\":\"bad\",\"optedIn\":true}";
+	req.path = "/fracital/_holt/api/discord/bridge/channel-optin";
+	req.body = (const uint8_t *)bad_ch;
+	req.body_len = strlen(bad_ch);
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 404 &&
+	      strstr((const char *)resp.body, "\"code\":10003") != NULL,
+	      "POST channel-optin invalid channel -> 404 10003");
+	holt_http_resp_free(&resp);
+
+	const char *ok_ch = "{\"guild\":\"123456789012345678\",\"channelId\":\"222222222222222222\",\"optedIn\":true}";
+	req.body = (const uint8_t *)ok_ch;
+	req.body_len = strlen(ok_ch);
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 200 &&
+	      strstr((const char *)resp.body, "\"optedInChannelIds\":[\"222222222222222222\"]") != NULL,
+	      "POST channel-optin valid channel -> 200 optedInChannelIds");
+	holt_http_resp_free(&resp);
+
+	/* POST onboarding/responses -> 400 no onboarding questions */
+	const char *resp_body = "{\"guild\":\"123456789012345678\",\"optionIds\":[]}";
+	req.path = "/fracital/_holt/api/discord/bridge/onboarding/responses";
+	req.body = (const uint8_t *)resp_body;
+	req.body_len = strlen(resp_body);
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 400 &&
+	      strstr((const char *)resp.body, "no onboarding questions") != NULL,
+	      "POST onboarding/responses -> 400 no onboarding questions");
+	holt_http_resp_free(&resp);
+
+	holt_shm_close(shm);
+	holt_free(h);
+}
+
 int main(void) {
 	test_shm_cross_mapping();
 	test_shm_cross_process_wasm();
@@ -641,6 +1278,10 @@ int main(void) {
 	test_slice2_forward_auth_and_session();
 	test_slice3_filter_and_byod_routes();
 	test_slice4_guard_byod_and_account_routes();
+	test_slice5_healthz_api_me_and_captcha_routes();
+	test_slice6_cors_session_and_avatars_routes();
+	test_slice7_embed_loader_and_proxy_routes();
+	test_slice8_internal_account_and_onboarding_routes();
 #if defined(HOLT_HAVE_HOLYWISP_APP)
 	test_hw_module_feature_flag_states();
 #endif

@@ -149,9 +149,41 @@ Holt uses the same JS2WASM toolchain as PowerMouse (`/home/dev/src/powermouse/ru
   - Run `6b2afbbe-7f4`: failed on GCC 16 `-Werror=format-truncation=` in `src/c/c_backend_v2.c:394` (`snprintf` worst-case 2804 bytes into 2800-byte buffer; fixed in `4777571` by sizing `json[3072]`).
   - Run `6b2afbd7-8c4f`: failed in standalone CI because `tests/c/test_c_backend_v2.c` included `holywisp/app.h` unconditionally (fixed in `f74eba0` with `HOLT_HAVE_HOLYWISP_APP` and `HOLT_HAVE_HOLYWISP_SHM_ARENA` CMake guards).
   - Run `6b2afc1e-6124`: GREEN on `host-bench` (`15072 ms` total: `build` `9550 ms`, `test` `3824 ms`, `90/90` tests passed in `3.50 s`).
+  - Run `6b2afe53-120e`: GREEN on `devbox` (`27517 ms` total: `build` `19747 ms`, `test` `7161 ms`, `90/90` tests passed in `7.08 s`).
+  - Note on test count: standalone CI reports `90/90` while local `build-c` reports `91/91` because `HOLT_HAVE_HOLYWISP_APP` is off in the CI sandbox (no `../holyWisp` sibling checkout), so `test_hw_app_module` is skipped in CI and runs locally.
 - **Migrated `HOLT_C_BACKEND_V2` routes (`src/c/c_backend_v2.c`, tested in `tests/c/test_c_backend_v2.c`)**:
-  - Status and health: `GET /_holt/api/c-backend/status`, `GET /_holt/api/health`.
+  - Status and health: `GET /healthz`, `GET /_holt/api/c-backend/status`, `GET /_holt/api/health` (both report `shm_mode` and `shm_name`).
+  - Embed, loader, and avatars: `GET /holt-embed.js`, `GET /embed`, `GET /<platform>` (308 redirect to `/<platform>/`), `GET/HEAD /<platform>/` (proxy embed page with CSP, COEP `credentialless`, Referrer-Policy, and `#holt-platform` JSON block), `GET/HEAD /avatars/<64hex>.webp`.
+  - Iframe session and CORS: `OPTIONS /api/*`, `GET /api/me`, `POST /api/session`.
+  - Internal account routes: `POST /api/holt-account/presence`, `GET/POST /api/holt-account/guild-folders` (`X-Holt-Principal` authenticated, 64 KiB body cap, IP ban check).
   - Filter routes: `GET /_holt/api/filter/vendors`, `GET /_holt/api/filter/check`, `POST /_holt/api/filter/bulkcheck`.
   - Guard routes: `/_holt/api/t/*`, `/_holt/api/filter/detect`, `/_holt/api/filter/detect.js`, `/_holt/api/filter/extensions/catalog` (with IP ban check and 64 KiB body cap).
   - BYOD routes: `GET /<platform>/_holt/api/byod/status`, `GET /<platform>/_holt/api/byod/resolve`, `POST /<platform>/_holt/api/byod/invalidate` (license, `X-Holt: 1`, IP ban, and `X-BYOD-Token` gates).
-  - Accounts and forward-auth: `GET /<platform>/_holt/me`, `POST /<platform>/_holt/session`, `GET /<platform>/_holt/api/auth/me`, `POST /<platform>/_holt/api/auth/presence`, `POST /<platform>/_holt/api/auth/logout`, `GET /<platform>/_holt/api/account/profile`, `GET/POST /<platform>/_holt/api/account/guild-folders`, `POST /<platform>/_holt/api/auth/resend-verification`, `GET /<platform>/_holt/api/avatars/me`, `POST /api/platform/<id>/(identities|forget)`.
+  - Captcha routes: `GET /<platform>/_holt/api/captcha/config`, `POST /<platform>/_holt/api/captcha/verify` (license, `X-Holt: 1`, IP ban, 8 KiB body cap).
+  - Discord onboarding routes: `GET /<platform>/_holt/api/discord/bridge/onboarding`, `POST /<platform>/_holt/api/discord/bridge/onboarding/responses`, `POST /<platform>/_holt/api/discord/bridge/channel-optin`, `POST /<platform>/_holt/api/discord/bridge/channel-optin/show-all` (license, IP ban, 16 KiB body cap, snowflake validation, guest read, Bearer-authenticated writes).
+  - Accounts and forward-auth: `GET /<platform>/_holt/me`, `POST /<platform>/_holt/session` (honors platform `trusted` and `identity_namespace`), `GET /<platform>/_holt/api/auth/me`, `POST /<platform>/_holt/api/auth/presence`, `POST /<platform>/_holt/api/auth/logout`, `GET /<platform>/_holt/api/account/profile`, `GET/POST /<platform>/_holt/api/account/guild-folders`, `POST /<platform>/_holt/api/auth/resend-verification`, `GET /<platform>/_holt/api/avatars/me`, `POST /api/platform/<id>/(identities|forget)`.
+
+## 8. Production flip and rollback procedure for `HOLT_C_BACKEND_V2`
+
+Production `edge` currently runs with `HOLT_C_BACKEND_V2` unset (`0`), so `/_holt/api/c-backend/status` falls through to the core license gate (`403 {"code":"unlicensed","error":"unlicensed"}`). Enabling it requires explicit authorization.
+
+- **Config file**: `edge:/etc/holywisp/fracital.env` (loaded into `abulxt-edge-wisp.service` via `EnvironmentFile=-/etc/holywisp/fracital.env`, alongside `HOLT_LICENSE`, `HOLT_ORIGIN`, `HOLT_HOOK_SECRET`, `HOLT_HOOK_PORT`).
+- **Key and value**: `HOLT_C_BACKEND_V2=1`
+- **Enable procedure** (after authorization):
+  1. Back up and append the flag:
+     ```sh
+     ssh edge 'cp -a /etc/holywisp/fracital.env /etc/holywisp/fracital.env.prev && printf "\nHOLT_C_BACKEND_V2=1\n" >> /etc/holywisp/fracital.env'
+     ```
+  2. Restart `abulxt-edge-wisp.service` via `hw_service_control(service="abulxt-edge-wisp.service", action="restart", validateFirst=false)`.
+  3. Verify live:
+     ```sh
+     curl -sS https://fracit.al/_holt/health
+     curl -sS https://fracit.al/_holt/api/c-backend/status
+     ```
+- **Rollback procedure**:
+  1. Restore backup:
+     ```sh
+     ssh edge 'cp -a /etc/holywisp/fracital.env.prev /etc/holywisp/fracital.env && rm -f /etc/holywisp/fracital.env.prev'
+     ```
+  2. Restart `abulxt-edge-wisp.service` via `hw_service_control(service="abulxt-edge-wisp.service", action="restart", validateFirst=false)`.
+  3. Confirm `curl -sS -w " [HTTP %{http_code}]\n" https://fracit.al/_holt/api/c-backend/status` returns `403 {"code":"unlicensed","error":"unlicensed"}`.

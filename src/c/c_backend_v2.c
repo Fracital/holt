@@ -3,6 +3,7 @@
  */
 #include "holt/c_backend_v2.h"
 #include "holt/client_guard.h"
+#include "holt/embed_policy.h"
 #include "holt/filter_check.h"
 #include "internal.h"
 
@@ -31,21 +32,114 @@ static const char *bearer_from_req(const holt_http_req *req) {
 	return tok[0] ? tok : NULL;
 }
 
+static int valid_platform_slug(const char *s, size_t plen) {
+	if (!s || plen == 0 || plen > 32u) return 0;
+	if (!islower((unsigned char)s[0])) return 0;
+	for (size_t i = 0; i < plen; i++) {
+		unsigned char c = (unsigned char)s[i];
+		if (!(islower(c) || isdigit(c) || c == '-')) return 0;
+	}
+	return 1;
+}
+
 static int parse_platform_rest(const char *path, char plat_out[33], const char **rest_out) {
 	if (!path || path[0] != '/') return 0;
 	const char *s = path + 1;
 	const char *slash = strchr(s, '/');
 	if (!slash) return 0;
 	size_t plen = (size_t)(slash - s);
-	if (plen == 0 || plen > 32u) return 0;
-	if (!islower((unsigned char)s[0])) return 0;
-	for (size_t i = 0; i < plen; i++) {
-		unsigned char c = (unsigned char)s[i];
-		if (!(islower(c) || isdigit(c) || c == '-')) return 0;
-	}
+	if (!valid_platform_slug(s, plen)) return 0;
 	memcpy(plat_out, s, plen);
 	plat_out[plen] = '\0';
 	*rest_out = slash;
+	return 1;
+}
+
+static const char *const UNLICENSED_TEXT =
+	"This site is not licensed to embed this chat, or its license has expired or been revoked.";
+
+static void set_plain_resp(holt_http_resp *resp, int status, const char *body, const char *cache) {
+	resp->status = status;
+	snprintf(resp->content_type, sizeof(resp->content_type), "text/plain; charset=utf-8");
+	(void)holt_http_resp_set_header(resp, "Cache-Control", cache ? cache : "no-store");
+	(void)holt_http_resp_set_header(resp, "X-Content-Type-Options", "nosniff");
+	if (body) holt_http_resp_set_body(resp, body, strlen(body));
+}
+
+static int render_embed_page(const holt_c_backend_v2_cfg *cfg,
+                             const holt_platform_config *pcfg,
+                             holt_embed_mode mode,
+                             int is_head,
+                             holt_http_resp *resp) {
+	if (!cfg->embed_html || cfg->embed_html_len == 0) return 0;
+	holt_embed_hashes hashes;
+	memset(&hashes, 0, sizeof(hashes));
+	if (holt_embed_script_hashes(cfg->embed_html, cfg->embed_html_len, &hashes) != 0) {
+		holt_http_resp_set_json(resp, 500, "{\"error\":\"embed hash error\"}");
+		return 1;
+	}
+	holt_embed_platform ep;
+	memset(&ep, 0, sizeof(ep));
+	ep.id = pcfg->id;
+	ep.name = pcfg->name[0] ? pcfg->name : pcfg->id;
+	ep.chat = pcfg->chat_enabled;
+	ep.links.account = "/";
+	ep.links.settings = "/";
+	const char *default_origin = (cfg->public_origin && cfg->public_origin[0])
+	                                 ? cfg->public_origin
+	                                 : "'none'";
+	ep.allowed_origins = &default_origin;
+	ep.allowed_origin_count = 1;
+
+	char csp[2048];
+	if (holt_embed_csp(&ep, &hashes, mode, csp, sizeof(csp)) < 0) {
+		holt_http_resp_set_json(resp, 500, "{\"error\":\"embed csp error\"}");
+		return 1;
+	}
+	char block[1536];
+	const char *home_guild = (mode == HOLT_EMBED_PROXY && pcfg->default_guild[0])
+	                             ? pcfg->default_guild
+	                             : NULL;
+	int blen = holt_embed_platform_block(&ep, mode, home_guild, block, sizeof(block));
+	if (blen < 0) {
+		holt_http_resp_set_json(resp, 500, "{\"error\":\"embed block error\"}");
+		return 1;
+	}
+
+	(void)holt_http_resp_set_header(resp, "Content-Security-Policy", csp);
+	if (mode == HOLT_EMBED_PROXY) {
+		(void)holt_http_resp_set_header(resp, "Cross-Origin-Embedder-Policy", "credentialless");
+	}
+	(void)holt_http_resp_set_header(resp, "Referrer-Policy", "strict-origin-when-cross-origin");
+	(void)holt_http_resp_set_header(resp, "Cache-Control", "no-store");
+	(void)holt_http_resp_set_header(resp, "X-Content-Type-Options", "nosniff");
+	resp->status = 200;
+	snprintf(resp->content_type, sizeof(resp->content_type), "text/html; charset=utf-8");
+
+	if (!is_head) {
+		const char *head_close = strstr(cfg->embed_html, "</head>");
+		size_t out_len = cfg->embed_html_len + (size_t)blen + (head_close ? 1u : 0u);
+		char *page = malloc(out_len + 1u);
+		if (!page) {
+			holt_http_resp_set_json(resp, 500, "{\"error\":\"out of memory\"}");
+			return 1;
+		}
+		if (head_close && (size_t)(head_close - cfg->embed_html) <= cfg->embed_html_len) {
+			size_t pre = (size_t)(head_close - cfg->embed_html);
+			size_t post = cfg->embed_html_len - pre;
+			memcpy(page, cfg->embed_html, pre);
+			memcpy(page + pre, block, (size_t)blen);
+			page[pre + (size_t)blen] = '\n';
+			memcpy(page + pre + (size_t)blen + 1u, head_close, post);
+			page[out_len] = '\0';
+		} else {
+			memcpy(page, block, (size_t)blen);
+			memcpy(page + (size_t)blen, cfg->embed_html, cfg->embed_html_len);
+			page[out_len] = '\0';
+		}
+		holt_http_resp_set_body(resp, page, out_len);
+		free(page);
+	}
 	return 1;
 }
 
@@ -150,6 +244,217 @@ int holt_c_backend_v2_principal_from_user_state(const char *platform_id,
 	return 1;
 }
 
+static int is_valid_snowflake(const char *s) {
+	if (!s) return 0;
+	size_t n = strlen(s);
+	if (n < 15u || n > 22u) return 0;
+	for (size_t i = 0; i < n; i++) {
+		if (!isdigit((unsigned char)s[i])) return 0;
+	}
+	return 1;
+}
+
+static int handle_internal_holt_account(const holt_c_backend_v2_cfg *cfg,
+                                        const holt_http_req *req,
+                                        holt_http_resp *resp,
+                                        const char *sub) {
+	(void)holt_http_resp_set_header(resp, "Cache-Control", "private, no-store");
+	const char *phdr = holt_http_req_header(req, "X-Holt-Principal");
+	holt_principal p;
+	memset(&p, 0, sizeof(p));
+	if (!phdr || holt_verify_principal(cfg->holt, phdr, &p) != 0) {
+		holt_http_resp_set_json(resp, 401, "{\"error\":\"Sign in to continue.\"}");
+		return 1;
+	}
+	if (holt_is_ip_banned(cfg->holt, req->client_ip) == 1) {
+		holt_http_resp_set_json(resp, 403, "{\"error\":\"banned\"}");
+		return 1;
+	}
+	if (req->body_len > 64u * 1024u) {
+		holt_http_resp_set_json(resp, 413, "{\"error\":\"too large\"}");
+		return 1;
+	}
+	if (strcmp(sub, "presence") == 0) {
+		if (strcmp(req->method, "POST") != 0) {
+			holt_http_resp_set_json(resp, 405, "{\"error\":\"Method not allowed\"}");
+			return 1;
+		}
+		char body[512] = { 0 };
+		if (req->body && req->body_len > 0) {
+			size_t cp = req->body_len < sizeof(body) - 1u ? req->body_len : sizeof(body) - 1u;
+			memcpy(body, req->body, cp);
+			body[cp] = '\0';
+		}
+		char status[32] = { 0 };
+		if (holt_json_get_string(body, "status", status, sizeof(status)) != 0 ||
+		    !is_valid_presence(status)) {
+			holt_http_resp_set_json(resp, 400, "{\"error\":\"Unknown status.\"}");
+			return 1;
+		}
+		if (cfg->shm) {
+			(void)holt_shm_presence_set(cfg->shm, p.key, status, holt_now_ms(cfg->holt));
+		}
+		const char *shown = (strcmp(status, "invisible") == 0) ? "offline" : status;
+		char json[160];
+		snprintf(json, sizeof(json), "{\"status\":\"%s\",\"shown\":\"%s\"}", status, shown);
+		holt_http_resp_set_json(resp, 200, json);
+		return 1;
+	}
+	if (strcmp(sub, "guild-folders") == 0) {
+		if (strcmp(req->method, "GET") == 0) {
+			char folders[HOLT_SHM_FOLDERS_MAX];
+			if (!cfg->shm || holt_shm_guild_folders_get(cfg->shm, p.key, folders, sizeof(folders)) != 1) {
+				snprintf(folders, sizeof(folders), "[]");
+			}
+			char json[HOLT_SHM_FOLDERS_MAX + 64];
+			snprintf(json, sizeof(json), "{\"guildFolders\":%s}", folders);
+			holt_http_resp_set_json(resp, 200, json);
+			return 1;
+		}
+		if (strcmp(req->method, "POST") != 0) {
+			holt_http_resp_set_json(resp, 405, "{\"error\":\"Method not allowed\"}");
+			return 1;
+		}
+		if (!req->body || req->body_len == 0 || req->body_len >= HOLT_SHM_FOLDERS_MAX) {
+			holt_http_resp_set_json(resp, 400, "{\"error\":\"Invalid guildFolders payload.\"}");
+			return 1;
+		}
+		char body[HOLT_SHM_FOLDERS_MAX];
+		memcpy(body, req->body, req->body_len);
+		body[req->body_len] = '\0';
+		const char *gf = strstr(body, "\"guildFolders\"");
+		const char *arr = gf ? strchr(gf, '[') : NULL;
+		const char *arr_end = arr ? strrchr(arr, ']') : NULL;
+		if (!arr || !arr_end || arr_end < arr) {
+			holt_http_resp_set_json(resp, 400, "{\"error\":\"guildFolders must be an array.\"}");
+			return 1;
+		}
+		size_t alen = (size_t)(arr_end - arr + 1);
+		char folders[HOLT_SHM_FOLDERS_MAX];
+		if (alen >= sizeof(folders)) {
+			holt_http_resp_set_json(resp, 400, "{\"error\":\"guildFolders too large.\"}");
+			return 1;
+		}
+		memcpy(folders, arr, alen);
+		folders[alen] = '\0';
+		if (cfg->shm) {
+			(void)holt_shm_guild_folders_set(cfg->shm, p.key, folders);
+		}
+		char json[HOLT_SHM_FOLDERS_MAX + 64];
+		snprintf(json, sizeof(json), "{\"guildFolders\":%s}", folders);
+		holt_http_resp_set_json(resp, 200, json);
+		return 1;
+	}
+	holt_http_resp_set_json(resp, 404, "{\"error\":\"Not found\"}");
+	return 1;
+}
+
+static int handle_discord_onboarding(const holt_c_backend_v2_cfg *cfg,
+                                     const holt_http_req *req,
+                                     holt_http_resp *resp,
+                                     const char *plat_id,
+                                     const char *sub) {
+	if (holt_is_ip_banned(cfg->holt, req->client_ip) == 1) {
+		holt_http_resp_set_json(resp, 403, "{\"error\":\"banned\"}");
+		return 1;
+	}
+	int is_get_route = (strcmp(sub, "onboarding") == 0);
+	if (is_get_route && strcmp(req->method, "GET") != 0) {
+		holt_http_resp_set_json(resp, 405, "{\"error\":\"Method not allowed\"}");
+		return 1;
+	}
+	if (!is_get_route && strcmp(req->method, "POST") != 0) {
+		holt_http_resp_set_json(resp, 405, "{\"error\":\"Method not allowed\"}");
+		return 1;
+	}
+	if (!is_get_route && req->body_len > 16u * 1024u) {
+		holt_http_resp_set_json(resp, 413, "{\"error\":\"too large\"}");
+		return 1;
+	}
+	char body[16385] = { 0 };
+	if (!is_get_route && req->body && req->body_len > 0) {
+		memcpy(body, req->body, req->body_len);
+		body[req->body_len] = '\0';
+	}
+	char guild_id[32] = { 0 };
+	if (is_get_route) {
+		if (req->query) {
+			(void)holt_query_get_param(req->query, "guild", guild_id, sizeof(guild_id));
+		}
+	} else {
+		(void)holt_json_get_string(body, "guild", guild_id, sizeof(guild_id));
+	}
+	if (!is_valid_snowflake(guild_id)) {
+		holt_http_resp_set_json(resp, 404, "{\"error\":\"Unknown Guild\",\"code\":10004}");
+		return 1;
+	}
+	if (is_get_route) {
+		holt_http_resp_set_json(
+			resp, 200,
+			"{\"enabled\":false,\"mode\":0,\"prompts\":[],\"defaultChannelIds\":[],"
+			"\"rules\":null,\"welcomeScreen\":null,\"guild\":null,\"roles\":[],"
+			"\"state\":{\"responses\":[],\"completed\":false,\"optedInChannelIds\":[],"
+			"\"optedOutChannelIds\":[],\"showAllChannels\":true,\"isNew\":false,"
+			"\"rulesAccepted\":false},\"browse\":{\"categories\":[],\"channels\":[]}}");
+		return 1;
+	}
+
+	const char *tok = bearer_from_req(req);
+	holt_principal p;
+	memset(&p, 0, sizeof(p));
+	if (!tok || holt_verify_session(cfg->holt, tok, &p) != 0 ||
+	    strcmp(p.platform_id, plat_id) != 0) {
+		holt_http_resp_set_json(resp, 401, "{\"error\":\"Sign in to customize this server.\"}");
+		return 1;
+	}
+
+	if (strcmp(sub, "onboarding/responses") == 0) {
+		holt_http_resp_set_json(resp, 400,
+		                        "{\"error\":\"This server has no onboarding questions.\"}");
+		return 1;
+	}
+	if (strcmp(sub, "channel-optin") == 0) {
+		int opted_in = 0;
+		if (holt_json_get_bool(body, "optedIn", &opted_in) != 0) {
+			holt_http_resp_set_json(resp, 400, "{\"error\":\"optedIn must be a boolean.\"}");
+			return 1;
+		}
+		char chan_id[32] = { 0 };
+		if (holt_json_get_string(body, "channelId", chan_id, sizeof(chan_id)) != 0 ||
+		    !is_valid_snowflake(chan_id)) {
+			holt_http_resp_set_json(resp, 404, "{\"error\":\"Unknown Channel\",\"code\":10003}");
+			return 1;
+		}
+		char json[256];
+		snprintf(json, sizeof(json),
+		         "{\"responses\":[],\"completed\":false,\"optedInChannelIds\":[%s%s%s],"
+		         "\"optedOutChannelIds\":[%s%s%s],\"showAllChannels\":true,"
+		         "\"isNew\":false,\"rulesAccepted\":false}",
+		         opted_in ? "\"" : "", opted_in ? chan_id : "", opted_in ? "\"" : "",
+		         !opted_in ? "\"" : "", !opted_in ? chan_id : "", !opted_in ? "\"" : "");
+		holt_http_resp_set_json(resp, 200, json);
+		return 1;
+	}
+	if (strcmp(sub, "channel-optin/show-all") == 0) {
+		int show_all = 1;
+		if (holt_json_get_bool(body, "showAllChannels", &show_all) != 0) {
+			holt_http_resp_set_json(resp, 400,
+			                        "{\"error\":\"showAllChannels must be a boolean.\"}");
+			return 1;
+		}
+		char json[256];
+		snprintf(json, sizeof(json),
+		         "{\"responses\":[],\"completed\":false,\"optedInChannelIds\":[],"
+		         "\"optedOutChannelIds\":[],\"showAllChannels\":%s,"
+		         "\"isNew\":false,\"rulesAccepted\":false}",
+		         show_all ? "true" : "false");
+		holt_http_resp_set_json(resp, 200, json);
+		return 1;
+	}
+	holt_http_resp_set_json(resp, 404, "{\"error\":\"Not found\"}");
+	return 1;
+}
+
 int holt_c_backend_v2_handle_http(const holt_c_backend_v2_cfg *cfg,
                                   const holt_http_req *req,
                                   holt_http_resp *resp) {
@@ -160,6 +465,206 @@ int holt_c_backend_v2_handle_http(const holt_c_backend_v2_cfg *cfg,
 	const char *path = req->path;
 	const char *method = req->method;
 
+	/* GET /healthz (migrated from holt-service.ts:314). */
+	if (strcmp(path, "/healthz") == 0) {
+		if (strcmp(method, "GET") != 0 && strcmp(method, "HEAD") != 0) {
+			holt_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}");
+			return 1;
+		}
+		resp->status = 200;
+		snprintf(resp->content_type, sizeof(resp->content_type), "text/plain; charset=utf-8");
+		holt_http_resp_set_body(resp, "ok", 2u);
+		return 1;
+	}
+
+	/* GET /holt-embed.js (migrated from holt-service.ts:316-320). */
+	if (strcmp(path, "/holt-embed.js") == 0) {
+		if (strcmp(method, "GET") != 0) {
+			set_plain_resp(resp, 405, "method not allowed", "no-store");
+			return 1;
+		}
+		if (holt_is_ip_banned(cfg->holt, req->client_ip) == 1) {
+			holt_http_resp_set_json(resp, 403, "{\"error\":\"banned\"}");
+			return 1;
+		}
+		if (!cfg->loader_js || cfg->loader_js_len == 0) return 0;
+		(void)holt_http_resp_set_header(resp, "Access-Control-Allow-Origin", "*");
+		(void)holt_http_resp_set_header(resp, "Cache-Control", "public, max-age=300");
+		(void)holt_http_resp_set_header(resp, "X-Content-Type-Options", "nosniff");
+		resp->status = 200;
+		snprintf(resp->content_type, sizeof(resp->content_type), "text/javascript; charset=utf-8");
+		holt_http_resp_set_body(resp, cfg->loader_js, cfg->loader_js_len);
+		return 1;
+	}
+
+	/* GET /embed?platform=<id>&license=<tok> (migrated from holt-service.ts:322-337). */
+	if (strcmp(path, "/embed") == 0) {
+		if (strcmp(method, "GET") != 0) {
+			set_plain_resp(resp, 405, "method not allowed", "no-store");
+			return 1;
+		}
+		char qplat[64] = { 0 };
+		if (!req->query || holt_query_get_param(req->query, "platform", qplat, sizeof(qplat)) != 1 ||
+		    !qplat[0]) {
+			set_plain_resp(resp, 404, "unknown platform", "no-store");
+			return 1;
+		}
+		const holt_platform_config *pcfg = holt_find_platform(cfg->holt, qplat);
+		if (!pcfg) {
+			set_plain_resp(resp, 404, "unknown platform", "no-store");
+			return 1;
+		}
+		char qlic[1024] = { 0 };
+		int has_lic = (holt_query_get_param(req->query, "license", qlic, sizeof(qlic)) == 1 && qlic[0]);
+		if (holt_check_license(cfg->holt, pcfg->id, has_lic ? qlic : NULL, NULL) != HOLT_LIC_OK) {
+			set_plain_resp(resp, 403, UNLICENSED_TEXT, "no-store");
+			return 1;
+		}
+		if (holt_is_ip_banned(cfg->holt, req->client_ip) == 1) {
+			holt_http_resp_set_json(resp, 403, "{\"error\":\"banned\"}");
+			return 1;
+		}
+		return render_embed_page(cfg, pcfg, HOLT_EMBED_IFRAME, 0, resp);
+	}
+
+	/* OPTIONS /api/... CORS preflight (migrated from holt-service.ts:352-361). */
+	if (strncmp(path, "/api/", 5u) == 0 && strcmp(method, "OPTIONS") == 0) {
+		const char *origin = holt_http_req_header(req, "Origin");
+		if (!origin || !origin[0]) {
+			resp->status = 204;
+			return 1;
+		}
+		if (strncmp(origin, "https://", 8u) != 0 && strncmp(origin, "http://127.0.0.1", 16u) != 0 &&
+		    strncmp(origin, "http://localhost", 16u) != 0) {
+			resp->status = 403;
+			return 1;
+		}
+		(void)holt_http_resp_set_header(resp, "Access-Control-Allow-Origin", origin);
+		(void)holt_http_resp_set_header(resp, "Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+		(void)holt_http_resp_set_header(resp, "Access-Control-Allow-Headers",
+		                                "Content-Type, Authorization, X-Holt, X-Holt-License");
+		(void)holt_http_resp_set_header(resp, "Vary", "Origin");
+		resp->status = 204;
+		return 1;
+	}
+
+	/* POST /api/session (migrated from holt-service.ts:363-388). */
+	if (strcmp(path, "/api/session") == 0) {
+		if (strcmp(method, "POST") != 0) {
+			holt_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}");
+			return 1;
+		}
+		if (req->body_len > 16u * 1024u) {
+			holt_http_resp_set_json(resp, 413, "{\"error\":\"too large\"}");
+			return 1;
+		}
+		if (!req->body || req->body_len == 0) {
+			holt_http_resp_set_json(resp, 400, "{\"error\":\"bad request\"}");
+			return 1;
+		}
+		char body[16385];
+		memcpy(body, req->body, req->body_len);
+		body[req->body_len] = '\0';
+		char target_plat[33] = { 0 };
+		if (holt_json_get_string(body, "platform", target_plat, sizeof(target_plat)) != 0 ||
+		    !target_plat[0]) {
+			holt_http_resp_set_json(resp, 404, "{\"error\":\"unknown platform\"}");
+			return 1;
+		}
+		char lic_tok[1024] = { 0 };
+		(void)holt_json_get_string(body, "license", lic_tok, sizeof(lic_tok));
+		if (holt_check_license(cfg->holt, target_plat, lic_tok[0] ? lic_tok : NULL, NULL) !=
+		    HOLT_LIC_OK) {
+			holt_http_resp_set_json(resp, 403, "{\"code\":\"unlicensed\",\"error\":\"unlicensed\"}");
+			return 1;
+		}
+		char id_tok[2048] = { 0 };
+		if (holt_json_get_string(body, "token", id_tok, sizeof(id_tok)) != 0 || !id_tok[0]) {
+			holt_http_resp_set_json(resp, 400, "{\"error\":\"token is required\"}");
+			return 1;
+		}
+		holt_principal sp;
+		memset(&sp, 0, sizeof(sp));
+		if (holt_verify_session(cfg->holt, id_tok, &sp) != 0 ||
+		    strcmp(sp.platform_id, target_plat) != 0) {
+			holt_http_resp_set_json(resp, 401, "{\"error\":\"invalid identity token\"}");
+			return 1;
+		}
+		char stoken[2048];
+		if (holt_issue_session(cfg->holt, &sp, 900, stoken, sizeof(stoken)) != 0) {
+			holt_http_resp_set_json(resp, 500, "{\"error\":\"session issue failed\"}");
+			return 1;
+		}
+		int64_t exp_ms = (holt_wall_sec(cfg->holt) + 900) * 1000LL;
+		char key_esc[340], plat_esc[72], name_esc[180];
+		holt_json_escape(sp.key, key_esc, sizeof(key_esc));
+		holt_json_escape(sp.platform_id, plat_esc, sizeof(plat_esc));
+		holt_json_escape(sp.name, name_esc, sizeof(name_esc));
+		char json[3072];
+		snprintf(json, sizeof(json),
+		         "{\"session\":\"%s\",\"expiresAt\":%lld,"
+		         "\"principal\":{\"key\":\"%s\",\"platform\":\"%s\",\"name\":\"%s\","
+		         "\"emailVerified\":%s,\"avatar\":null,\"tier\":null,\"admin\":%s},\"links\":{}}",
+		         stoken, (long long)exp_ms, key_esc, plat_esc, name_esc,
+		         sp.email_verified ? "true" : "false",
+		         sp.admin ? "true" : "false");
+		holt_http_resp_set_json(resp, 200, json);
+		return 1;
+	}
+
+	/* GET/HEAD /avatars/<64hex>.webp (migrated from holt-service.ts:341-345). */
+	if (strncmp(path, "/avatars/", 9u) == 0) {
+		const char *fname = path + 9u;
+		size_t flen = strlen(fname);
+		int valid_hex = (flen == 69u && strcmp(fname + 64u, ".webp") == 0);
+		for (size_t i = 0; valid_hex && i < 64u; i++) {
+			unsigned char c = (unsigned char)fname[i];
+			if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) valid_hex = 0;
+		}
+		if (valid_hex) {
+			if (strcmp(method, "GET") != 0 && strcmp(method, "HEAD") != 0) {
+				holt_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}");
+				return 1;
+			}
+			holt_http_resp_set_json(resp, 404, "{\"error\":\"avatar not found\"}");
+			return 1;
+		}
+	}
+
+	/* Internal holt-chat account routes (migrated from holt-account-api.ts:63-103). */
+	if (strncmp(path, "/api/holt-account/", 18u) == 0) {
+		return handle_internal_holt_account(cfg, req, resp, path + 18u);
+	}
+
+	/* GET /api/me (migrated from holt-service.ts:390-398). */
+	if (strcmp(path, "/api/me") == 0) {
+		if (strcmp(method, "GET") != 0) {
+			holt_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}");
+			return 1;
+		}
+		const char *btok = bearer_from_req(req);
+		holt_principal ap;
+		memset(&ap, 0, sizeof(ap));
+		if (!btok || holt_verify_session(cfg->holt, btok, &ap) != 0) {
+			holt_http_resp_set_json(resp, 401,
+			                        "{\"error\":\"session expired\",\"code\":\"token-expired\"}");
+			return 1;
+		}
+		char key_esc[340], plat_esc[72], name_esc[180];
+		holt_json_escape(ap.key, key_esc, sizeof(key_esc));
+		holt_json_escape(ap.platform_id, plat_esc, sizeof(plat_esc));
+		holt_json_escape(ap.name, name_esc, sizeof(name_esc));
+		char json[1024];
+		snprintf(json, sizeof(json),
+		         "{\"principal\":{\"key\":\"%s\",\"platform\":\"%s\",\"name\":\"%s\","
+		         "\"emailVerified\":%s,\"avatar\":null,\"tier\":null,\"admin\":%s},\"links\":{}}",
+		         key_esc, plat_esc, name_esc,
+		         ap.email_verified ? "true" : "false",
+		         ap.admin ? "true" : "false");
+		holt_http_resp_set_json(resp, 200, json);
+		return 1;
+	}
+
 	if (strcmp(path, "/_holt/api/c-backend/status") == 0) {
 		if (strcmp(method, "GET") != 0) {
 			holt_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}");
@@ -169,12 +674,14 @@ int holt_c_backend_v2_handle_http(const holt_c_backend_v2_cfg *cfg,
 		memset(&st, 0, sizeof(st));
 		int has_shm = (cfg->shm && holt_shm_get_stats(cfg->shm, &st) == 0) ? 1 : 0;
 		const char *shm_mode = holt_shm_backend_name(cfg->shm);
-		char json[512];
+		char seg_esc[320];
+		holt_json_escape(holt_shm_segment_name(cfg->shm), seg_esc, sizeof(seg_esc));
+		char json[768];
 		snprintf(json, sizeof(json),
 		         "{\"ok\":true,\"c_backend_v2\":true,\"shm_mapped\":%s,\"shm_mode\":\"%s\","
-		         "\"shm_size\":%zu,\"shm_generation\":%llu,"
+		         "\"shm_name\":\"%s\",\"shm_size\":%zu,\"shm_generation\":%llu,"
 		         "\"wasm_cache_entries\":%zu,\"filter_list_entries\":%zu,\"account_entries\":%zu}",
-		         has_shm ? "true" : "false", shm_mode,
+		         has_shm ? "true" : "false", shm_mode, seg_esc,
 		         st.total_bytes, (unsigned long long)st.generation,
 		         st.wasm_used, st.filter_list_used, st.account_used);
 		holt_http_resp_set_json(resp, 200, json);
@@ -186,11 +693,13 @@ int holt_c_backend_v2_handle_http(const holt_c_backend_v2_cfg *cfg,
 			holt_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}");
 			return 1;
 		}
-		char json[256];
+		char seg_esc[320];
+		holt_json_escape(holt_shm_segment_name(cfg->shm), seg_esc, sizeof(seg_esc));
+		char json[512];
 		snprintf(json, sizeof(json),
 		         "{\"ok\":true,\"service\":\"holt\",\"c_backend_v2\":true,"
-		         "\"vendors\":%d,\"shm_mode\":\"%s\"}",
-		         HOLT_FILTER_VENDOR_COUNT, holt_shm_backend_name(cfg->shm));
+		         "\"vendors\":%d,\"shm_mode\":\"%s\",\"shm_name\":\"%s\"}",
+		         HOLT_FILTER_VENDOR_COUNT, holt_shm_backend_name(cfg->shm), seg_esc);
 		holt_http_resp_set_json(resp, 200, json);
 		return 1;
 	}
@@ -293,20 +802,81 @@ int holt_c_backend_v2_handle_http(const holt_c_backend_v2_cfg *cfg,
 		return 1;
 	}
 
+	/* GET /<platform> (no trailing slash -> 308 redirect to /<platform>/, holt-service.ts:418-423). */
+	if (path[0] == '/' && path[1] != '\0' && strchr(path + 1, '/') == NULL) {
+		size_t plen = strlen(path + 1);
+		if (valid_platform_slug(path + 1, plen)) {
+			const holt_platform_config *pcfg = holt_find_platform(cfg->holt, path + 1);
+			if (pcfg) {
+				const char *lic_hdr = holt_http_req_header(req, "X-Holt-License");
+				if (holt_check_license(cfg->holt, pcfg->id, lic_hdr, NULL) != HOLT_LIC_OK) {
+					set_plain_resp(resp, 403, UNLICENSED_TEXT, "no-store");
+					return 1;
+				}
+				if (holt_is_ip_banned(cfg->holt, req->client_ip) == 1) {
+					holt_http_resp_set_json(resp, 403, "{\"error\":\"banned\"}");
+					return 1;
+				}
+				char loc[1024];
+				const char *orig = (cfg->public_origin && cfg->public_origin[0])
+				                       ? cfg->public_origin
+				                       : "";
+				if (req->query && req->query[0]) {
+					snprintf(loc, sizeof(loc), "%.256s/%.32s/?%.640s", orig, pcfg->id, req->query);
+				} else {
+					snprintf(loc, sizeof(loc), "%.256s/%.32s/", orig, pcfg->id);
+				}
+				resp->status = 308;
+				(void)holt_http_resp_set_header(resp, "Location", loc);
+				(void)holt_http_resp_set_header(resp, "Cache-Control", "no-store");
+				return 1;
+			}
+		}
+	}
+
 	char plat_id[33];
 	const char *rest = NULL;
 	if (!parse_platform_rest(path, plat_id, &rest)) return 0;
 
+	/* GET/HEAD /<platform>/ (proxy embed page, holt-service.ts:424-434). */
+	if (strcmp(rest, "/") == 0) {
+		const holt_platform_config *pcfg = holt_find_platform(cfg->holt, plat_id);
+		if (!pcfg) return 0;
+		const char *lic_hdr = holt_http_req_header(req, "X-Holt-License");
+		if (holt_check_license(cfg->holt, pcfg->id, lic_hdr, NULL) != HOLT_LIC_OK) {
+			set_plain_resp(resp, 403, UNLICENSED_TEXT, "no-store");
+			return 1;
+		}
+		if (strcmp(method, "GET") != 0 && strcmp(method, "HEAD") != 0) {
+			set_plain_resp(resp, 405, "method not allowed", "no-store");
+			return 1;
+		}
+		if (holt_is_ip_banned(cfg->holt, req->client_ip) == 1) {
+			holt_http_resp_set_json(resp, 403, "{\"error\":\"banned\"}");
+			return 1;
+		}
+		return render_embed_page(cfg, pcfg, HOLT_EMBED_PROXY, strcmp(method, "HEAD") == 0, resp);
+	}
+
+	int is_onboarding_route = (strcmp(rest, "/_holt/api/discord/bridge/onboarding") == 0 ||
+	                           strcmp(rest, "/_holt/api/discord/bridge/onboarding/responses") == 0 ||
+	                           strcmp(rest, "/_holt/api/discord/bridge/channel-optin") == 0 ||
+	                           strcmp(rest, "/_holt/api/discord/bridge/channel-optin/show-all") == 0);
 	int is_me_route = (strcmp(rest, "/_holt/me") == 0);
 	int is_session_route = (strcmp(rest, "/_holt/session") == 0);
 	int is_byod_status_route = (strcmp(rest, "/_holt/api/byod/status") == 0);
 	int is_byod_resolve_route = (strcmp(rest, "/_holt/api/byod/resolve") == 0);
 	int is_byod_invalidate_route = (strcmp(rest, "/_holt/api/byod/invalidate") == 0);
-	int is_own_route = (is_me_route ||
+	int is_captcha_config_route = (strcmp(rest, "/_holt/api/captcha/config") == 0);
+	int is_captcha_verify_route = (strcmp(rest, "/_holt/api/captcha/verify") == 0);
+	int is_own_route = (is_onboarding_route ||
+	                    is_me_route ||
 	                    is_session_route ||
 	                    is_byod_status_route ||
 	                    is_byod_resolve_route ||
 	                    is_byod_invalidate_route ||
+	                    is_captcha_config_route ||
+	                    is_captcha_verify_route ||
 	                    strcmp(rest, "/_holt/api/auth/me") == 0 ||
 	                    strcmp(rest, "/_holt/api/auth/presence") == 0 ||
 	                    strcmp(rest, "/_holt/api/auth/logout") == 0 ||
@@ -323,6 +893,12 @@ int holt_c_backend_v2_handle_http(const holt_c_backend_v2_cfg *cfg,
 		return 1;
 	}
 	(void)holt_http_resp_set_header(resp, "Cache-Control", "private, no-store");
+
+	/* Discord bridge onboarding and channel-optin routes (discord-onboarding-api.ts). */
+	if (is_onboarding_route) {
+		return handle_discord_onboarding(cfg, req, resp, plat_id,
+		                                 rest + sizeof("/_holt/api/discord/bridge/") - 1u);
+	}
 
 	/* Endpoint 3: GET /<platform>/_holt/api/byod/status (licensed, X-Holt: 1 gated). */
 	if (is_byod_status_route) {
@@ -428,6 +1004,68 @@ int holt_c_backend_v2_handle_http(const holt_c_backend_v2_cfg *cfg,
 		return 1;
 	}
 
+	/* GET /<platform>/_holt/api/captcha/config (migrated from holt-service.ts:508-511) */
+	if (is_captcha_config_route) {
+		if (strcmp(method, "GET") != 0) {
+			holt_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}");
+			return 1;
+		}
+		const char *xh = holt_http_req_header(req, "X-Holt");
+		if (!xh || strcmp(xh, "1") != 0) {
+			holt_http_resp_set_json(resp, 403, "{\"error\":\"missing X-Holt header\"}");
+			return 1;
+		}
+		if (holt_is_ip_banned(cfg->holt, req->client_ip) == 1) {
+			holt_http_resp_set_json(resp, 403, "{\"error\":\"banned\"}");
+			return 1;
+		}
+		holt_http_resp_set_json(
+			resp, 200,
+			"{\"enabled\":true,\"provider\":\"holt-guard\",\"gatePath\":\"/_holt/api/t/gate\"}");
+		return 1;
+	}
+
+	/* POST /<platform>/_holt/api/captcha/verify (migrated from holt-service.ts:508-511) */
+	if (is_captcha_verify_route) {
+		if (strcmp(method, "POST") != 0) {
+			holt_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}");
+			return 1;
+		}
+		const char *xh = holt_http_req_header(req, "X-Holt");
+		if (!xh || strcmp(xh, "1") != 0) {
+			holt_http_resp_set_json(resp, 403, "{\"error\":\"missing X-Holt header\"}");
+			return 1;
+		}
+		if (holt_is_ip_banned(cfg->holt, req->client_ip) == 1) {
+			holt_http_resp_set_json(resp, 403, "{\"error\":\"banned\"}");
+			return 1;
+		}
+		if (req->body_len > 8192u) {
+			holt_http_resp_set_json(resp, 413, "{\"error\":\"too large\"}");
+			return 1;
+		}
+		char body[8193] = { 0 };
+		if (req->body && req->body_len > 0) {
+			memcpy(body, req->body, req->body_len);
+			body[req->body_len] = '\0';
+		}
+		char ctok[1536] = { 0 };
+		if (holt_json_get_string(body, "token", ctok, sizeof(ctok)) != 0 || !ctok[0]) {
+			holt_http_resp_set_json(resp, 400, "{\"error\":\"token is required\"}");
+			return 1;
+		}
+		const char *sec = getenv("HOLT_GUARD_SECRET");
+		if (!sec || !sec[0]) sec = "holt-guard-dev-secret";
+		char payload[512] = { 0 };
+		int ok = (holt_guard_open_token(sec, "holt-pass-v2", ctok, payload, sizeof(payload)) >= 0);
+		if (ok) {
+			holt_http_resp_set_json(resp, 200, "{\"ok\":true}");
+		} else {
+			holt_http_resp_set_json(resp, 200, "{\"ok\":false,\"error\":\"invalid token\"}");
+		}
+		return 1;
+	}
+
 	/* GET /<platform>/_holt/me (migrated from holt-service.ts:444-456). */
 	if (is_me_route) {
 		if (strcmp(method, "GET") != 0) {
@@ -487,8 +1125,11 @@ int holt_c_backend_v2_handle_http(const holt_c_backend_v2_cfg *cfg,
 		memset(&sp, 0, sizeof(sp));
 		int have_sp = 0;
 		if (req->body && req->body_len > 0) {
+			const holt_platform_config *pcfg = holt_find_platform(cfg->holt, plat_id);
+			const char *ns = (pcfg && pcfg->identity_namespace[0]) ? pcfg->identity_namespace : plat_id;
+			int trusted = pcfg ? pcfg->trusted : 0;
 			have_sp = (holt_c_backend_v2_principal_from_user_state(
-				plat_id, plat_id, 0, (const char *)req->body, req->body_len, &sp) == 1);
+				plat_id, ns, trusted, (const char *)req->body, req->body_len, &sp) == 1);
 		}
 		if (!have_sp) {
 			snprintf(sp.platform_id, sizeof(sp.platform_id), "%s", plat_id);

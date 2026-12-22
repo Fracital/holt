@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -57,7 +58,7 @@ struct holt_shm_region {
 	enum holt_shm_backend_mode backend_mode;
 	hw_shm_host_syms host;
 	hw_shm_arena *arena;
-	char name[128];
+	char name[160];
 };
 
 static void shm_dl_bind(void *fn_out, size_t fn_size, const char *sym) {
@@ -85,6 +86,8 @@ static int shm_host_syms_complete(const hw_shm_host_syms *h) {
 	return h && h->open && h->base && h->size && h->is_shared &&
 	       h->alloc && h->publish_slot && h->lookup_slot && h->close;
 }
+
+static pthread_mutex_t g_shm_open_mu = PTHREAD_MUTEX_INITIALIZER;
 
 static int lock_layout(shm_layout *m) {
 	int rc = pthread_mutex_lock(&m->mu);
@@ -122,6 +125,7 @@ holt_shm_region *holt_shm_open_with_host(const char *shm_name, int unlink_on_clo
 	int created = 0;
 
 	if (use_named) {
+		pthread_mutex_lock(&g_shm_open_mu);
 		snprintf(r->name, sizeof(r->name), "%s", shm_name);
 		if (host_syms) {
 			r->host = *host_syms;
@@ -130,11 +134,18 @@ holt_shm_region *holt_shm_open_with_host(const char *shm_name, int unlink_on_clo
 		}
 		if (shm_host_syms_complete(&r->host)) {
 			char aerr[256] = { 0 };
+			char arena_name[160];
+			snprintf(arena_name, sizeof(arena_name), "%.148s_arena", shm_name);
 			size_t arena_bytes = r->map_size + 256u * 1024u;
-			hw_shm_arena *a = r->host.open(r->name, arena_bytes,
+			hw_shm_arena *a = r->host.open(arena_name, arena_bytes,
 			                               HW_SHM_READ | HW_SHM_WRITE | HW_SHM_CREATE,
 			                               aerr, sizeof(aerr));
-			if (a) {
+			if (!a) {
+				if (aerr[0]) {
+					fprintf(stderr, "[holt] hw_shm_arena_open(%s) failed: %s (falling back to posix_shm)\n",
+					        arena_name, aerr);
+				}
+			} else {
 				uint8_t *abase = (uint8_t *)r->host.base(a);
 				size_t asize = r->host.size(a);
 				hw_shm_slot_view view;
@@ -159,9 +170,12 @@ holt_shm_region *holt_shm_open_with_host(const char *shm_name, int unlink_on_clo
 					r->fd = r->host.fd ? r->host.fd(a) : -1;
 					r->is_shared = r->host.is_shared(a);
 					r->backend_mode = HOLT_SHM_BACKEND_HOST_ARENA;
-					if (r->mem->magic != HOLT_SHM_MAGIC || r->mem->version != HOLT_SHM_VERSION) {
+					snprintf(r->name, sizeof(r->name), "%s", arena_name);
+					if (r->mem->magic != HOLT_SHM_MAGIC || r->mem->version != HOLT_SHM_VERSION ||
+					    r->mem->total_bytes != (uint64_t)r->map_size) {
 						init_layout(r->mem, r->map_size);
 					}
+					pthread_mutex_unlock(&g_shm_open_mu);
 					return r;
 				}
 				r->host.close(a);
@@ -175,9 +189,20 @@ holt_shm_region *holt_shm_open_with_host(const char *shm_name, int unlink_on_clo
 			fd = shm_open(r->name, O_RDWR, 0600);
 		}
 		if (fd >= 0) {
-			if (created && ftruncate(fd, (off_t)r->map_size) != 0) {
+			(void)flock(fd, LOCK_EX);
+			int need_rebuild = created;
+			if (!created) {
+				/* Detect older/truncated layouts before mmap to avoid SIGBUS. */
+				struct stat sb;
+				if (fstat(fd, &sb) != 0 || sb.st_size != (off_t)r->map_size) {
+					need_rebuild = 1;
+				}
+			}
+			if (need_rebuild && ftruncate(fd, (off_t)r->map_size) != 0) {
+				(void)flock(fd, LOCK_UN);
 				close(fd);
-				shm_unlink(r->name);
+				if (created) shm_unlink(r->name);
+				pthread_mutex_unlock(&g_shm_open_mu);
 				free(r);
 				return NULL;
 			}
@@ -187,14 +212,20 @@ holt_shm_region *holt_shm_open_with_host(const char *shm_name, int unlink_on_clo
 				r->mem = (shm_layout *)p;
 				r->is_shared = 1;
 				r->backend_mode = HOLT_SHM_BACKEND_POSIX;
-				if (created || r->mem->magic != HOLT_SHM_MAGIC || r->mem->version != HOLT_SHM_VERSION) {
+				if (need_rebuild || r->mem->magic != HOLT_SHM_MAGIC ||
+				    r->mem->version != HOLT_SHM_VERSION ||
+				    r->mem->total_bytes != (uint64_t)r->map_size) {
 					init_layout(r->mem, r->map_size);
 				}
+				(void)flock(fd, LOCK_UN);
+				pthread_mutex_unlock(&g_shm_open_mu);
 				return r;
 			}
+			(void)flock(fd, LOCK_UN);
 			close(fd);
 			if (created) shm_unlink(r->name);
 		}
+		pthread_mutex_unlock(&g_shm_open_mu);
 	}
 
 	/* Fallback: anonymous MAP_SHARED mapping. */
@@ -206,7 +237,7 @@ holt_shm_region *holt_shm_open_with_host(const char *shm_name, int unlink_on_clo
 	r->mem = (shm_layout *)p;
 	r->is_shared = 1;
 	r->backend_mode = HOLT_SHM_BACKEND_ANON;
-	r->name[0] = '\0';
+	snprintf(r->name, sizeof(r->name), "/anon");
 	init_layout(r->mem, r->map_size);
 	return r;
 }
@@ -226,7 +257,7 @@ void holt_shm_close(holt_shm_region *r) {
 	}
 	if (r->mem) munmap(r->mem, r->map_size);
 	if (r->fd >= 0) close(r->fd);
-	if (r->unlink_on_close && r->name[0] == '/') {
+	if (r->unlink_on_close && r->backend_mode == HOLT_SHM_BACKEND_POSIX && r->name[0] == '/') {
 		shm_unlink(r->name);
 	}
 	free(r);
@@ -240,6 +271,12 @@ const char *holt_shm_backend_name(const holt_shm_region *r) {
 	case HOLT_SHM_BACKEND_ANON:       return "anon";
 	}
 	return "anon";
+}
+
+const char *holt_shm_segment_name(const holt_shm_region *r) {
+	if (!r) return "off";
+	if (r->name[0]) return r->name;
+	return "/anon";
 }
 
 int holt_shm_lookup_host_slot(const holt_shm_region *r, const char *slot_name,

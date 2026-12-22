@@ -10,10 +10,14 @@
 #include "holt/hw_shm_contract.h"
 #include "holt/shm_region.h"
 
+#include <fcntl.h>
+#include <pthread.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
 
 _Static_assert(HW_SHM_ABI_VERSION == 1U, "HW_SHM_ABI_VERSION must be 1U");
 _Static_assert(sizeof(hw_shm_slot_view) == 32u, "hw_shm_slot_view size must be 32 bytes");
@@ -153,6 +157,8 @@ static void test_host_arena_slot_roundtrip(void) {
 	holt_shm_region *r = holt_shm_open_with_host("/holt_contract_test", 1, &host);
 	CHECK(r != NULL, "holt_shm_open_with_host opens host arena");
 	CHECK(strcmp(holt_shm_backend_name(r), "host_arena") == 0, "backend name is host_arena");
+	CHECK(strcmp(holt_shm_segment_name(r), "/holt_contract_test_arena") == 0,
+	      "host_arena segment name carries _arena suffix");
 
 	holt_shm_stats st;
 	CHECK(holt_shm_get_stats(r, &st) == 0 && st.is_host_arena == 1 &&
@@ -185,11 +191,229 @@ static void test_host_arena_slot_roundtrip(void) {
 
 	/* Verify POSIX / anon fallback reports distinct backend name and lookup returns 0. */
 	holt_shm_region *anon = holt_shm_open("/anon", 0);
-	CHECK(anon != NULL && strcmp(holt_shm_backend_name(anon), "anon") == 0,
-	      "anon fallback reports backend name anon");
+	CHECK(anon != NULL && strcmp(holt_shm_backend_name(anon), "anon") == 0 &&
+	      strcmp(holt_shm_segment_name(anon), "/anon") == 0,
+	      "anon fallback reports backend name anon and segment /anon");
+	CHECK(strcmp(holt_shm_segment_name(NULL), "off") == 0, "NULL region reports segment off");
 	CHECK(holt_shm_lookup_host_slot(anon, HW_SHM_SLOT_JS2WASM_BYTECODE, &wview, &wptr) == 0,
 	      "anon fallback returns 0 on host slot lookup");
 	holt_shm_close(anon);
+}
+
+static hw_shm_arena *mock_open_foreign_magic(const char *name, size_t size_bytes, uint32_t flags,
+                                             char *err, size_t err_cap) {
+	(void)name;
+	(void)size_bytes;
+	(void)flags;
+	if (err && err_cap > 0) {
+		snprintf(err, err_cap, "foreign magic 0x484f4c54 != HWSM");
+	}
+	return NULL;
+}
+
+static void test_stale_magic_rejection_and_rebuild(void) {
+	/* 1. Host arena rejects foreign magic -> holt_shm_open_with_host falls back cleanly to posix_shm. */
+	char shm_name[64];
+	snprintf(shm_name, sizeof(shm_name), "/holt_stale_test_%d", (int)getpid());
+	shm_unlink(shm_name);
+
+	hw_shm_host_syms foreign_host = {
+		.open = mock_open_foreign_magic,
+		.base = mock_base,
+		.size = mock_size,
+		.fd = mock_fd,
+		.is_shared = mock_is_shared,
+		.alloc = mock_alloc,
+		.seal = mock_seal,
+		.publish_slot = mock_publish_slot,
+		.lookup_slot = mock_lookup_slot,
+		.close = mock_close,
+	};
+	holt_shm_region *fb = holt_shm_open_with_host(shm_name, 1, &foreign_host);
+	CHECK(fb != NULL, "foreign-magic host open falls back cleanly");
+	CHECK(strcmp(holt_shm_backend_name(fb), "posix_shm") == 0,
+	      "foreign-magic host open reports posix_shm (not host_arena)");
+	CHECK(strcmp(holt_shm_segment_name(fb), shm_name) == 0 &&
+	      strstr(holt_shm_segment_name(fb), "_arena") == NULL,
+	      "posix_shm segment name stays distinct from host_arena _arena name");
+	holt_shm_close(fb);
+
+	/* 2. Stale POSIX segment with wrong magic (0xDEADBEEF) is detected and rebuilt cleanly. */
+	char stale_name[64];
+	snprintf(stale_name, sizeof(stale_name), "/holt_corrupt_test_%d", (int)getpid());
+	shm_unlink(stale_name);
+	int fd = shm_open(stale_name, O_CREAT | O_EXCL | O_RDWR, 0600);
+	CHECK(fd >= 0, "create stale POSIX shm segment");
+	if (fd >= 0) {
+		/* Write wrong magic + bogus version at offset 0 of a full-sized segment. */
+		holt_shm_region *tmp = holt_shm_open("/anon", 0);
+		holt_shm_stats tst;
+		memset(&tst, 0, sizeof(tst));
+		(void)holt_shm_get_stats(tmp, &tst);
+		size_t sz = tst.total_bytes;
+		holt_shm_close(tmp);
+		CHECK(ftruncate(fd, (off_t)sz) == 0, "size stale POSIX shm segment");
+		uint32_t bogus[2] = { 0xDEADBEEFU, 99U };
+		CHECK(pwrite(fd, bogus, sizeof(bogus), 0) == (ssize_t)sizeof(bogus),
+		      "write bogus magic to stale segment");
+		close(fd);
+
+		holt_shm_region *rebuilt = holt_shm_open(stale_name, 1);
+		CHECK(rebuilt != NULL, "holt_shm_open rebuilds stale POSIX segment");
+		holt_shm_stats rst;
+		memset(&rst, 0, sizeof(rst));
+		CHECK(holt_shm_get_stats(rebuilt, &rst) == 0 && rst.generation == 1u &&
+		      rst.wasm_used == 0 && rst.filter_list_used == 0 && rst.account_used == 0,
+		      "rebuilt segment has fresh generation=1 and zero stale entries");
+		holt_shm_close(rebuilt);
+	}
+}
+
+static void test_wrong_version_rebuild(void) {
+	/* Right magic (HOLT_SHM_MAGIC) but wrong version (HOLT_SHM_VERSION + 7) must rebuild. */
+	char ver_name[64];
+	snprintf(ver_name, sizeof(ver_name), "/holt_badver_test_%d", (int)getpid());
+	shm_unlink(ver_name);
+
+	holt_shm_region *seed = holt_shm_open(ver_name, 0);
+	CHECK(seed != NULL, "seed POSIX shm for wrong-version test");
+	if (!seed) return;
+	CHECK(holt_shm_presence_set(seed, "sys:stale", "dnd", 999u) == 0,
+	      "write stale account entry before version tamper");
+	holt_shm_stats sst;
+	memset(&sst, 0, sizeof(sst));
+	CHECK(holt_shm_get_stats(seed, &sst) == 0 && sst.account_used == 1u && sst.generation >= 2u,
+	      "seeded segment has account_used=1 and generation>=2");
+	holt_shm_close(seed);
+
+	/* Tamper with version field at offset 4 while keeping magic == HOLT_SHM_MAGIC at offset 0. */
+	int fd = shm_open(ver_name, O_RDWR, 0600);
+	CHECK(fd >= 0, "reopen shm fd to tamper version");
+	if (fd >= 0) {
+		uint32_t hdr[2] = { HOLT_SHM_MAGIC, HOLT_SHM_VERSION + 7u };
+		CHECK(pwrite(fd, hdr, sizeof(hdr), 0) == (ssize_t)sizeof(hdr),
+		      "write matching magic + mismatched version");
+		close(fd);
+	}
+
+	holt_shm_region *rebuilt = holt_shm_open(ver_name, 1);
+	CHECK(rebuilt != NULL, "holt_shm_open rebuilds wrong-version segment");
+	if (rebuilt) {
+		holt_shm_stats rst;
+		memset(&rst, 0, sizeof(rst));
+		CHECK(holt_shm_get_stats(rebuilt, &rst) == 0 && rst.generation == 1u &&
+		      rst.account_used == 0 && rst.wasm_used == 0 && rst.filter_list_used == 0,
+		      "wrong-version segment rebuilt with fresh generation=1 and zero stale entries");
+		char pres[16] = { 0 };
+		CHECK(holt_shm_presence_get(rebuilt, "sys:stale", pres, sizeof(pres)) == 0,
+		      "stale account entry cleared on version mismatch rebuild");
+		holt_shm_close(rebuilt);
+	}
+}
+
+static void test_undersized_segment_rebuild(void) {
+	/* Segment smaller than sizeof(shm_layout) with valid magic+version must resize and rebuild. */
+	char small_name[64];
+	snprintf(small_name, sizeof(small_name), "/holt_small_test_%d", (int)getpid());
+	shm_unlink(small_name);
+
+	int fd = shm_open(small_name, O_CREAT | O_EXCL | O_RDWR, 0600);
+	CHECK(fd >= 0, "create undersized POSIX shm segment");
+	if (fd >= 0) {
+		CHECK(ftruncate(fd, 64) == 0, "truncate segment to 64 bytes (too small)");
+		uint32_t hdr[2] = { HOLT_SHM_MAGIC, HOLT_SHM_VERSION };
+		CHECK(pwrite(fd, hdr, sizeof(hdr), 0) == (ssize_t)sizeof(hdr),
+		      "write valid magic+version into undersized segment");
+		close(fd);
+	}
+
+	holt_shm_region *rebuilt = holt_shm_open(small_name, 1);
+	CHECK(rebuilt != NULL, "holt_shm_open resizes and rebuilds undersized segment without SIGBUS");
+	if (rebuilt) {
+		holt_shm_stats rst;
+		memset(&rst, 0, sizeof(rst));
+		CHECK(holt_shm_get_stats(rebuilt, &rst) == 0 && rst.total_bytes > 64u &&
+		      rst.generation == 1u && rst.account_used == 0,
+		      "resized segment has full layout size and fresh generation=1");
+		CHECK(holt_shm_presence_set(rebuilt, "sys:ok", "idle", 42u) == 0,
+		      "writes succeed across rebuilt layout");
+		holt_shm_close(rebuilt);
+	}
+}
+
+typedef struct concurrent_open_arg {
+	const char *shm_name;
+	pthread_barrier_t *barrier;
+	holt_shm_region *region;
+	const char *key;
+	const char *status;
+	int write_rc;
+} concurrent_open_arg;
+
+static void *concurrent_open_worker(void *ud) {
+	concurrent_open_arg *arg = (concurrent_open_arg *)ud;
+	(void)pthread_barrier_wait(arg->barrier);
+	arg->region = holt_shm_open(arg->shm_name, 0);
+	if (arg->region) {
+		arg->write_rc = holt_shm_presence_set(arg->region, arg->key, arg->status, 100u);
+	} else {
+		arg->write_rc = -1;
+	}
+	return NULL;
+}
+
+static void test_concurrent_two_thread_open(void) {
+	char race_name[64];
+	snprintf(race_name, sizeof(race_name), "/holt_race_test_%d", (int)getpid());
+	shm_unlink(race_name);
+
+	pthread_barrier_t bar;
+	CHECK(pthread_barrier_init(&bar, NULL, 2) == 0, "init barrier for 2 threads");
+
+	concurrent_open_arg a = {
+		.shm_name = race_name,
+		.barrier = &bar,
+		.region = NULL,
+		.key = "sys:t1",
+		.status = "dnd",
+		.write_rc = -1,
+	};
+	concurrent_open_arg b = {
+		.shm_name = race_name,
+		.barrier = &bar,
+		.region = NULL,
+		.key = "sys:t2",
+		.status = "idle",
+		.write_rc = -1,
+	};
+
+	pthread_t t1, t2;
+	CHECK(pthread_create(&t1, NULL, concurrent_open_worker, &a) == 0, "spawn thread 1");
+	CHECK(pthread_create(&t2, NULL, concurrent_open_worker, &b) == 0, "spawn thread 2");
+	(void)pthread_join(t1, NULL);
+	(void)pthread_join(t2, NULL);
+	pthread_barrier_destroy(&bar);
+
+	CHECK(a.region != NULL && b.region != NULL, "both threads opened shm concurrently");
+	CHECK(a.write_rc == 0 && b.write_rc == 0, "both threads wrote cleanly to shared layout");
+
+	if (a.region && b.region) {
+		char s1[16] = { 0 }, s2[16] = { 0 };
+		CHECK(holt_shm_presence_get(b.region, "sys:t1", s1, sizeof(s1)) == 1 &&
+		      strcmp(s1, "dnd") == 0,
+		      "thread 2 sees thread 1 write (shared single layout)");
+		CHECK(holt_shm_presence_get(a.region, "sys:t2", s2, sizeof(s2)) == 1 &&
+		      strcmp(s2, "idle") == 0,
+		      "thread 1 sees thread 2 write (shared single layout)");
+		holt_shm_stats st;
+		memset(&st, 0, sizeof(st));
+		CHECK(holt_shm_get_stats(a.region, &st) == 0 && st.account_used == 2u &&
+		      st.generation >= 3u,
+		      "concurrent open preserved both entries without double-init clobber");
+	}
+	if (a.region) holt_shm_close(a.region);
+	if (b.region) holt_shm_close(b.region);
+	shm_unlink(race_name);
 }
 
 int main(void) {
@@ -229,6 +453,10 @@ int main(void) {
 #endif
 
 	test_host_arena_slot_roundtrip();
+	test_stale_magic_rejection_and_rebuild();
+	test_wrong_version_rebuild();
+	test_undersized_segment_rebuild();
+	test_concurrent_two_thread_open();
 
 	printf("test_hw_shm_contract: %s (sizeof(hw_shm_slot_view)=%zu)\n",
 	       g_failed ? "FAIL" : "PASS", sizeof(hw_shm_slot_view));

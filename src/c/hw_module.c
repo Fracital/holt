@@ -1629,10 +1629,11 @@ HOLT_EXPORT int hw_app_health_v1(void *state, char *detail, size_t detail_cap) {
 		return -1;
 	}
 	if (detail && detail_cap) {
-		snprintf(detail, detail_cap, "ok vendors=%d platforms=%zu c_backend_v2=%d shm=%d shm_mode=%s",
+		snprintf(detail, detail_cap,
+		         "ok vendors=%d platforms=%zu c_backend_v2=%d shm=%d shm_mode=%s shm_name=%s",
 		         HOLT_FILTER_VENDOR_COUNT, st->plat_count,
 		         st->c_backend_v2_enabled, st->shm ? 1 : 0,
-		         holt_shm_backend_name(st->shm));
+		         holt_shm_backend_name(st->shm), holt_shm_segment_name(st->shm));
 	}
 	return 0;
 }
