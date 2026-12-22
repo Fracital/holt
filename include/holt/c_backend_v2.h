@@ -46,10 +46,20 @@ int holt_c_backend_v2_principal_from_user_state(const char *platform_id,
 /*
  * Handle HOLT_C_BACKEND_V2 routes:
  *   GET  /_holt/api/c-backend/status
+ *   GET  /_holt/api/health
+ *   GET  /_holt/api/filter/vendors
+ *   GET  /_holt/api/filter/check
+ *   POST /_holt/api/filter/bulkcheck
+ *   GET/POST /_holt/api/t/... and /_holt/api/filter/detect (client guard routes)
+ *   GET  /<platform>/_holt/api/byod/status
+ *   GET  /<platform>/_holt/api/byod/resolve
+ *   POST /<platform>/_holt/api/byod/invalidate
  *   GET  /<platform>/_holt/me
  *   POST /<platform>/_holt/session
  *   GET  /<platform>/_holt/api/auth/me
  *   POST /<platform>/_holt/api/auth/presence
+ *   POST /<platform>/_holt/api/auth/logout
+ *   GET  /<platform>/_holt/api/account/profile
  *   GET  /<platform>/_holt/api/account/guild-folders
  *   POST /<platform>/_holt/api/account/guild-folders
  *   POST /<platform>/_holt/api/auth/resend-verification

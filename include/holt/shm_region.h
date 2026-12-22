@@ -9,6 +9,8 @@
 #ifndef HOLT_SHM_REGION_H
 #define HOLT_SHM_REGION_H
 
+#include "holt/hw_shm_contract.h"
+
 #include <stddef.h>
 #include <stdint.h>
 
@@ -16,19 +18,27 @@
 extern "C" {
 #endif
 
-#define HOLT_SHM_MAGIC          0x484F4C54U /* "HOLT" */
-#define HOLT_SHM_VERSION        1U
-#define HOLT_SHM_WASM_SLOTS     32U
-#define HOLT_SHM_WASM_MAX_BYTES 65536U
-#define HOLT_SHM_FLIST_SLOTS    16U
+#define HOLT_SHM_MAGIC           0x484F4C54U /* "HOLT" */
+#define HOLT_SHM_VERSION         1U
+#define HOLT_SHM_WASM_SLOTS      32U
+#define HOLT_SHM_WASM_MAX_BYTES  65536U
+#define HOLT_SHM_FLIST_SLOTS     16U
 #define HOLT_SHM_FLIST_MAX_BYTES 32768U
-#define HOLT_SHM_ACCT_SLOTS     256U
-#define HOLT_SHM_FOLDERS_MAX    2048U
+#define HOLT_SHM_ACCT_SLOTS      256U
+#define HOLT_SHM_FOLDERS_MAX     2048U
 
 typedef struct holt_shm_region holt_shm_region;
 
+enum holt_shm_backend_mode {
+	HOLT_SHM_BACKEND_ANON = 0,
+	HOLT_SHM_BACKEND_POSIX = 1,
+	HOLT_SHM_BACKEND_HOST_ARENA = 2,
+};
+
 typedef struct holt_shm_stats {
 	int is_shared;
+	int is_host_arena;
+	enum holt_shm_backend_mode backend_mode;
 	size_t total_bytes;
 	uint64_t generation;
 	size_t wasm_used;
@@ -38,14 +48,35 @@ typedef struct holt_shm_stats {
 
 /*
  * Open or create a shared memory region.
- * When shm_name is non-NULL and starts with '/', uses shm_open(shm_name, O_CREAT|O_RDWR, 0600)
- * + mmap(MAP_SHARED). When shm_name is NULL or "anon", uses MAP_SHARED | MAP_ANONYMOUS.
+ * Probes dlsym(RTLD_DEFAULT, "hw_shm_arena_*") first when shm_name is non-NULL and
+ * not "/anon"; if the host exposes the arena API, binds to it and publishes
+ * holt.accounts, js2wasm.bytecode, and holt.filter_lists through the host contract.
+ * Otherwise falls back to POSIX shm_open + mmap(MAP_SHARED) or MAP_ANONYMOUS.
  * Returns NULL on failure.
  */
 holt_shm_region *holt_shm_open(const char *shm_name, int unlink_on_close);
 
+/*
+ * Open or create a shared memory region using an explicit host symbol table
+ * (NULL = auto-resolve via dlsym(RTLD_DEFAULT, ...)).
+ */
+holt_shm_region *holt_shm_open_with_host(const char *shm_name, int unlink_on_close,
+                                         const hw_shm_host_syms *host_syms);
+
 /* Close and unmap the region (and shm_unlink if unlink_on_close was set). */
 void holt_shm_close(holt_shm_region *r);
+
+/* Return "host_arena", "posix_shm", "anon", or "off" (when r is NULL). */
+const char *holt_shm_backend_name(const holt_shm_region *r);
+
+/*
+ * Look up a canonical slot published through the host hw_shm_arena_* contract
+ * (e.g. HW_SHM_SLOT_JS2WASM_BYTECODE or HW_SHM_SLOT_HOLT_FILTER_LISTS).
+ * Returns 1 on hit (populating view_out and optional ptr_out), 0 on miss or
+ * when not bound to a host arena, -1 on error.
+ */
+int holt_shm_lookup_host_slot(const holt_shm_region *r, const char *slot_name,
+                              hw_shm_slot_view *view_out, const uint8_t **ptr_out);
 
 /* Read current shared memory stats. Returns 0 on success. */
 int holt_shm_get_stats(const holt_shm_region *r, holt_shm_stats *out);

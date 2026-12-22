@@ -1306,7 +1306,8 @@ static void *mod_init(const hw_app_host_ctx *host, char *err, size_t err_cap) {
 	dl_bind_sym(&st->shm_host.publish_slot, sizeof(st->shm_host.publish_slot), "hw_shm_arena_publish_slot");
 	dl_bind_sym(&st->shm_host.lookup_slot, sizeof(st->shm_host.lookup_slot), "hw_shm_arena_lookup_slot");
 	dl_bind_sym(&st->shm_host.close, sizeof(st->shm_host.close), "hw_shm_arena_close");
-	if (st->c_backend_v2_enabled) {
+	const char *shm_disable = getenv("HOLT_SHM_DISABLE");
+	if (!shm_disable || strcmp(shm_disable, "1") != 0) {
 		const char *shm_name = getenv("HOLT_SHM_NAME");
 		if (!shm_name || !shm_name[0]) shm_name = "/holt_shared_v1";
 		st->shm = holt_shm_open(shm_name, 0);
@@ -1628,9 +1629,10 @@ HOLT_EXPORT int hw_app_health_v1(void *state, char *detail, size_t detail_cap) {
 		return -1;
 	}
 	if (detail && detail_cap) {
-		snprintf(detail, detail_cap, "ok vendors=%d platforms=%zu c_backend_v2=%d shm=%d",
+		snprintf(detail, detail_cap, "ok vendors=%d platforms=%zu c_backend_v2=%d shm=%d shm_mode=%s",
 		         HOLT_FILTER_VENDOR_COUNT, st->plat_count,
-		         st->c_backend_v2_enabled, st->shm ? 1 : 0);
+		         st->c_backend_v2_enabled, st->shm ? 1 : 0,
+		         holt_shm_backend_name(st->shm));
 	}
 	return 0;
 }

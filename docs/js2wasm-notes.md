@@ -72,5 +72,5 @@ Inspected directly in `/home/dev/src/holyWisp`:
   - Because `app_registry.c:209` loads app modules with `RTLD_LOCAL`, symbols inside one `libhw_*.so` are not visible to other `.so` modules via `dlsym(RTLD_DEFAULT, ...)` unless the host exports them (as `ext_runtime.c:890` does with `dlopen(path, RTLD_NOW | RTLD_GLOBAL)` for `libhw_v8.so`) or the modules share a named POSIX shared memory segment (`shm_open` + `mmap(..., MAP_SHARED, ...)`).
   - Existing Holt `.so` integration in `/home/dev/src/holt/src/c/hw_module.c`:
     - Builds `libhw_holt.so` (`/home/dev/src/holt/CMakeLists.txt` lines 175-183).
-    - Exports `hw_app_module_v1` (`hw_module.c:1591`) and `hw_app_filter_check_v1` (`hw_module.c:1603`); does not yet export `hw_app_health_v1`.
-    - Resolves host extension runtime symbols via `dlsym(RTLD_DEFAULT, ...)` (`hw_module.c:965-975`) and pins its own mapping via `dlopen(info.dli_fname, RTLD_NOW | RTLD_NOLOAD)` (`hw_module.c:1111`) so background threads never run on unmapped text pages during unload.
+    - Exports `hw_app_module_v1` (`hw_module.c`), `hw_app_health_v1` (reporting `vendors`, `platforms`, `c_backend_v2`, `shm`, and `shm_mode`), and `hw_app_filter_check_v1`.
+    - Resolves host extension runtime and `hw_shm_arena_*` symbols via `dlsym(RTLD_DEFAULT, ...)` and publishes compiled WASM bytecode under `js2wasm.bytecode` when bound to a host arena (falling back to POSIX `shm_open` otherwise). Pins its own mapping via `dlopen(info.dli_fname, RTLD_NOW | RTLD_NOLOAD)` so background threads never run on unmapped text pages during unload.

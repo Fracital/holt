@@ -3,6 +3,7 @@
  */
 #include "holt/shm_region.h"
 
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -53,8 +54,37 @@ struct holt_shm_region {
 	int fd;
 	int is_shared;
 	int unlink_on_close;
+	enum holt_shm_backend_mode backend_mode;
+	hw_shm_host_syms host;
+	hw_shm_arena *arena;
 	char name[128];
 };
+
+static void shm_dl_bind(void *fn_out, size_t fn_size, const char *sym) {
+	void *p = dlsym(RTLD_DEFAULT, sym);
+	if (p && fn_size == sizeof(void *)) {
+		memcpy(fn_out, &p, sizeof(void *));
+	}
+}
+
+static void shm_resolve_host_syms(hw_shm_host_syms *out) {
+	memset(out, 0, sizeof(*out));
+	shm_dl_bind(&out->open, sizeof(out->open), "hw_shm_arena_open");
+	shm_dl_bind(&out->base, sizeof(out->base), "hw_shm_arena_base");
+	shm_dl_bind(&out->size, sizeof(out->size), "hw_shm_arena_size");
+	shm_dl_bind(&out->fd, sizeof(out->fd), "hw_shm_arena_fd");
+	shm_dl_bind(&out->is_shared, sizeof(out->is_shared), "hw_shm_arena_is_shared");
+	shm_dl_bind(&out->alloc, sizeof(out->alloc), "hw_shm_arena_alloc");
+	shm_dl_bind(&out->seal, sizeof(out->seal), "hw_shm_arena_seal");
+	shm_dl_bind(&out->publish_slot, sizeof(out->publish_slot), "hw_shm_arena_publish_slot");
+	shm_dl_bind(&out->lookup_slot, sizeof(out->lookup_slot), "hw_shm_arena_lookup_slot");
+	shm_dl_bind(&out->close, sizeof(out->close), "hw_shm_arena_close");
+}
+
+static int shm_host_syms_complete(const hw_shm_host_syms *h) {
+	return h && h->open && h->base && h->size && h->is_shared &&
+	       h->alloc && h->publish_slot && h->lookup_slot && h->close;
+}
 
 static int lock_layout(shm_layout *m) {
 	int rc = pthread_mutex_lock(&m->mu);
@@ -79,18 +109,65 @@ static void init_layout(shm_layout *m, size_t total_bytes) {
 	m->magic = HOLT_SHM_MAGIC;
 }
 
-holt_shm_region *holt_shm_open(const char *shm_name, int unlink_on_close) {
+holt_shm_region *holt_shm_open_with_host(const char *shm_name, int unlink_on_close,
+                                         const hw_shm_host_syms *host_syms) {
 	holt_shm_region *r = calloc(1, sizeof(*r));
 	if (!r) return NULL;
 	r->fd = -1;
 	r->map_size = sizeof(shm_layout);
 	r->unlink_on_close = unlink_on_close;
+	r->backend_mode = HOLT_SHM_BACKEND_ANON;
 
 	int use_named = (shm_name && shm_name[0] == '/' && strcmp(shm_name, "/anon") != 0);
 	int created = 0;
 
 	if (use_named) {
 		snprintf(r->name, sizeof(r->name), "%s", shm_name);
+		if (host_syms) {
+			r->host = *host_syms;
+		} else {
+			shm_resolve_host_syms(&r->host);
+		}
+		if (shm_host_syms_complete(&r->host)) {
+			char aerr[256] = { 0 };
+			size_t arena_bytes = r->map_size + 256u * 1024u;
+			hw_shm_arena *a = r->host.open(r->name, arena_bytes,
+			                               HW_SHM_READ | HW_SHM_WRITE | HW_SHM_CREATE,
+			                               aerr, sizeof(aerr));
+			if (a) {
+				uint8_t *abase = (uint8_t *)r->host.base(a);
+				size_t asize = r->host.size(a);
+				hw_shm_slot_view view;
+				memset(&view, 0, sizeof(view));
+				shm_layout *lay = NULL;
+				if (abase && r->host.lookup_slot(a, HW_SHM_SLOT_HOLT_ACCOUNTS, &view) == 0 &&
+				    view.len >= r->map_size && view.offset + view.len <= asize) {
+					lay = (shm_layout *)(abase + view.offset);
+				} else if (abase) {
+					uint64_t off = 0;
+					void *ptr = r->host.alloc(a, r->map_size, 64u, &off);
+					if (ptr && off + r->map_size <= asize) {
+						lay = (shm_layout *)ptr;
+						init_layout(lay, r->map_size);
+						(void)r->host.publish_slot(a, HW_SHM_SLOT_HOLT_ACCOUNTS,
+						                           off, (uint64_t)r->map_size, 0);
+					}
+				}
+				if (lay) {
+					r->arena = a;
+					r->mem = lay;
+					r->fd = r->host.fd ? r->host.fd(a) : -1;
+					r->is_shared = r->host.is_shared(a);
+					r->backend_mode = HOLT_SHM_BACKEND_HOST_ARENA;
+					if (r->mem->magic != HOLT_SHM_MAGIC || r->mem->version != HOLT_SHM_VERSION) {
+						init_layout(r->mem, r->map_size);
+					}
+					return r;
+				}
+				r->host.close(a);
+			}
+		}
+
 		int fd = shm_open(r->name, O_CREAT | O_EXCL | O_RDWR, 0600);
 		if (fd >= 0) {
 			created = 1;
@@ -109,6 +186,7 @@ holt_shm_region *holt_shm_open(const char *shm_name, int unlink_on_close) {
 				r->fd = fd;
 				r->mem = (shm_layout *)p;
 				r->is_shared = 1;
+				r->backend_mode = HOLT_SHM_BACKEND_POSIX;
 				if (created || r->mem->magic != HOLT_SHM_MAGIC || r->mem->version != HOLT_SHM_VERSION) {
 					init_layout(r->mem, r->map_size);
 				}
@@ -127,13 +205,25 @@ holt_shm_region *holt_shm_open(const char *shm_name, int unlink_on_close) {
 	}
 	r->mem = (shm_layout *)p;
 	r->is_shared = 1;
+	r->backend_mode = HOLT_SHM_BACKEND_ANON;
 	r->name[0] = '\0';
 	init_layout(r->mem, r->map_size);
 	return r;
 }
 
+holt_shm_region *holt_shm_open(const char *shm_name, int unlink_on_close) {
+	return holt_shm_open_with_host(shm_name, unlink_on_close, NULL);
+}
+
 void holt_shm_close(holt_shm_region *r) {
 	if (!r) return;
+	if (r->backend_mode == HOLT_SHM_BACKEND_HOST_ARENA) {
+		if (r->arena && r->host.close) {
+			r->host.close(r->arena);
+		}
+		free(r);
+		return;
+	}
 	if (r->mem) munmap(r->mem, r->map_size);
 	if (r->fd >= 0) close(r->fd);
 	if (r->unlink_on_close && r->name[0] == '/') {
@@ -142,10 +232,43 @@ void holt_shm_close(holt_shm_region *r) {
 	free(r);
 }
 
+const char *holt_shm_backend_name(const holt_shm_region *r) {
+	if (!r) return "off";
+	switch (r->backend_mode) {
+	case HOLT_SHM_BACKEND_HOST_ARENA: return "host_arena";
+	case HOLT_SHM_BACKEND_POSIX:      return "posix_shm";
+	case HOLT_SHM_BACKEND_ANON:       return "anon";
+	}
+	return "anon";
+}
+
+int holt_shm_lookup_host_slot(const holt_shm_region *r, const char *slot_name,
+                              hw_shm_slot_view *view_out, const uint8_t **ptr_out) {
+	if (ptr_out) *ptr_out = NULL;
+	if (!r || !slot_name || !slot_name[0] || !view_out) return -1;
+	memset(view_out, 0, sizeof(*view_out));
+	if (r->backend_mode != HOLT_SHM_BACKEND_HOST_ARENA || !r->arena || !r->host.lookup_slot ||
+	    !r->host.base || !r->host.size) {
+		return 0;
+	}
+	if (r->host.lookup_slot(r->arena, slot_name, view_out) != 0) {
+		return 0;
+	}
+	const uint8_t *base = (const uint8_t *)r->host.base(r->arena);
+	size_t asize = r->host.size(r->arena);
+	if (!base || view_out->offset + view_out->len > asize) {
+		return -1;
+	}
+	if (ptr_out) *ptr_out = base + view_out->offset;
+	return 1;
+}
+
 int holt_shm_get_stats(const holt_shm_region *r, holt_shm_stats *out) {
 	if (!r || !r->mem || !out) return -1;
 	memset(out, 0, sizeof(*out));
 	out->is_shared = r->is_shared;
+	out->is_host_arena = (r->backend_mode == HOLT_SHM_BACKEND_HOST_ARENA) ? 1 : 0;
+	out->backend_mode = r->backend_mode;
 	out->total_bytes = r->map_size;
 	if (lock_layout(r->mem) != 0) return -1;
 	out->generation = atomic_load(&r->mem->generation);
@@ -183,7 +306,16 @@ int holt_shm_wasm_put(holt_shm_region *r, const char *key, const uint8_t *wasm, 
 	snprintf(slot->key, sizeof(slot->key), "%s", key);
 	slot->len = (uint32_t)wasm_len;
 	memcpy(slot->data, wasm, wasm_len);
-	atomic_fetch_add(&r->mem->generation, 1u);
+	uint64_t gen = atomic_fetch_add(&r->mem->generation, 1u) + 1u;
+	if (r->backend_mode == HOLT_SHM_BACKEND_HOST_ARENA && r->arena &&
+	    r->host.base && r->host.publish_slot) {
+		const uint8_t *base = (const uint8_t *)r->host.base(r->arena);
+		if (base && (const uint8_t *)slot->data >= base) {
+			uint64_t off = (uint64_t)((const uint8_t *)slot->data - base);
+			(void)r->host.publish_slot(r->arena, HW_SHM_SLOT_JS2WASM_BYTECODE,
+			                           off, (uint64_t)wasm_len, gen);
+		}
+	}
 	pthread_mutex_unlock(&r->mem->mu);
 	return 0;
 }
@@ -232,7 +364,16 @@ int holt_shm_filter_list_put(holt_shm_region *r, const char *list_name,
 	snprintf(slot->name, sizeof(slot->name), "%s", list_name);
 	slot->len = (uint32_t)data_len;
 	memcpy(slot->data, data, data_len);
-	atomic_fetch_add(&r->mem->generation, 1u);
+	uint64_t gen = atomic_fetch_add(&r->mem->generation, 1u) + 1u;
+	if (r->backend_mode == HOLT_SHM_BACKEND_HOST_ARENA && r->arena &&
+	    r->host.base && r->host.publish_slot) {
+		const uint8_t *base = (const uint8_t *)r->host.base(r->arena);
+		if (base && (const uint8_t *)slot->data >= base) {
+			uint64_t off = (uint64_t)((const uint8_t *)slot->data - base);
+			(void)r->host.publish_slot(r->arena, HW_SHM_SLOT_HOLT_FILTER_LISTS,
+			                           off, (uint64_t)data_len, gen);
+		}
+	}
 	pthread_mutex_unlock(&r->mem->mu);
 	return 0;
 }

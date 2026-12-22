@@ -206,3 +206,16 @@ Keep the single-process `dlopen(RTLD_NOW | RTLD_LOCAL)` model for loading `libhw
 Why this wins:
 - Fits `holyWisp`'s existing single-process pthread architecture without adding IPC latency on the hot HTTP/filter path.
 - Fixes all three current gaps: enables `RTLD_LOCAL` sibling modules (`libhw_holt.so` <-> `libhw_js2wasm.so`) to bind cleanly, eliminates per-site heap duplication when multiple `server {}` blocks use the same module, and supports sealed read-only data sharing (`F_ADD_SEALS`) plus fd-based handoff across `reuseport_replace` restarts without leaving stale `/dev/shm` files on crash.
+
+## 8. Shipped status (2026-12-22)
+
+- **Contract header and ABI test**: `include/holt/hw_shm_contract.h` and `tests/c/test_hw_shm_contract.c` verify binary ABI compatibility with `/home/dev/src/holyWisp/include/holywisp/shm_arena.h` (`HW_SHM_ABI_VERSION == 1`, `sizeof(hw_shm_slot_view) == 32`, field offsets `0/8/16/24/28`, all open/seal flags, all 5 canonical slot names, and all 10 `hw_shm_arena_*` function signatures).
+- **Host arena binding and POSIX fallback (`src/c/shm_region.c`)**:
+  - `holt_shm_open()` and `holt_shm_open_with_host()` resolve `hw_shm_arena_*` via `dlsym(RTLD_DEFAULT, ...)` and bind to the host arena when all required symbols are exported.
+  - When bound to a host arena, `holt_shm_wasm_put()` publishes `js2wasm.bytecode` (`HW_SHM_SLOT_JS2WASM_BYTECODE`) and `holt_shm_filter_list_put()` publishes `holt.filter_lists` (`HW_SHM_SLOT_HOLT_FILTER_LISTS`) through `hw_shm_arena_publish_slot`, verified by `holt_shm_lookup_host_slot()` in `tests/c/test_hw_shm_contract.c`.
+  - When host symbols are absent, `holt_shm_open()` falls back cleanly to POSIX `shm_open` (`posix_shm`) or anonymous `MAP_SHARED` (`anon`).
+- **Observability (`src/c/hw_module.c`)**:
+  - `hw_app_health_v1` reports `shm=<0|1> shm_mode=<host_arena|posix_shm|anon|off>` so operators can tell host arena binding apart from the POSIX fallback without guessing.
+- **Current host status on `edge` vs `devbox`**:
+  - `devbox` `/home/dev/src/holyWisp/build/release/holywisp`: `nm -D` shows 10/10 `hw_shm_arena_*` dynamic symbols (`T`).
+  - `edge` `/opt/abulxt-wisp/holywisp`: `nm -D` shows `0` `hw_shm_arena_*` symbols (the holyWisp arena work is uncommitted in `/home/dev/src/holyWisp`). `libhw_holt.so` runs on the POSIX `shm_open` fallback on `edge` and will bind to the host arena automatically via `dlsym` on reload/restart once holyWisp ships its arena commit.

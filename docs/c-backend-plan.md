@@ -136,3 +136,22 @@ Holt uses the same JS2WASM toolchain as PowerMouse (`/home/dev/src/powermouse/ru
 3. **Full verification**:
    - `cmake --build /home/dev/src/holt/build-c -j$(nproc) && ctest --test-dir /home/dev/src/holt/build-c -j$(nproc) --output-on-failure`
    - `hw_verify` on `holt`.
+
+## 7. Shipped status (2026-12-22)
+
+- **Filter catalog and live edge deploy**:
+  - `HOLT_FILTER_VENDOR_COUNT` is 97 (`g_vendors[]` verified by `test_filter_catalog_consistency`).
+  - Deployed `/home/dev/src/holt/build-c-release/libhw_holt.so` to `edge:/usr/lib/holywisp/apps/libhw_holt.so` via `hw_ship` (`jobId: mxzae5te-e730e7`, `rolledBack: false`, `sha256: b3809991d75ca24cd2d502e4c9b40bd75af241b09b1c589dcdc357e71500356b`, 33 extension bundles synced to `edge:/opt/holt/extensions`).
+  - Verified live on `edge`: `GET https://fracit.al/_holt/health` returns HTTP 200 (`{"ok":true,"service":"holt"}`), `GET https://fracit.al/_holt/api/filter/vendors` returns `count: 97`, `holywisp libs` shows `libhw_holt.so` `mapped=yes`, `abi=v1+health`, `status=healthy`.
+- **GCC 16.2.1 (`host-bench`) findings and CI runs**:
+  - `host-bench` runs GCC 16.2.1 with `-Wall -Wextra -Wpedantic -Werror` (devbox runs GCC 14.2.0).
+  - Run `6b2af89e-ee32`: failed on GCC 16 `-Werror` in `src/c/client_guard.c` and `src/c/embed_policy.c` (fixed in `927ec5c`).
+  - Run `6b2afbbe-7f4`: failed on GCC 16 `-Werror=format-truncation=` in `src/c/c_backend_v2.c:394` (`snprintf` worst-case 2804 bytes into 2800-byte buffer; fixed in `4777571` by sizing `json[3072]`).
+  - Run `6b2afbd7-8c4f`: failed in standalone CI because `tests/c/test_c_backend_v2.c` included `holywisp/app.h` unconditionally (fixed in `f74eba0` with `HOLT_HAVE_HOLYWISP_APP` and `HOLT_HAVE_HOLYWISP_SHM_ARENA` CMake guards).
+  - Run `6b2afc1e-6124`: GREEN on `host-bench` (`15072 ms` total: `build` `9550 ms`, `test` `3824 ms`, `90/90` tests passed in `3.50 s`).
+- **Migrated `HOLT_C_BACKEND_V2` routes (`src/c/c_backend_v2.c`, tested in `tests/c/test_c_backend_v2.c`)**:
+  - Status and health: `GET /_holt/api/c-backend/status`, `GET /_holt/api/health`.
+  - Filter routes: `GET /_holt/api/filter/vendors`, `GET /_holt/api/filter/check`, `POST /_holt/api/filter/bulkcheck`.
+  - Guard routes: `/_holt/api/t/*`, `/_holt/api/filter/detect`, `/_holt/api/filter/detect.js`, `/_holt/api/filter/extensions/catalog` (with IP ban check and 64 KiB body cap).
+  - BYOD routes: `GET /<platform>/_holt/api/byod/status`, `GET /<platform>/_holt/api/byod/resolve`, `POST /<platform>/_holt/api/byod/invalidate` (license, `X-Holt: 1`, IP ban, and `X-BYOD-Token` gates).
+  - Accounts and forward-auth: `GET /<platform>/_holt/me`, `POST /<platform>/_holt/session`, `GET /<platform>/_holt/api/auth/me`, `POST /<platform>/_holt/api/auth/presence`, `POST /<platform>/_holt/api/auth/logout`, `GET /<platform>/_holt/api/account/profile`, `GET/POST /<platform>/_holt/api/account/guild-folders`, `POST /<platform>/_holt/api/auth/resend-verification`, `GET /<platform>/_holt/api/avatars/me`, `POST /api/platform/<id>/(identities|forget)`.
