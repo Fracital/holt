@@ -1630,6 +1630,53 @@ static void test_slice8_internal_account_and_onboarding_routes(void) {
 	      "GET bridge/reactors unknown message -> 404 code 10008");
 	holt_http_resp_free(&resp);
 
+	/* Slice 16: GET bridge/guild-tag, GET bridge/webhook-profile, GET bridge/target */
+	memset(&req, 0, sizeof(req));
+	req.method = "GET";
+	req.path = "/fracital/_holt/api/discord/bridge/guild-tag";
+	req.headers = lic_hdr;
+	req.header_count = 1;
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 400,
+	      "GET bridge/guild-tag missing params -> 400");
+	holt_http_resp_free(&resp);
+
+	req.query = "channel=123456789012345678&guild=123456789012345678";
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 502 &&
+	      strstr((const char *)resp.body, "Unable to load server profile") != NULL,
+	      "GET bridge/guild-tag valid params -> 502 without bot token");
+	holt_http_resp_free(&resp);
+
+	req.path = "/fracital/_holt/api/discord/bridge/webhook-profile";
+	req.query = "channel=123456789012345678&key=self";
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 401,
+	      "GET bridge/webhook-profile key=self without Bearer -> 401");
+	holt_http_resp_free(&resp);
+
+	req.query = "channel=123456789012345678&key=fracital:user1";
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 404 &&
+	      strstr((const char *)resp.body, "Unknown user.") != NULL,
+	      "GET bridge/webhook-profile valid key -> 404");
+	holt_http_resp_free(&resp);
+
+	req.path = "/fracital/_holt/api/discord/bridge/target";
+	req.query = "channel=123456789012345678&target=fracital:user1";
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 401,
+	      "GET bridge/target without Bearer -> 401");
+	holt_http_resp_free(&resp);
+
+	req.headers = lic_auth;
+	req.header_count = 2;
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 404 &&
+	      strstr((const char *)resp.body, "Unknown webhook.") != NULL,
+	      "GET bridge/target with Bearer -> 404 Unknown webhook");
+	holt_http_resp_free(&resp);
+
 	holt_shm_close(shm);
 	holt_free(h);
 }
