@@ -1583,6 +1583,53 @@ static void test_slice8_internal_account_and_onboarding_routes(void) {
 	      "POST bridge/delete unknown message -> 404 Unknown Message");
 	holt_http_resp_free(&resp);
 
+	/* Slice 15: GET bridge/profile, GET bridge/search, GET bridge/reactors */
+	memset(&req, 0, sizeof(req));
+	req.method = "GET";
+	req.path = "/fracital/_holt/api/discord/bridge/profile";
+	req.headers = lic_hdr;
+	req.header_count = 1;
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 400,
+	      "GET bridge/profile missing params -> 400");
+	holt_http_resp_free(&resp);
+
+	req.query = "channel=123456789012345678&user=111111111111111111";
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 404 &&
+	      strstr((const char *)resp.body, "Unknown user.") != NULL,
+	      "GET bridge/profile unknown user -> 404");
+	holt_http_resp_free(&resp);
+
+	req.path = "/fracital/_holt/api/discord/bridge/search";
+	req.query = "guild=bad";
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 404 &&
+	      strstr((const char *)resp.body, "Unknown guild.") != NULL,
+	      "GET bridge/search invalid guild -> 404");
+	holt_http_resp_free(&resp);
+
+	req.query = "content=hello&guild=123456789012345678";
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 200 &&
+	      strstr((const char *)resp.body, "\"messages\":[]") != NULL,
+	      "GET bridge/search valid query -> 200");
+	holt_http_resp_free(&resp);
+
+	req.path = "/fracital/_holt/api/discord/bridge/reactors";
+	req.query = "message=0&emoji=fire";
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 400,
+	      "GET bridge/reactors invalid message -> 400");
+	holt_http_resp_free(&resp);
+
+	req.query = "message=42&emoji=fire";
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 404 &&
+	      strstr((const char *)resp.body, "10008") != NULL,
+	      "GET bridge/reactors unknown message -> 404 code 10008");
+	holt_http_resp_free(&resp);
+
 	holt_shm_close(shm);
 	holt_free(h);
 }

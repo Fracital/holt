@@ -91,6 +91,9 @@ int holt_c_backend_v2_principal_from_user_state(const char *platform_id,
  *   POST /<platform>/_holt/api/discord/bridge/react
  *   POST /<platform>/_holt/api/discord/bridge/edit
  *   POST /<platform>/_holt/api/discord/bridge/delete
+ *   GET  /<platform>/_holt/api/discord/bridge/profile
+ *   GET  /<platform>/_holt/api/discord/bridge/search
+ *   GET  /<platform>/_holt/api/discord/bridge/reactors
  *   GET  /<platform>/_holt/me
  *   POST /<platform>/_holt/session
  *   GET  /<platform>/_holt/api/auth/me

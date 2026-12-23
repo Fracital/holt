@@ -70,7 +70,7 @@ void holt_shm_close(holt_shm_region *r);
 /* Return "host_arena", "posix_shm", "anon", or "off" (when r is NULL). */
 const char *holt_shm_backend_name(const holt_shm_region *r);
 
-/* Return the active segment name (e.g. "/holt_shared_v1_arena", "/holt_shared_v1", "/anon", or "off"). */
+/* Return the active segment name (e.g. "/holt_shared_v2_arena", "/holt_shared_v2", "/anon", or "off"). */
 const char *holt_shm_segment_name(const holt_shm_region *r);
 
 /*
