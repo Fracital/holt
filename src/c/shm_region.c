@@ -246,6 +246,8 @@ holt_shm_region *holt_shm_open(const char *shm_name, int unlink_on_close) {
 	return holt_shm_open_with_host(shm_name, unlink_on_close, NULL);
 }
 
+static _Atomic(holt_shm_region *) g_active_filter_arena = NULL;
+
 void holt_shm_close(holt_shm_region *r) {
 	if (!r) return;
 	if (r->backend_mode == HOLT_SHM_BACKEND_HOST_ARENA) {
@@ -257,6 +259,9 @@ void holt_shm_close(holt_shm_region *r) {
 	}
 	if (r->mem) munmap(r->mem, r->map_size);
 	if (r->fd >= 0) close(r->fd);
+	holt_shm_region *expected = r;
+	atomic_compare_exchange_strong_explicit(&g_active_filter_arena, &expected, NULL,
+	                                        memory_order_acq_rel, memory_order_relaxed);
 	if (r->unlink_on_close && r->backend_mode == HOLT_SHM_BACKEND_POSIX && r->name[0] == '/') {
 		shm_unlink(r->name);
 	}
@@ -435,6 +440,14 @@ int holt_shm_filter_list_get(holt_shm_region *r, const char *list_name,
 	}
 	pthread_mutex_unlock(&r->mem->mu);
 	return 0;
+}
+
+void holt_shm_set_active_filter_arena(holt_shm_region *r) {
+	atomic_store_explicit(&g_active_filter_arena, r, memory_order_release);
+}
+
+holt_shm_region *holt_shm_get_active_filter_arena(void) {
+	return atomic_load_explicit(&g_active_filter_arena, memory_order_acquire);
 }
 
 static shm_acct_slot *find_or_alloc_acct(shm_layout *m, const char *ext_key) {

@@ -5,6 +5,7 @@
  */
 #include "filter_probe_zeroroute.h"
 #include "holt/filter_creds.h"
+#include "holt/shm_region.h"
 #include "holt/filter_probe_parsers.h"
 
 #include <ctype.h>
@@ -1789,6 +1790,16 @@ static int zr_cipa_load_file(const char *path) {
 	return 0;
 }
 
+static void zr_publish_shm_meta(const char *slot_name, const char *path, size_t count) {
+	holt_shm_region *arena = holt_shm_get_active_filter_arena();
+	if (!arena || !slot_name || !path) return;
+	char meta[256];
+	int n = snprintf(meta, sizeof(meta), "HFLM1|%s|%zu|%s", slot_name, count, path);
+	if (n > 0 && (size_t)n < sizeof(meta)) {
+		(void)holt_shm_filter_list_put(arena, slot_name, (const uint8_t *)meta, (size_t)n);
+	}
+}
+
 static int zr_cipa_ensure_loaded(void) {
 	int st = atomic_load_explicit(&g_cipa_state, memory_order_acquire);
 	if (st != 0) return st;
@@ -1818,6 +1829,7 @@ static int zr_cipa_ensure_loaded(void) {
 
 	int rc = zr_cipa_load_file(HOLT_SECURLY_CIPA_DEFAULT_PATH);
 	if (rc == 0) {
+		zr_publish_shm_meta("securly_cipa", HOLT_SECURLY_CIPA_DEFAULT_PATH, g_cipa_set.count);
 		atomic_store_explicit(&g_cipa_state, 1, memory_order_release);
 		pthread_mutex_unlock(&g_cipa_mu);
 		return 1;
@@ -2179,6 +2191,7 @@ static int zr_lwfb_ensure_loaded(void) {
 
 	int rc = zr_lwfb_load_file(HOLT_LINEWIZE_FALLBACK_DEFAULT_PATH);
 	if (rc == 0) {
+		zr_publish_shm_meta("linewize_fallback", HOLT_LINEWIZE_FALLBACK_DEFAULT_PATH, g_lwfb_set.count);
 		atomic_store_explicit(&g_lwfb_state, 1, memory_order_release);
 		pthread_mutex_unlock(&g_lwfb_mu);
 		return 1;

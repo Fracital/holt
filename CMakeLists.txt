@@ -301,6 +301,7 @@ if(HOLT_BUILD_TESTS)
     test_filter_akamai_edgegrid
     test_filter_netsupport_bugfix
     test_filter_secondary_fallback
+    test_filter_shm_cache
     test_filter_catalog_consistency
     test_hw_shm_contract
     test_filter_settle

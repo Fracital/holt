@@ -1349,6 +1349,76 @@ static void test_slice8_internal_account_and_onboarding_routes(void) {
 	      "GET bridge/self-profile with Bearer -> 200 with userId, roles, chatDisplayName");
 	holt_http_resp_free(&resp);
 
+	/* Slice 11: GET bridge/channels, GET bridge/history, POST bridge/send */
+	memset(&req, 0, sizeof(req));
+	req.method = "GET";
+	req.path = "/fracital/_holt/api/discord/bridge/channels";
+	req.headers = lic_hdr;
+	req.header_count = 1;
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 404 &&
+	      strstr((const char *)resp.body, "Unknown guild.") != NULL,
+	      "GET bridge/channels without guild -> 404 Unknown guild");
+	holt_http_resp_free(&resp);
+
+	req.query = "guild=123456789012345678";
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 200 &&
+	      strstr((const char *)resp.body, "\"channels\":[]") != NULL,
+	      "GET bridge/channels with valid guild -> 200");
+	holt_http_resp_free(&resp);
+
+	memset(&req, 0, sizeof(req));
+	req.method = "GET";
+	req.path = "/fracital/_holt/api/discord/bridge/history";
+	req.headers = lic_hdr;
+	req.header_count = 1;
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 400 &&
+	      strstr((const char *)resp.body, "Missing channel.") != NULL,
+	      "GET bridge/history without channel -> 400");
+	holt_http_resp_free(&resp);
+
+	req.query = "channel=123456789012345678&limit=25";
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 200 &&
+	      strstr((const char *)resp.body, "\"messages\":[]") != NULL &&
+	      strstr((const char *)resp.body, "\"hasMore\":false") != NULL,
+	      "GET bridge/history valid channel -> 200");
+	holt_http_resp_free(&resp);
+
+	memset(&req, 0, sizeof(req));
+	req.method = "POST";
+	req.path = "/fracital/_holt/api/discord/bridge/send";
+	req.headers = lic_hdr;
+	req.header_count = 1;
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 401 &&
+	      strstr((const char *)resp.body, "Sign in to chat.") != NULL,
+	      "POST bridge/send without Bearer -> 401");
+	holt_http_resp_free(&resp);
+
+	req.headers = lic_auth;
+	req.header_count = 2;
+	const char *empty_msg = "{\"channelId\":\"123456789012345678\",\"content\":\"   \"}";
+	req.body = (const uint8_t *)empty_msg;
+	req.body_len = strlen(empty_msg);
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 400 &&
+	      strstr((const char *)resp.body, "Message is empty.") != NULL,
+	      "POST bridge/send whitespace content -> 400");
+	holt_http_resp_free(&resp);
+
+	const char *ok_msg = "{\"channelId\":\"123456789012345678\",\"content\":\"hello holt\"}";
+	req.body = (const uint8_t *)ok_msg;
+	req.body_len = strlen(ok_msg);
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 200 &&
+	      strstr((const char *)resp.body, "\"ok\":true") != NULL &&
+	      strstr((const char *)resp.body, "\"content\":\"hello holt\"") != NULL,
+	      "POST bridge/send valid payload -> 200");
+	holt_http_resp_free(&resp);
+
 	holt_shm_close(shm);
 	holt_free(h);
 }

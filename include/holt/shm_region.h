@@ -99,6 +99,10 @@ int holt_shm_filter_list_put(holt_shm_region *r, const char *list_name,
 int holt_shm_filter_list_get(holt_shm_region *r, const char *list_name,
                              uint8_t *buf_out, size_t buf_cap, size_t *len_out);
 
+/* Bind or read the process-active shared memory arena for offline filter list loaders. */
+void holt_shm_set_active_filter_arena(holt_shm_region *r);
+holt_shm_region *holt_shm_get_active_filter_arena(void);
+
 /* Store per-identity presence status ("online", "idle", "dnd", "invisible", "offline"). */
 int holt_shm_presence_set(holt_shm_region *r, const char *ext_key, const char *status,
                           uint64_t now_ms);

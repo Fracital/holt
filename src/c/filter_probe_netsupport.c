@@ -15,6 +15,7 @@
  */
 #include "filter_probe_netsupport.h"
 #include "holt/filter_creds.h"
+#include "holt/shm_region.h"
 #include "filter_probe_urlguard.h"
 
 #include <ctype.h>
@@ -1161,6 +1162,123 @@ static int ns_ctiru_load_file(const char *path) {
 	return 0;
 }
 
+/* Compact SHM blob ("HFL1"): 16-byte header + newline-delimited hosts + '\0' + newline-delimited URLs.
+ * Fits within HOLT_SHM_FLIST_MAX_BYTES (32 KiB) so shm_size stays at 3,201,472 bytes. */
+#define NS_SHM_MAGIC 0x48464C31U /* "HFL1" */
+#define NS_SHM_VERSION 1U
+
+typedef struct {
+	uint32_t magic;
+	uint32_t version;
+	uint64_t path_hash;
+	uint32_t host_bytes;
+	uint32_t url_bytes;
+} ns_shm_hdr;
+
+static int ns_ctiru_publish_shm(const char *path_key) {
+	holt_shm_region *arena = holt_shm_get_active_filter_arena();
+	if (!arena || !path_key) return 0;
+	uint8_t *buf = (uint8_t *)malloc(HOLT_SHM_FLIST_MAX_BYTES);
+	if (!buf) return -1;
+	size_t off = sizeof(ns_shm_hdr);
+	size_t host_start = off;
+	for (size_t i = 0; i < g_ctiru_hosts.cap; i++) {
+		if (!g_ctiru_hosts.slots[i]) continue;
+		size_t slen = strlen(g_ctiru_hosts.slots[i]);
+		if (off + slen + 1u >= HOLT_SHM_FLIST_MAX_BYTES) break;
+		memcpy(buf + off, g_ctiru_hosts.slots[i], slen);
+		buf[off + slen] = '\n';
+		off += slen + 1u;
+	}
+	size_t host_bytes = off - host_start;
+	size_t url_start = off;
+	for (size_t i = 0; i < g_ctiru_urls.cap; i++) {
+		if (!g_ctiru_urls.slots[i]) continue;
+		size_t slen = strlen(g_ctiru_urls.slots[i]);
+		if (off + slen + 1u >= HOLT_SHM_FLIST_MAX_BYTES) break;
+		memcpy(buf + off, g_ctiru_urls.slots[i], slen);
+		buf[off + slen] = '\n';
+		off += slen + 1u;
+	}
+	size_t url_bytes = off - url_start;
+	ns_shm_hdr hdr;
+	hdr.magic = NS_SHM_MAGIC;
+	hdr.version = NS_SHM_VERSION;
+	hdr.path_hash = ns_fnv1a(path_key);
+	hdr.host_bytes = (uint32_t)host_bytes;
+	hdr.url_bytes = (uint32_t)url_bytes;
+	memcpy(buf, &hdr, sizeof(hdr));
+	int rc = holt_shm_filter_list_put(arena, "netsupport_ctiru", buf, off);
+	free(buf);
+	return rc;
+}
+
+static int ns_ctiru_try_load_shm(const char *path_key) {
+	holt_shm_region *arena = holt_shm_get_active_filter_arena();
+	if (!arena || !path_key) return 0;
+	uint8_t *buf = (uint8_t *)malloc(HOLT_SHM_FLIST_MAX_BYTES);
+	if (!buf) return 0;
+	size_t len = 0;
+	int hit = holt_shm_filter_list_get(arena, "netsupport_ctiru", buf, HOLT_SHM_FLIST_MAX_BYTES, &len);
+	if (hit != 1 || len < sizeof(ns_shm_hdr)) {
+		free(buf);
+		return 0;
+	}
+	ns_shm_hdr hdr;
+	memcpy(&hdr, buf, sizeof(hdr));
+	if (hdr.magic != NS_SHM_MAGIC || hdr.version != NS_SHM_VERSION ||
+	    hdr.path_hash != ns_fnv1a(path_key) ||
+	    sizeof(ns_shm_hdr) + (size_t)hdr.host_bytes + (size_t)hdr.url_bytes > len) {
+		free(buf);
+		return 0;
+	}
+	ns_str_set tmp_hosts = { 0 };
+	ns_str_set tmp_urls = { 0 };
+	if (ns_str_set_init(&tmp_hosts, 64u) != 0 || ns_str_set_init(&tmp_urls, 64u) != 0) {
+		ns_str_set_free(&tmp_hosts);
+		ns_str_set_free(&tmp_urls);
+		free(buf);
+		return 0;
+	}
+	const char *hp = (const char *)(buf + sizeof(ns_shm_hdr));
+	const char *hend = hp + hdr.host_bytes;
+	while (hp < hend) {
+		const char *nl = (const char *)memchr(hp, '\n', (size_t)(hend - hp));
+		size_t slen = nl ? (size_t)(nl - hp) : (size_t)(hend - hp);
+		if (slen > 0 && ns_str_set_add(&tmp_hosts, hp, slen) < 0) {
+			ns_str_set_free(&tmp_hosts);
+			ns_str_set_free(&tmp_urls);
+			free(buf);
+			return 0;
+		}
+		hp = nl ? nl + 1 : hend;
+	}
+	const char *up = hend;
+	const char *uend = up + hdr.url_bytes;
+	while (up < uend) {
+		const char *nl = (const char *)memchr(up, '\n', (size_t)(uend - up));
+		size_t slen = nl ? (size_t)(nl - up) : (size_t)(uend - up);
+		if (slen > 0 && ns_str_set_add(&tmp_urls, up, slen) < 0) {
+			ns_str_set_free(&tmp_hosts);
+			ns_str_set_free(&tmp_urls);
+			free(buf);
+			return 0;
+		}
+		up = nl ? nl + 1 : uend;
+	}
+	free(buf);
+	if (tmp_hosts.count == 0 && tmp_urls.count == 0) {
+		ns_str_set_free(&tmp_hosts);
+		ns_str_set_free(&tmp_urls);
+		return 0;
+	}
+	ns_str_set_free(&g_ctiru_hosts);
+	ns_str_set_free(&g_ctiru_urls);
+	g_ctiru_hosts = tmp_hosts;
+	g_ctiru_urls = tmp_urls;
+	return 1;
+}
+
 static int ns_ctiru_ensure_loaded(void) {
 	int st = atomic_load_explicit(&g_ctiru_state, memory_order_acquire);
 	if (st != 0) return st;
@@ -1174,10 +1292,17 @@ static int ns_ctiru_ensure_loaded(void) {
 
 	g_ctiru_missing_path[0] = '\0';
 	const char *env = holt_cred_get(HOLT_NETSUPPORT_CTIRU_ENV_PATH);
+	const char *shm_key = (env && env[0]) ? env : HOLT_NETSUPPORT_CTIRU_DEFAULT_PATH;
+	if (ns_ctiru_try_load_shm(shm_key) == 1) {
+		atomic_store_explicit(&g_ctiru_state, 1, memory_order_release);
+		pthread_mutex_unlock(&g_ctiru_mu);
+		return 1;
+	}
 	if (env && env[0]) {
 		/* Do not fall back silently when the operator configured an explicit path. */
 		int rc = ns_ctiru_load_file(env);
 		if (rc == 0) {
+			(void)ns_ctiru_publish_shm(shm_key);
 			atomic_store_explicit(&g_ctiru_state, 1, memory_order_release);
 			pthread_mutex_unlock(&g_ctiru_mu);
 			return 1;
@@ -1190,6 +1315,7 @@ static int ns_ctiru_ensure_loaded(void) {
 
 	int rc = ns_ctiru_load_file(HOLT_NETSUPPORT_CTIRU_DEFAULT_PATH);
 	if (rc == 0) {
+		(void)ns_ctiru_publish_shm(shm_key);
 		atomic_store_explicit(&g_ctiru_state, 1, memory_order_release);
 		pthread_mutex_unlock(&g_ctiru_mu);
 		return 1;

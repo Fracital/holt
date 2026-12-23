@@ -1311,10 +1311,31 @@ static void *mod_init(const hw_app_host_ctx *host, char *err, size_t err_cap) {
 		const char *shm_name = getenv("HOLT_SHM_NAME");
 		if (!shm_name || !shm_name[0]) shm_name = "/holt_shared_v1";
 		st->shm = holt_shm_open(shm_name, 0);
+		if (st->shm) {
+			holt_shm_set_active_filter_arena(st->shm);
+		}
 	}
 	try_wire_hw_ext_bridge(st);
 	start_auto_load_ext_dir(st);
 	(void)holt_filter_install_live_probes(holt_get_filter_engine(st->holt));
+	/* Pre-warm offline filter lists into the shared memory arena so filter_list_entries
+	 * is populated immediately and survives restarts without per-worker disk reparsing. */
+	if (st->shm) {
+		holt_filter_engine *feng = holt_get_filter_engine(st->holt);
+		static const char *const k_prewarm[] = {
+			"netsupport_ctiru", "securly_cipa", "linewize_fallback"
+		};
+		for (size_t i = 0; i < sizeof(k_prewarm) / sizeof(k_prewarm[0]); i++) {
+			holt_filter_req preq;
+			holt_filter_report prep;
+			memset(&preq, 0, sizeof(preq));
+			memset(&prep, 0, sizeof(prep));
+			preq.url = "https://example.com/";
+			preq.vendor_slug = k_prewarm[i];
+			preq.nocache = 1;
+			(void)holt_filter_check(feng, &preq, &prep);
+		}
+	}
 	return st;
 }
 
