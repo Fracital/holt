@@ -1478,6 +1478,11 @@ static int nsw_approximate_canon_id(const char *raw) {
 	    ci_has(raw, "Proxy") || ci_has(raw, "VPN") || ci_has(raw, "Bypass")) {
 		return HOLT_CANON_ID_CRIMINAL;
 	}
+	if (ci_has(raw, "Gambl") || ci_has(raw, "Poker") || ci_has(raw, "Casino") ||
+	    ci_has(raw, "Betting") || ci_has(raw, "Bet ") || ci_has(raw, "Wager") ||
+	    ci_has(raw, "Lottery") || ci_has(raw, "Bingo")) {
+		return HOLT_CANON_ID_GAMBLING;
+	}
 	if (ci_has(raw, "Artificial Intelligence") || ci_has(raw, "ChatGPT") || ci_has(raw, "Generative AI")) {
 		return HOLT_CANON_ID_UNSAFE_AI;
 	}

@@ -277,6 +277,18 @@ int main(void) {
 	      nm.canonical_id == HOLT_CANON_ID_GENERAL_WEB &&
 	      strcmp(nm.canonical_name, "General Web") == 0,
 	      "Government maps to General Web, never Adult Mixed Content");
+	CHECK(holt_fp_vocab_nsw_to_canonical(1321, &nm) == HOLT_CANON_APPROXIMATE &&
+	      nm.canonical_id == HOLT_CANON_ID_GAMBLING &&
+	      strcmp(nm.canonical_name, "Gambling") == 0,
+	      "Poker Stars maps to Gambling");
+	CHECK(holt_fp_vocab_nsw_to_canonical(1328, &nm) == HOLT_CANON_APPROXIMATE &&
+	      nm.canonical_id == HOLT_CANON_ID_GAMBLING &&
+	      strcmp(nm.canonical_name, "Gambling") == 0,
+	      "Casino maps to Gambling");
+	CHECK(holt_fp_vocab_nsw_to_canonical(1333, &nm) == HOLT_CANON_APPROXIMATE &&
+	      nm.canonical_id == HOLT_CANON_ID_GAMBLING &&
+	      strcmp(nm.canonical_name, "Gambling") == 0,
+	      "Bet 365 maps to Gambling");
 	CHECK(holt_fp_vocab_nsw_to_canonical(2000, &nm) == HOLT_CANON_UNMAPPED &&
 	      nm.canonical_id == 0 && strcmp(nm.canonical_name, "Non-Content Marker") == 0,
 	      "nsw 2000 non-content GeoIP labeled Non-Content Marker");
