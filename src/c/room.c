@@ -161,6 +161,22 @@ int holt_room_on_ws(holt_ctx *h, holt_room_mgr *m, const char *room_id,
 			char msg[640];
 			int n;
 			if (is_rt_stream) {
+				/* Match chat-rt.ts:156-166 initial handshake: sync, presence, then bridge.sync. */
+				char sync_msg[160];
+				int sn = snprintf(sync_msg, sizeof(sync_msg),
+				                  "{\"type\":\"sync\",\"seq\":0,\"deviceId\":\"c-%llu\"}",
+				                  (unsigned long long)conn->conn_id);
+				if (sn > 0) {
+					size_t sl = (size_t)sn < sizeof(sync_msg) ? (size_t)sn : sizeof(sync_msg) - 1u;
+					conn->send(conn, HOLT_WS_TEXT, (const uint8_t *)sync_msg, sl);
+				}
+				char pres_msg[96];
+				int pn = snprintf(pres_msg, sizeof(pres_msg),
+				                  "{\"type\":\"presence\",\"online\":%zu}", count);
+				if (pn > 0) {
+					size_t pl = (size_t)pn < sizeof(pres_msg) ? (size_t)pn : sizeof(pres_msg) - 1u;
+					conn->send(conn, HOLT_WS_TEXT, (const uint8_t *)pres_msg, pl);
+				}
 				n = snprintf(msg, sizeof(msg),
 				             "{\"type\":\"bridge.sync\",\"room\":\"%s\",\"key\":\"%s\","
 				             "\"seq\":%llu,\"members\":%zu}",
@@ -210,19 +226,81 @@ int holt_room_on_ws(holt_ctx *h, holt_room_mgr *m, const char *room_id,
 				memcpy(body, frame->data, copy);
 				body[copy] = '\0';
 				char cmd_type[32];
-				if (holt_json_get_string(body, "type", cmd_type, sizeof(cmd_type)) == 0 &&
-				    (strcmp(cmd_type, "bridge.resync") == 0 || strcmp(cmd_type, "resync") == 0)) {
-					pthread_mutex_lock(&m->mu);
-					holt_room *rm = room_find_locked(m, room_id);
-					uint64_t seq = rm ? rm->seq : 0;
-					pthread_mutex_unlock(&m->mu);
-					char ack[128];
-					int n = snprintf(ack, sizeof(ack),
-					                 "{\"type\":\"bridge.sync\",\"seq\":%llu}",
-					                 (unsigned long long)seq);
-					if (n > 0) {
-						size_t slen = (size_t)n < sizeof(ack) ? (size_t)n : sizeof(ack) - 1u;
-						conn->send(conn, HOLT_WS_TEXT, (const uint8_t *)ack, slen);
+				if (holt_json_get_string(body, "type", cmd_type, sizeof(cmd_type)) == 0) {
+					if (strcmp(cmd_type, "resync") == 0) {
+						const char *rep = "{\"type\":\"replay\",\"events\":[]}";
+						conn->send(conn, HOLT_WS_TEXT, (const uint8_t *)rep, strlen(rep));
+					} else if (strcmp(cmd_type, "bridge.resync") == 0) {
+						pthread_mutex_lock(&m->mu);
+						holt_room *rm = room_find_locked(m, room_id);
+						uint64_t seq = rm ? rm->seq : 0;
+						pthread_mutex_unlock(&m->mu);
+						char ack[128];
+						int n = snprintf(ack, sizeof(ack),
+						                 "{\"type\":\"bridge.sync\",\"seq\":%llu}",
+						                 (unsigned long long)seq);
+						if (n > 0) {
+							size_t slen = (size_t)n < sizeof(ack) ? (size_t)n : sizeof(ack) - 1u;
+							conn->send(conn, HOLT_WS_TEXT, (const uint8_t *)ack, slen);
+						}
+					} else if (strcmp(cmd_type, "activity") == 0) {
+						pthread_mutex_lock(&m->mu);
+						holt_room *rm = room_find_locked(m, room_id);
+						size_t online = rm ? rm->member_count : 1u;
+						pthread_mutex_unlock(&m->mu);
+						char ack[96];
+						int n = snprintf(ack, sizeof(ack),
+						                 "{\"type\":\"presence\",\"online\":%zu}", online);
+						if (n > 0) {
+							size_t slen = (size_t)n < sizeof(ack) ? (size_t)n : sizeof(ack) - 1u;
+							conn->send(conn, HOLT_WS_TEXT, (const uint8_t *)ack, slen);
+						}
+					} else if (strcmp(cmd_type, "auth") == 0) {
+						char tok[400] = { 0 };
+						holt_principal p;
+						if (holt_json_get_string(body, "token", tok, sizeof(tok)) != 0 ||
+						    holt_verify_session(h, tok, &p) != 0 ||
+						    (expected_platform && strcmp(p.platform_id, expected_platform) != 0)) {
+							if (conn->close) conn->close(conn, 4001, "invalid session");
+							return 1;
+						}
+						pthread_mutex_lock(&m->mu);
+						holt_room *rm = room_find_locked(m, room_id);
+						if (rm) {
+							for (size_t i = 0; i < rm->member_count; i++) {
+								if (rm->members[i].conn == conn) {
+									snprintf(rm->members[i].principal_key,
+									         sizeof(rm->members[i].principal_key), "%s", p.key);
+									break;
+								}
+							}
+						}
+						pthread_mutex_unlock(&m->mu);
+						char key_esc[340];
+						holt_json_escape(p.key, key_esc, sizeof(key_esc));
+						char ack[420];
+						int n = snprintf(ack, sizeof(ack),
+						                 "{\"type\":\"auth.ok\",\"key\":\"%s\"}", key_esc);
+						if (n > 0) {
+							size_t slen = (size_t)n < sizeof(ack) ? (size_t)n : sizeof(ack) - 1u;
+							conn->send(conn, HOLT_WS_TEXT, (const uint8_t *)ack, slen);
+						}
+					} else if (strcmp(cmd_type, "subscribe") == 0) {
+						char guild[64] = { 0 };
+						char chan[64] = { 0 };
+						(void)holt_json_get_string(body, "guild", guild, sizeof(guild));
+						(void)holt_json_get_string(body, "channel", chan, sizeof(chan));
+						char g_esc[140], c_esc[140];
+						holt_json_escape(guild, g_esc, sizeof(g_esc));
+						holt_json_escape(chan, c_esc, sizeof(c_esc));
+						char ack[360];
+						int n = snprintf(ack, sizeof(ack),
+						                 "{\"type\":\"subscribed\",\"guild\":\"%s\",\"channel\":\"%s\"}",
+						                 g_esc, c_esc);
+						if (n > 0) {
+							size_t slen = (size_t)n < sizeof(ack) ? (size_t)n : sizeof(ack) - 1u;
+							conn->send(conn, HOLT_WS_TEXT, (const uint8_t *)ack, slen);
+						}
 					}
 				}
 			}
@@ -262,4 +340,49 @@ int holt_room_on_ws(holt_ctx *h, holt_room_mgr *m, const char *room_id,
 	}
 
 	return 1;
+}
+
+int holt_room_publish_event(holt_ctx *h, holt_room_mgr *m, const char *room_id,
+                            const char *event_type, const char *payload_json) {
+	if (!m || !room_id || !*room_id || !event_type || !*event_type) return -1;
+	const char *pl = (payload_json && *payload_json) ? payload_json : "{}";
+
+	holt_ws_conn *targets[HOLT_MAX_ROOM_MEMBERS];
+	size_t target_count = 0;
+	uint64_t seq = 0;
+
+	pthread_mutex_lock(&m->mu);
+	holt_room *rm = room_get_or_create_locked(m, room_id);
+	if (rm) {
+		rm->seq++;
+		seq = rm->seq;
+		for (size_t i = 0; i < rm->member_count; i++) {
+			if (rm->members[i].conn && rm->members[i].conn->send) {
+				targets[target_count++] = rm->members[i].conn;
+			}
+		}
+	}
+	pthread_mutex_unlock(&m->mu);
+
+	char type_esc[128];
+	holt_json_escape(event_type, type_esc, sizeof(type_esc));
+	size_t frame_cap = strlen(type_esc) + strlen(pl) + 96u;
+	char *frame = malloc(frame_cap);
+	if (!frame) return -1;
+	int n = snprintf(frame, frame_cap,
+	                 "{\"type\":\"event\",\"event\":{\"seq\":%llu,\"type\":\"%s\",\"payload\":%s}}",
+	                 (unsigned long long)seq, type_esc, pl);
+	if (n > 0) {
+		size_t flen = (size_t)n < frame_cap ? (size_t)n : frame_cap - 1u;
+		for (size_t i = 0; i < target_count; i++) {
+			targets[i]->send(targets[i], HOLT_WS_TEXT, (const uint8_t *)frame, flen);
+		}
+		if (h && h->app && h->app->redis && h->app->redis->ops && h->app->redis->ops->publish) {
+			char ch[128];
+			snprintf(ch, sizeof(ch), "holt:rt:%s", room_id);
+			(void)h->app->redis->ops->publish(h->app->redis->impl, ch, frame, flen);
+		}
+	}
+	free(frame);
+	return (int)target_count;
 }

@@ -269,6 +269,14 @@ int main(void) {
 	CHECK(holt_fp_vocab_nsw_to_canonical(500, &nm) == HOLT_CANON_APPROXIMATE &&
 	      nm.canonical_id != 0 && strcmp(nm.raw_name, "Facebook Login") == 0,
 	      "nsw 500 approximate with raw_name preserved");
+	CHECK(strcmp(HOLT_GAGGLE_RULES_DEFAULT_DIR, "/opt/holt/extensions/gaggle/rules") == 0,
+	      "gaggle rules default dir");
+	CHECK(strcmp(holt_canon_category_name(HOLT_CANON_ID_GENERAL_WEB), "General Web") == 0,
+	      "distinct General Web bucket");
+	CHECK(holt_fp_vocab_nsw_to_canonical(20, &nm) == HOLT_CANON_APPROXIMATE &&
+	      nm.canonical_id == HOLT_CANON_ID_GENERAL_WEB &&
+	      strcmp(nm.canonical_name, "General Web") == 0,
+	      "Government maps to General Web, never Adult Mixed Content");
 	CHECK(holt_fp_vocab_nsw_to_canonical(2000, &nm) == HOLT_CANON_UNMAPPED &&
 	      nm.canonical_id == 0 && strcmp(nm.canonical_name, "Non-Content Marker") == 0,
 	      "nsw 2000 non-content GeoIP labeled Non-Content Marker");

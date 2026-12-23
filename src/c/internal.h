@@ -103,6 +103,8 @@ int holt_room_http_state(holt_room_mgr *m, const char *room_id, holt_http_resp *
 int holt_room_on_ws(holt_ctx *h, holt_room_mgr *m, const char *room_id,
                     const char *expected_platform, int is_rt_stream,
                     holt_ws_conn *conn, const holt_ws_frame *frame);
+int holt_room_publish_event(holt_ctx *h, holt_room_mgr *m, const char *room_id,
+                            const char *event_type, const char *payload_json);
 
 // ---- Main Holt Context -----------------------------------------------------------------------
 

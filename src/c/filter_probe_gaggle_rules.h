@@ -16,6 +16,7 @@ extern "C" {
 #define HOLT_GAGGLE_RULES_SLUG         "gaggle-rules"
 #define HOLT_GAGGLE_RULES_DISPLAY_NAME "Gaggle DNR Rules"
 #define HOLT_GAGGLE_RULES_SOURCE       "gaggle-dnr-rules"
+#define HOLT_GAGGLE_RULES_DEFAULT_DIR  "/opt/holt/extensions/gaggle/rules"
 
 /* Check whether host matches any ||domain^ urlFilter inside a Gaggle DNR JSON buffer. */
 int holt_fp_gaggle_rules_match_json(const char *json, size_t len, const char *host);

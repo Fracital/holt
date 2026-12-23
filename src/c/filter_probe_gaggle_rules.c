@@ -166,13 +166,19 @@ int holt_fp_gaggle_rules_check_dir(const char *rules_dir, const char *host,
 	return 0;
 }
 
+static const char *gaggle_rules_resolve_dir(void) {
+	const char *dir = holt_cred_get("HOLT_GAGGLE_RULES_DIR");
+	if (dir && dir[0]) return dir;
+	return HOLT_GAGGLE_RULES_DEFAULT_DIR;
+}
+
 int holt_fp_gaggle_rules_check(void *ud, const holt_filter_vendor_info *vendor,
                                const char *canonical_url, const char *host,
                                holt_filter_result *out) {
 	(void)ud;
 	(void)vendor;
 	(void)canonical_url;
-	const char *dir = holt_cred_get("HOLT_GAGGLE_RULES_DIR");
+	const char *dir = gaggle_rules_resolve_dir();
 	if (!dir || !dir[0]) {
 		out->verdict = HOLT_VERDICT_UNKNOWN;
 		snprintf(out->source, sizeof(out->source), "%s", HOLT_GAGGLE_RULES_SOURCE);
@@ -213,7 +219,7 @@ static int gaggle_rules_dir_has_files(const char *rules_dir) {
 
 int holt_fp_gaggle_rules_register(holt_filter_engine *eng) {
 	if (!eng) return -1;
-	const char *dir = holt_cred_get("HOLT_GAGGLE_RULES_DIR");
+	const char *dir = gaggle_rules_resolve_dir();
 	if (!gaggle_rules_dir_has_files(dir)) return 1;
 	holt_filter_provider_ops ops = {
 		.name = HOLT_GAGGLE_RULES_SOURCE,
