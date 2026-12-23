@@ -97,6 +97,9 @@ int holt_c_backend_v2_principal_from_user_state(const char *platform_id,
  *   GET  /<platform>/_holt/api/discord/bridge/guild-tag
  *   GET  /<platform>/_holt/api/discord/bridge/webhook-profile
  *   GET  /<platform>/_holt/api/discord/bridge/target
+ *   POST /<platform>/_holt/api/discord/bridge/forward
+ *   POST /<platform>/_holt/api/discord/bridge/suppress-embeds
+ *   POST /<platform>/_holt/api/discord/bridge/moderate
  *   GET  /<platform>/_holt/me
  *   POST /<platform>/_holt/session
  *   GET  /<platform>/_holt/api/auth/me

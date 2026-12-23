@@ -1677,6 +1677,64 @@ static void test_slice8_internal_account_and_onboarding_routes(void) {
 	      "GET bridge/target with Bearer -> 404 Unknown webhook");
 	holt_http_resp_free(&resp);
 
+	/* Slice 17: POST bridge/forward, POST bridge/suppress-embeds, POST bridge/moderate */
+	memset(&req, 0, sizeof(req));
+	req.method = "POST";
+	req.path = "/fracital/_holt/api/discord/bridge/forward";
+	req.headers = lic_hdr;
+	req.header_count = 1;
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 401,
+	      "POST bridge/forward without Bearer -> 401");
+	holt_http_resp_free(&resp);
+
+	req.headers = lic_auth;
+	req.header_count = 2;
+	const char *bad_fwd = "{\"messageId\":0,\"channelId\":\"\"}";
+	req.body = (const uint8_t *)bad_fwd;
+	req.body_len = strlen(bad_fwd);
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 400,
+	      "POST bridge/forward missing params -> 400");
+	holt_http_resp_free(&resp);
+
+	const char *ok_fwd = "{\"messageId\":42,\"channelId\":\"123456789012345678\"}";
+	req.body = (const uint8_t *)ok_fwd;
+	req.body_len = strlen(ok_fwd);
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 404 &&
+	      strstr((const char *)resp.body, "10008") != NULL,
+	      "POST bridge/forward unknown message -> 404 code 10008");
+	holt_http_resp_free(&resp);
+
+	req.path = "/fracital/_holt/api/discord/bridge/suppress-embeds";
+	const char *bad_sup = "{\"messageId\":0}";
+	req.body = (const uint8_t *)bad_sup;
+	req.body_len = strlen(bad_sup);
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 400,
+	      "POST bridge/suppress-embeds missing messageId -> 400");
+	holt_http_resp_free(&resp);
+
+	const char *ok_sup = "{\"messageId\":42}";
+	req.body = (const uint8_t *)ok_sup;
+	req.body_len = strlen(ok_sup);
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 404 &&
+	      strstr((const char *)resp.body, "Unknown Message") != NULL,
+	      "POST bridge/suppress-embeds unknown message -> 404");
+	holt_http_resp_free(&resp);
+
+	req.path = "/fracital/_holt/api/discord/bridge/moderate";
+	const char *ok_mod = "{\"action\":\"lockdown\",\"channelId\":\"123456789012345678\"}";
+	req.body = (const uint8_t *)ok_mod;
+	req.body_len = strlen(ok_mod);
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 404 &&
+	      strstr((const char *)resp.body, "Unknown channel.") != NULL,
+	      "POST bridge/moderate unknown channel -> 404");
+	holt_http_resp_free(&resp);
+
 	holt_shm_close(shm);
 	holt_free(h);
 }
