@@ -716,6 +716,71 @@ static int handle_discord_bridge_send(const holt_c_backend_v2_cfg *cfg,
 	return 1;
 }
 
+static int handle_discord_bridge_guilds(const holt_c_backend_v2_cfg *cfg,
+                                        const holt_http_req *req,
+                                        holt_http_resp *resp) {
+	if (holt_is_ip_banned(cfg->holt, req->client_ip) == 1) {
+		holt_http_resp_set_json(resp, 403, "{\"error\":\"banned\"}");
+		return 1;
+	}
+	if (strcmp(req->method, "GET") != 0) {
+		holt_http_resp_set_json(resp, 405, "{\"error\":\"Method not allowed\"}");
+		return 1;
+	}
+	holt_http_resp_set_json(resp, 200, "{\"guilds\":[]}");
+	return 1;
+}
+
+static int handle_discord_bridge_perms(const holt_c_backend_v2_cfg *cfg,
+                                       const holt_http_req *req,
+                                       holt_http_resp *resp) {
+	if (holt_is_ip_banned(cfg->holt, req->client_ip) == 1) {
+		holt_http_resp_set_json(resp, 403, "{\"error\":\"banned\"}");
+		return 1;
+	}
+	if (strcmp(req->method, "GET") != 0) {
+		holt_http_resp_set_json(resp, 405, "{\"error\":\"Method not allowed\"}");
+		return 1;
+	}
+	char chan_id[32] = { 0 };
+	char guild_id[32] = { 0 };
+	int has_chan = (req->query && holt_query_get_param(req->query, "channel", chan_id, sizeof(chan_id)) == 1 && chan_id[0]);
+	int has_guild = (req->query && holt_query_get_param(req->query, "guild", guild_id, sizeof(guild_id)) == 1 && guild_id[0]);
+	if (!has_chan && has_guild && !is_valid_snowflake(guild_id)) {
+		holt_http_resp_set_json(resp, 404, "{\"error\":\"Unknown guild.\",\"code\":10004}");
+		return 1;
+	}
+	holt_http_resp_set_json(resp, 200,
+	                        "{\"canSend\":false,\"canReact\":false,\"canCreatePost\":false,"
+	                        "\"locked\":false,\"timeout\":null,\"banned\":null}");
+	return 1;
+}
+
+static int handle_discord_bridge_members(const holt_c_backend_v2_cfg *cfg,
+                                         const holt_http_req *req,
+                                         holt_http_resp *resp) {
+	if (holt_is_ip_banned(cfg->holt, req->client_ip) == 1) {
+		holt_http_resp_set_json(resp, 403, "{\"error\":\"banned\"}");
+		return 1;
+	}
+	if (strcmp(req->method, "GET") != 0) {
+		holt_http_resp_set_json(resp, 405, "{\"error\":\"Method not allowed\"}");
+		return 1;
+	}
+	char chan_id[32] = { 0 };
+	if (!req->query || holt_query_get_param(req->query, "channel", chan_id, sizeof(chan_id)) != 1 ||
+	    !chan_id[0]) {
+		holt_http_resp_set_json(resp, 400, "{\"error\":\"Missing channel.\"}");
+		return 1;
+	}
+	if (!is_valid_snowflake(chan_id)) {
+		holt_http_resp_set_json(resp, 404, "{\"error\":\"Unknown channel.\",\"code\":10003}");
+		return 1;
+	}
+	holt_http_resp_set_json(resp, 200, "{\"members\":[],\"roles\":[],\"channels\":[]}");
+	return 1;
+}
+
 int holt_c_backend_v2_handle_http(const holt_c_backend_v2_cfg *cfg,
                                   const holt_http_req *req,
                                   holt_http_resp *resp) {
@@ -1129,6 +1194,9 @@ int holt_c_backend_v2_handle_http(const holt_c_backend_v2_cfg *cfg,
 	int is_bridge_channels_route = (strcmp(rest, "/_holt/api/discord/bridge/channels") == 0);
 	int is_bridge_history_route = (strcmp(rest, "/_holt/api/discord/bridge/history") == 0);
 	int is_bridge_send_route = (strcmp(rest, "/_holt/api/discord/bridge/send") == 0);
+	int is_bridge_guilds_route = (strcmp(rest, "/_holt/api/discord/bridge/guilds") == 0);
+	int is_bridge_perms_route = (strcmp(rest, "/_holt/api/discord/bridge/perms") == 0);
+	int is_bridge_members_route = (strcmp(rest, "/_holt/api/discord/bridge/members") == 0);
 	int is_me_route = (strcmp(rest, "/_holt/me") == 0);
 	int is_session_route = (strcmp(rest, "/_holt/session") == 0);
 	int is_byod_status_route = (strcmp(rest, "/_holt/api/byod/status") == 0);
@@ -1143,6 +1211,9 @@ int holt_c_backend_v2_handle_http(const holt_c_backend_v2_cfg *cfg,
 	                    is_bridge_channels_route ||
 	                    is_bridge_history_route ||
 	                    is_bridge_send_route ||
+	                    is_bridge_guilds_route ||
+	                    is_bridge_perms_route ||
+	                    is_bridge_members_route ||
 	                    is_me_route ||
 	                    is_session_route ||
 	                    is_byod_status_route ||
@@ -1189,6 +1260,15 @@ int holt_c_backend_v2_handle_http(const holt_c_backend_v2_cfg *cfg,
 	}
 	if (is_bridge_send_route) {
 		return handle_discord_bridge_send(cfg, req, resp, plat_id);
+	}
+	if (is_bridge_guilds_route) {
+		return handle_discord_bridge_guilds(cfg, req, resp);
+	}
+	if (is_bridge_perms_route) {
+		return handle_discord_bridge_perms(cfg, req, resp);
+	}
+	if (is_bridge_members_route) {
+		return handle_discord_bridge_members(cfg, req, resp);
 	}
 
 	/* Endpoint 3: GET /<platform>/_holt/api/byod/status (licensed, X-Holt: 1 gated). */

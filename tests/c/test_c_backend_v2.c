@@ -1419,6 +1419,63 @@ static void test_slice8_internal_account_and_onboarding_routes(void) {
 	      "POST bridge/send valid payload -> 200");
 	holt_http_resp_free(&resp);
 
+	/* Slice 12: GET bridge/guilds, GET bridge/perms, GET bridge/members */
+	memset(&req, 0, sizeof(req));
+	req.method = "POST";
+	req.path = "/fracital/_holt/api/discord/bridge/guilds";
+	req.headers = lic_hdr;
+	req.header_count = 1;
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 405,
+	      "POST bridge/guilds -> 405");
+	holt_http_resp_free(&resp);
+
+	req.method = "GET";
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 200 &&
+	      strstr((const char *)resp.body, "\"guilds\":[]") != NULL,
+	      "GET bridge/guilds -> 200");
+	holt_http_resp_free(&resp);
+
+	memset(&req, 0, sizeof(req));
+	req.method = "GET";
+	req.path = "/fracital/_holt/api/discord/bridge/perms";
+	req.query = "guild=bad";
+	req.headers = lic_hdr;
+	req.header_count = 1;
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 404 &&
+	      strstr((const char *)resp.body, "Unknown guild.") != NULL,
+	      "GET bridge/perms invalid guild -> 404");
+	holt_http_resp_free(&resp);
+
+	req.query = "guild=123456789012345678";
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 200 &&
+	      strstr((const char *)resp.body, "\"canSend\":false") != NULL,
+	      "GET bridge/perms valid guild -> 200");
+	holt_http_resp_free(&resp);
+
+	memset(&req, 0, sizeof(req));
+	req.method = "GET";
+	req.path = "/fracital/_holt/api/discord/bridge/members";
+	req.headers = lic_hdr;
+	req.header_count = 1;
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 400 &&
+	      strstr((const char *)resp.body, "Missing channel.") != NULL,
+	      "GET bridge/members missing channel -> 400");
+	holt_http_resp_free(&resp);
+
+	req.query = "channel=123456789012345678&q=test&limit=8";
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 200 &&
+	      strstr((const char *)resp.body, "\"members\":[]") != NULL &&
+	      strstr((const char *)resp.body, "\"roles\":[]") != NULL &&
+	      strstr((const char *)resp.body, "\"channels\":[]") != NULL,
+	      "GET bridge/members valid channel -> 200");
+	holt_http_resp_free(&resp);
+
 	holt_shm_close(shm);
 	holt_free(h);
 }

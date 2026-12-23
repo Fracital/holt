@@ -1178,14 +1178,36 @@ typedef struct {
 static int ns_ctiru_publish_shm(const char *path_key) {
 	holt_shm_region *arena = holt_shm_get_active_filter_arena();
 	if (!arena || !path_key) return 0;
-	uint8_t *buf = (uint8_t *)malloc(HOLT_SHM_FLIST_MAX_BYTES);
+
+	/* Measure exact serialized size first. Never publish a truncated HFL1 list:
+	 * if the full normalized list exceeds HOLT_SHM_FLIST_MAX_BYTES (32 KiB),
+	 * publish a non-hydrating HFLM1 metadata entry so ns_ctiru_try_load_shm()
+	 * treats it as a miss and performs a full disk reload with zero dropped rows. */
+	size_t need = sizeof(ns_shm_hdr);
+	for (size_t i = 0; i < g_ctiru_hosts.cap; i++) {
+		if (g_ctiru_hosts.slots[i]) need += strlen(g_ctiru_hosts.slots[i]) + 1u;
+	}
+	for (size_t i = 0; i < g_ctiru_urls.cap; i++) {
+		if (g_ctiru_urls.slots[i]) need += strlen(g_ctiru_urls.slots[i]) + 1u;
+	}
+	if (need > HOLT_SHM_FLIST_MAX_BYTES) {
+		char meta[256];
+		int n = snprintf(meta, sizeof(meta), "HFLM1|netsupport_ctiru|%zu|%zu|%s",
+		                 g_ctiru_hosts.count, g_ctiru_urls.count, path_key);
+		if (n > 0 && (size_t)n < sizeof(meta)) {
+			return holt_shm_filter_list_put(arena, "netsupport_ctiru",
+			                                (const uint8_t *)meta, (size_t)n);
+		}
+		return 0;
+	}
+
+	uint8_t *buf = (uint8_t *)malloc(need);
 	if (!buf) return -1;
 	size_t off = sizeof(ns_shm_hdr);
 	size_t host_start = off;
 	for (size_t i = 0; i < g_ctiru_hosts.cap; i++) {
 		if (!g_ctiru_hosts.slots[i]) continue;
 		size_t slen = strlen(g_ctiru_hosts.slots[i]);
-		if (off + slen + 1u >= HOLT_SHM_FLIST_MAX_BYTES) break;
 		memcpy(buf + off, g_ctiru_hosts.slots[i], slen);
 		buf[off + slen] = '\n';
 		off += slen + 1u;
@@ -1195,7 +1217,6 @@ static int ns_ctiru_publish_shm(const char *path_key) {
 	for (size_t i = 0; i < g_ctiru_urls.cap; i++) {
 		if (!g_ctiru_urls.slots[i]) continue;
 		size_t slen = strlen(g_ctiru_urls.slots[i]);
-		if (off + slen + 1u >= HOLT_SHM_FLIST_MAX_BYTES) break;
 		memcpy(buf + off, g_ctiru_urls.slots[i], slen);
 		buf[off + slen] = '\n';
 		off += slen + 1u;

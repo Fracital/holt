@@ -105,6 +105,49 @@ int main(void) {
 	unsetenv(HOLT_NETSUPPORT_CTIRU_ENV_PATH);
 	holt_fp_netsupport_ctiru_reset();
 
+	/* Case 3: Oversized (> 32 KiB) list must NEVER publish a truncated HFL1 blob.
+	 * It publishes HFLM1 metadata, treats SHM as a miss on reload, and preserves tail entries. */
+	holt_shm_region *arena2 = holt_shm_open("/anon", 0);
+	CHECK(arena2 != NULL, "open arena2 for overflow test");
+	if (arena2) {
+		holt_shm_set_active_filter_arena(arena2);
+		char big_path[128];
+		snprintf(big_path, sizeof(big_path), "/tmp/holt_shm_big_%d.txt", (int)getpid());
+		FILE *bfp = fopen(big_path, "wb");
+		CHECK(bfp != NULL, "create >32KiB CTIRU list");
+		if (bfp) {
+			fprintf(bfp, "URL/keyword\n");
+			for (int i = 0; i < 1200; i++) {
+				fprintf(bfp, "https://overflow-host-%04d.example/path/segment/%04d\n", i, i);
+			}
+			fprintf(bfp, "https://tail-sentinel-never-dropped.example\n");
+			fclose(bfp);
+		}
+		setenv(HOLT_NETSUPPORT_CTIRU_ENV_PATH, big_path, 1);
+		holt_cred_clear();
+		holt_fp_netsupport_ctiru_reset();
+		CHECK(holt_fp_netsupport_ctiru_lookup("https://tail-sentinel-never-dropped.example/",
+		                                      "tail-sentinel-never-dropped.example") == 1,
+		      "oversized list matches tail sentinel on cold load");
+
+		uint8_t slot_buf[256] = { 0 };
+		size_t slot_len = 0;
+		CHECK(holt_shm_filter_list_get(arena2, "netsupport_ctiru", slot_buf, sizeof(slot_buf) - 1u, &slot_len) == 1 &&
+		      strncmp((const char *)slot_buf, "HFLM1|", 6u) == 0,
+		      "oversized list publishes non-hydrating HFLM1 metadata, not truncated HFL1");
+
+		holt_fp_netsupport_ctiru_reset();
+		CHECK(holt_fp_netsupport_ctiru_lookup("https://tail-sentinel-never-dropped.example/",
+		                                      "tail-sentinel-never-dropped.example") == 1,
+		      "oversized list reloads full file from disk without losing tail sentinel");
+
+		unlink(big_path);
+		unsetenv(HOLT_NETSUPPORT_CTIRU_ENV_PATH);
+		holt_fp_netsupport_ctiru_reset();
+		holt_shm_set_active_filter_arena(NULL);
+		holt_shm_close(arena2);
+	}
+
 	printf("test_filter_shm_cache: %s\n", g_failed ? "FAIL" : "PASS");
 	return g_failed ? 1 : 0;
 }
