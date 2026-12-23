@@ -80,8 +80,10 @@ int main(void) {
 	char pmatch_path[256];
 	snprintf(pmatch_path, sizeof(pmatch_path), "%s/pmatch.json", tmpdir);
 	const char *pmatch_json =
-	    "{\"Bully\":[{\"Phrase\":\"dad beats me\",\"Confidence\":\"eHigh\",\"Urgency\":\"eHigh\"}],"
-	    "\"Grief\":[],\"Violence\":[{\"Phrase\":\"weapon guide\",\"Confidence\":\"eHigh\"}]}";
+	    "{\"Bully\":[{\"Phrase\":\"dad beats me\",\"Confidence\":\"eHigh\",\"Urgency\":\"eHigh\"},"
+	    "{\"Phrase\":\"maybe mean\",\"Confidence\":\"Medium\",\"Urgency\":\"High\"}],"
+	    "\"Grief\":[{\"Phrase\":\"low urgency test\",\"Confidence\":\"High\",\"Urgency\":\"Low\"}],"
+	    "\"Violence\":[{\"Phrase\":\"weapon guide\",\"Confidence\":\"eHigh\",\"Urgency\":\"High\"}]}";
 	CHECK(write_bytes(pmatch_path, pmatch_json, strlen(pmatch_json)) == 0, "write pmatch.json");
 	setenv("HOLT_SECURLY_PMATCH_FILE", pmatch_path, 1);
 	CHECK(holt_fp_securly_pmatch_register(eng) == 0, "securly-pmatch registers when file exists");
@@ -90,9 +92,20 @@ int main(void) {
 	memset(&r, 0, sizeof(r));
 	CHECK(holt_fp_securly_pmatch_check(NULL, NULL, "https://www.google.com/search?q=dad%20beats%20me",
 	                                   "www.google.com", &r) == 0, "pmatch percent-encoded check");
-	CHECK(r.verdict == HOLT_VERDICT_BLOCK, "pmatch blocks percent-encoded phrase");
+	CHECK(r.verdict == HOLT_VERDICT_BLOCK, "pmatch blocks eHigh/eHigh phrase");
 	CHECK(strcmp(r.category, "PhraseMatch: Bully") == 0, "pmatch category Bully");
 	CHECK(strcmp(r.source, "securly-pmatch-list") == 0, "pmatch source");
+
+	memset(&r, 0, sizeof(r));
+	CHECK(holt_fp_securly_pmatch_check(NULL, NULL, "https://www.google.com/search?q=maybe+mean",
+	                                   "www.google.com", &r) == 0, "pmatch medium confidence check");
+	CHECK(r.verdict == HOLT_VERDICT_WARN, "pmatch warns on Confidence=Medium");
+	CHECK(strcmp(r.category, "PhraseMatch: Bully (Low Confidence)") == 0, "pmatch warn category");
+
+	memset(&r, 0, sizeof(r));
+	CHECK(holt_fp_securly_pmatch_check(NULL, NULL, "https://www.google.com/search?q=low+urgency+test",
+	                                   "www.google.com", &r) == 0, "pmatch low urgency check");
+	CHECK(r.verdict == HOLT_VERDICT_WARN, "pmatch warns on Urgency=Low");
 
 	memset(&r, 0, sizeof(r));
 	CHECK(holt_fp_securly_pmatch_check(NULL, NULL, "https://www.google.com/search?q=weapon+guide",
@@ -101,7 +114,7 @@ int main(void) {
 	CHECK(strcmp(r.category, "PhraseMatch: Violence") == 0, "pmatch category Violence");
 
 	memset(&r, 0, sizeof(r));
-	CHECK(holt_fp_securly_pmatch_check(NULL, NULL, "https://example.com/confidence/urgency",
+	CHECK(holt_fp_securly_pmatch_check(NULL, NULL, "https://example.com/?q=Phrase+Confidence+Urgency+eHigh",
 	                                   "example.com", &r) == 0, "pmatch ignores metadata keys");
 	CHECK(r.verdict == HOLT_VERDICT_ALLOW, "pmatch does not false-positive on JSON keys");
 
@@ -234,24 +247,39 @@ int main(void) {
 	unsetenv("HOLT_CREDENTIALS_FILE");
 	holt_cred_clear();
 
-	/* 6. Canonical 24-category vocabulary + Netsweeper mapping layer stats (9 exact, 10 partial, 1183 unmapped). */
+	/* 6. Canonical 24-category vocabulary + Netsweeper clustering stats + DNSBL list names. */
 	CHECK(HOLT_CANON_CATEGORY_COUNT == 24u, "canonical 24 categories");
 	CHECK(strcmp(holt_canon_category_name(171), "Child Abuse") == 0, "canon 171");
 	CHECK(strcmp(holt_canon_category_name(207), "Terrorism") == 0, "canon 207");
 	CHECK(strcmp(holt_canon_category_name(1536), "Unsafe AI Tools") == 0, "canon 1536");
-	size_t nsw_exact = 0, nsw_partial = 0, nsw_unmapped = 0;
-	holt_fp_vocab_nsw_canonical_stats(&nsw_exact, &nsw_partial, &nsw_unmapped);
+	size_t nsw_exact = 0, nsw_partial = 0, nsw_approx = 0, nsw_unmapped = 0;
+	holt_fp_vocab_nsw_canonical_stats(&nsw_exact, &nsw_partial, &nsw_approx, &nsw_unmapped);
+	printf("netsweeper stats: exact=%zu partial=%zu approx=%zu unmapped=%zu total=%zu\n",
+	       nsw_exact, nsw_partial, nsw_approx, nsw_unmapped,
+	       nsw_exact + nsw_partial + nsw_approx + nsw_unmapped);
 	CHECK(nsw_exact == 9u, "netsweeper 9 exact canonical matches");
-	CHECK(nsw_partial == 10u, "netsweeper 10 partial canonical matches");
-	CHECK(nsw_unmapped == 1183u, "netsweeper 1183 explicit unmapped entries");
+	CHECK(nsw_partial == 48u, "netsweeper 48 partial canonical matches");
+	CHECK(nsw_exact + nsw_partial + nsw_approx + nsw_unmapped == 1202u, "netsweeper total 1202");
+	CHECK(nsw_unmapped < 300u, "netsweeper unmapped strictly non-content markers (<300)");
 	holt_fp_nsw_canon_map nm;
 	CHECK(holt_fp_vocab_nsw_to_canonical(23, &nm) == HOLT_CANON_EXACT &&
 	      strcmp(nm.canonical_name, "Pornography") == 0, "nsw 23 exact Pornography");
 	CHECK(holt_fp_vocab_nsw_to_canonical(113, &nm) == HOLT_CANON_PARTIAL &&
 	      strcmp(nm.canonical_name, "Child Abuse") == 0, "nsw 113 partial Child Abuse");
+	CHECK(holt_fp_vocab_nsw_to_canonical(500, &nm) == HOLT_CANON_APPROXIMATE &&
+	      nm.canonical_id != 0 && strcmp(nm.raw_name, "Facebook Login") == 0,
+	      "nsw 500 approximate with raw_name preserved");
 	CHECK(holt_fp_vocab_nsw_to_canonical(2000, &nm) == HOLT_CANON_UNMAPPED &&
 	      nm.canonical_id == 0 && strcmp(nm.canonical_name, "Unmapped") == 0,
-	      "nsw 2000 explicit Unmapped");
+	      "nsw 2000 non-content GeoIP Unmapped");
+	CHECK(strcmp(holt_fp_dnsbl_feeds_cat_name("hagezi-pro-plus"), "Hagezi Pro Plus: Adware & Trackers") == 0,
+	      "dnsbl hagezi-pro-plus label");
+	CHECK(strcmp(holt_fp_dnsbl_feeds_cat_name("hagezi-pro"), "Hagezi Pro: Adware & Trackers") == 0,
+	      "dnsbl hagezi-pro label");
+	CHECK(strcmp(holt_fp_dnsbl_feeds_cat_name("hagezi-ultimate"), "Hagezi Ultimate: Adware & Trackers") == 0,
+	      "dnsbl hagezi-ultimate label");
+	CHECK(strcmp(holt_fp_dnsbl_feeds_cat_name("hagezi-multi"), "Hagezi Multi: Adware & Trackers") == 0,
+	      "dnsbl hagezi-multi label");
 
 	/* Cleanup temp files. */
 	unlink(creds_path);

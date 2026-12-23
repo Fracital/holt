@@ -59,7 +59,13 @@ const char *holt_fp_dnsbl_feeds_cat_name(const char *feed_id) {
 		if (contains_ci(feed_id, "doh") || contains_ci(feed_id, "bypass")) {
 			return "Hagezi: DoH / VPN Bypass";
 		}
-		return "Hagezi: Multi Blocklist";
+		if (contains_ci(feed_id, "pro-plus") || contains_ci(feed_id, "pro.plus")) {
+			return "Hagezi Pro Plus: Adware & Trackers";
+		}
+		if (contains_ci(feed_id, "pro"))      return "Hagezi Pro: Adware & Trackers";
+		if (contains_ci(feed_id, "ultimate")) return "Hagezi Ultimate: Adware & Trackers";
+		if (contains_ci(feed_id, "multi"))    return "Hagezi Multi: Adware & Trackers";
+		return "Hagezi: Adware & Trackers";
 	}
 	return NULL;
 }

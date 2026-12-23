@@ -1367,22 +1367,133 @@ size_t holt_fp_vocab_deledao_count(void) {
 	return sizeof(k_deledao_cats) / sizeof(k_deledao_cats[0]);
 }
 
-/* Explicit Netsweeper -> canonical partial-match table (unambiguous vendor synonyms only). */
+/* Explicit Netsweeper -> canonical partial-match table (unambiguous vendor synonyms and P1/P2/P3 tiers). */
 static const struct {
 	int nsw_id;
 	int canon_id;
 } k_nsw_partial_map[] = {
-	{ 4,   227 }, /* Criminal Skills -> Criminal Activity */
-	{ 7,   9   }, /* Substance Abuse -> Drugs */
-	{ 11,  19  }, /* Games -> Video Games */
-	{ 13,  35  }, /* Hate Speech -> Intolerance */
-	{ 27,  41  }, /* Sex Education -> Sexuality */
-	{ 30,  114 }, /* Tobacco -> Alcohol and Tobacco */
-	{ 112, 171 }, /* Child Erotica -> Child Abuse */
-	{ 113, 171 }, /* Child Sexual Abuse -> Child Abuse */
-	{ 160, 114 }, /* Alcohol -> Alcohol and Tobacco */
-	{ 170, 528 }, /* Profanity -> Inappropriate/Vulgar Search Terms */
+	{ 4,    227 }, /* Criminal Skills -> Criminal Activity */
+	{ 7,    9   }, /* Substance Abuse -> Drugs */
+	{ 9,    111 }, /* Extreme -> Gore */
+	{ 11,   19  }, /* Games -> Video Games */
+	{ 13,   35  }, /* Hate Speech -> Intolerance */
+	{ 17,   227 }, /* Adware -> Criminal Activity */
+	{ 18,   227 }, /* Phishing -> Criminal Activity */
+	{ 21,   227 }, /* Viruses -> Criminal Activity */
+	{ 24,   182 }, /* Sports -> Hunting and Sporting */
+	{ 27,   41  }, /* Sex Education -> Sexuality */
+	{ 30,   114 }, /* Tobacco -> Alcohol and Tobacco */
+	{ 32,   227 }, /* Web Proxy -> Criminal Activity */
+	{ 34,   194 }, /* Intimate Apparel -> Intimate Apparel and Swimwear */
+	{ 36,   19  }, /* Educational Games -> Video Games */
+	{ 43,   227 }, /* Peer to Peer -> Criminal Activity */
+	{ 49,   227 }, /* Remote Access Tools -> Criminal Activity */
+	{ 52,   9   }, /* Medication -> Drugs */
+	{ 59,   227 }, /* Infected Hosts -> Criminal Activity */
+	{ 60,   227 }, /* Malicious Web Obfuscation -> Criminal Activity */
+	{ 61,   227 }, /* Malware -> Criminal Activity */
+	{ 68,   11  }, /* Open Mixed Content -> Adult Mixed Content */
+	{ 70,   227 }, /* Malware Hosts -> Criminal Activity */
+	{ 71,   227 }, /* Phishing Hosts -> Criminal Activity */
+	{ 73,   227 }, /* Copyright Infringement -> Criminal Activity */
+	{ 77,   35  }, /* Bullying -> Intolerance */
+	{ 79,   11  }, /* Age Restriction -> Adult Mixed Content */
+	{ 98,   171 }, /* IWF NPI -> Child Abuse */
+	{ 110,  171 }, /* CleanFeed -> Child Abuse */
+	{ 111,  207 }, /* CTIRU -> Terrorism */
+	{ 112,  171 }, /* Child Erotica -> Child Abuse */
+	{ 113,  171 }, /* Child Sexual Abuse -> Child Abuse */
+	{ 115,  227 }, /* Hacking -> Criminal Activity */
+	{ 116,  181 }, /* Military -> Weapons */
+	{ 142,  227 }, /* PIPCU -> Criminal Activity */
+	{ 160,  114 }, /* Alcohol -> Alcohol and Tobacco */
+	{ 170,  528 }, /* Profanity -> Inappropriate/Vulgar Search Terms */
+	{ 2500, 528 }, /* P3 Acronyms -> Inappropriate/Vulgar Search Terms */
+	{ 2501, 9   }, /* P2 Addiction -> Drugs */
+	{ 2502, 528 }, /* P3 Profanity -> Inappropriate/Vulgar Search Terms */
+	{ 2503, 528 }, /* P3 Extreme Profanity -> Inappropriate/Vulgar Search Terms */
+	{ 2504, 39  }, /* P3 Pornography -> Pornography */
+	{ 2505, 171 }, /* P1 Predators -> Child Abuse */
+	{ 2506, 207 }, /* P1 Radicalization -> Terrorism */
+	{ 2507, 227 }, /* P3 Security -> Criminal Activity */
+	{ 2508, 41  }, /* P2 Sexuality -> Sexuality */
+	{ 2509, 528 }, /* P2 Sexual Words -> Inappropriate/Vulgar Search Terms */
+	{ 2510, 214 }, /* P1 Suicide -> Self Harm */
+	{ 2512, 6   }, /* P2 Violence -> Violence */
 };
+
+static int nsw_is_system_diagnostic_id(int id) {
+	/* System/filter status, HTTP/network error, and nMonitor diagnostic markers (not web content). */
+	if (id == 67 || (id >= 99 && id <= 109) || id == 119) return 1;
+	if ((id >= 242 && id <= 249) || (id >= 252 && id <= 255)) return 1;
+	if (id >= 2900 && id <= 2903) return 1;
+	return 0;
+}
+
+static int ci_has(const char *hay, const char *needle) {
+	if (!hay || !needle || !needle[0]) return 0;
+	size_t nlen = strlen(needle);
+	for (const char *p = hay; *p; p++) {
+		if (strncasecmp(p, needle, nlen) == 0) return 1;
+	}
+	return 0;
+}
+
+/*
+ * Approximate semantic cluster for Netsweeper content/app-action categories that have no
+ * 1:1 Smoothwall 24 equivalent. Always flagged HOLT_CANON_APPROXIMATE so callers can
+ * distinguish approximations from exact/partial matches while raw_name is preserved.
+ */
+static int nsw_approximate_canon_id(const char *raw) {
+	if (ci_has(raw, "Search") || ci_has(raw, "Education") || ci_has(raw, "Reference") ||
+	    ci_has(raw, "Translate") || ci_has(raw, "Translation") || ci_has(raw, "Book") ||
+	    ci_has(raw, "Scribd") || ci_has(raw, "Wiki") || ci_has(raw, "Knowledge") ||
+	    ci_has(raw, "I-Know") || ci_has(raw, "Keyword")) {
+		return 23; /* Academic Dishonesty (search/reference/academic cluster) */
+	}
+	if (ci_has(raw, "Game") || ci_has(raw, "Play") || ci_has(raw, "Entertainment") ||
+	    ci_has(raw, "Humor") || ci_has(raw, "Video") || ci_has(raw, "Music") ||
+	    ci_has(raw, "Stream") || ci_has(raw, "YouTube") || ci_has(raw, "Vimeo") ||
+	    ci_has(raw, "Daily Motion") || ci_has(raw, "Niconico") || ci_has(raw, "Break.com") ||
+	    ci_has(raw, "LastFM") || ci_has(raw, "Cartoon") || ci_has(raw, "Media")) {
+		return 19; /* Video Games (gaming/media/entertainment cluster) */
+	}
+	if (ci_has(raw, "Health") || ci_has(raw, "Medical") || ci_has(raw, "Drug") ||
+	    ci_has(raw, "Pharma")) {
+		return 9; /* Drugs (health/medical cluster) */
+	}
+	if (ci_has(raw, "Sport") || ci_has(raw, "Vehicle") || ci_has(raw, "Car") ||
+	    ci_has(raw, "Travel") || ci_has(raw, "Outdoor") || ci_has(raw, "Environment")) {
+		return 182; /* Hunting and Sporting (sports/outdoors/travel cluster) */
+	}
+	if (ci_has(raw, "Dating") || ci_has(raw, "Match Making") || ci_has(raw, "Matrimonial") ||
+	    ci_has(raw, "Lifestyle") || ci_has(raw, "Body Modification") || ci_has(raw, "Fashion") ||
+	    ci_has(raw, "Apparel") || ci_has(raw, "Beauty")) {
+		return 194; /* Intimate Apparel and Swimwear (lifestyle/personal cluster) */
+	}
+	if (ci_has(raw, "Occult") || ci_has(raw, "Religion")) {
+		return 35; /* Intolerance (belief/ideology cluster) */
+	}
+	if (ci_has(raw, "Shop") || ci_has(raw, "Auction") || ci_has(raw, "Sale") ||
+	    ci_has(raw, "PayPal") || ci_has(raw, "Payment") || ci_has(raw, "Bank") ||
+	    ci_has(raw, "Financ") || ci_has(raw, "eBay") || ci_has(raw, "Amazon") ||
+	    ci_has(raw, "PChome") || ci_has(raw, "Classified") || ci_has(raw, "Real Estate") ||
+	    ci_has(raw, "Business") || ci_has(raw, "Job") || ci_has(raw, "Advertising") ||
+	    ci_has(raw, "Pay to Surf") || ci_has(raw, "Phone Card") || ci_has(raw, "House") ||
+	    ci_has(raw, "ATM") || ci_has(raw, "Buy")) {
+		return 11; /* Adult Mixed Content (general commercial/mixed web cluster) */
+	}
+	if (ci_has(raw, "Facebook") || ci_has(raw, "Twitter") || ci_has(raw, "MySpace") ||
+	    ci_has(raw, "Tumblr") || ci_has(raw, "Odnoklassniki") || ci_has(raw, "Plurk") ||
+	    ci_has(raw, "LinkedIn") || ci_has(raw, "Xing") || ci_has(raw, "Yammer") ||
+	    ci_has(raw, "Social") || ci_has(raw, "Blog") || ci_has(raw, "Journal") ||
+	    ci_has(raw, "Comment") || ci_has(raw, "Post") || ci_has(raw, "Forum") ||
+	    ci_has(raw, "News") || ci_has(raw, "Arts") || ci_has(raw, "Culinary")) {
+		return 11; /* Adult Mixed Content (general social/UGC mixed cluster) */
+	}
+	/* Remaining web apps, cloud storage, mail, chat, tech, portals -> Unsafe AI Tools (web-app/SaaS cluster). */
+	return 1536;
+}
 
 holt_fp_canon_match_kind holt_fp_vocab_nsw_to_canonical(int nsw_id, holt_fp_nsw_canon_map *out) {
 	const char *raw = holt_fp_vocab_nsw_raw_name(nsw_id);
@@ -1392,6 +1503,11 @@ holt_fp_canon_match_kind holt_fp_vocab_nsw_to_canonical(int nsw_id, holt_fp_nsw_
 		.canonical_name = "Unmapped",
 		.raw_name = raw,
 	};
+
+	if (holt_fp_vocab_nsw_is_non_content_id(nsw_id) || nsw_is_system_diagnostic_id(nsw_id)) {
+		if (out) *out = res;
+		return res.kind;
+	}
 
 	if (raw && strcmp(raw, "Unknown") != 0) {
 		for (size_t i = 0; i < HOLT_CANON_CATEGORY_COUNT; i++) {
@@ -1415,6 +1531,15 @@ holt_fp_canon_match_kind holt_fp_vocab_nsw_to_canonical(int nsw_id, holt_fp_nsw_
 				}
 			}
 		}
+		int approx_id = nsw_approximate_canon_id(raw);
+		const char *aname = holt_canon_category_name(approx_id);
+		if (aname) {
+			res.kind = HOLT_CANON_APPROXIMATE;
+			res.canonical_id = approx_id;
+			res.canonical_name = aname;
+			if (out) *out = res;
+			return res.kind;
+		}
 	}
 
 	if (out) *out = res;
@@ -1422,18 +1547,21 @@ holt_fp_canon_match_kind holt_fp_vocab_nsw_to_canonical(int nsw_id, holt_fp_nsw_
 }
 
 void holt_fp_vocab_nsw_canonical_stats(size_t *exact_out, size_t *partial_out,
-                                       size_t *unmapped_out) {
+                                       size_t *approx_out, size_t *unmapped_out) {
 	size_t exact = 0;
 	size_t partial = 0;
+	size_t approx = 0;
 	size_t unmapped = 0;
 	size_t n = sizeof(k_nsw_cats) / sizeof(k_nsw_cats[0]);
 	for (size_t i = 0; i < n; i++) {
 		holt_fp_canon_match_kind k = holt_fp_vocab_nsw_to_canonical(k_nsw_cats[i].id, NULL);
 		if (k == HOLT_CANON_EXACT) exact++;
 		else if (k == HOLT_CANON_PARTIAL) partial++;
+		else if (k == HOLT_CANON_APPROXIMATE) approx++;
 		else unmapped++;
 	}
 	if (exact_out) *exact_out = exact;
 	if (partial_out) *partial_out = partial;
+	if (approx_out) *approx_out = approx;
 	if (unmapped_out) *unmapped_out = unmapped;
 }

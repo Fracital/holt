@@ -94,7 +94,8 @@ int holt_feed_index_load(const char *path, holt_feed_index *set) {
 
 	uint64_t count = read_le64(header + COUNT_OFFSET);
 	uint64_t fetched_at = read_le64(header + FETCHED_OFFSET);
-	if (count == 0 || count > (uint64_t)64u * 1024u * 1024u) {
+	/* Bound per-index heap load to 4M hashes (32 MiB max); probes stream one .idx at a time. */
+	if (count == 0 || count > (uint64_t)4u * 1024u * 1024u) {
 		fclose(fp);
 		return -1;
 	}

@@ -154,6 +154,33 @@ static void url_decode_for_pmatch(const char *src, char *dst, size_t cap) {
 	dst[out] = '\0';
 }
 
+static int extract_obj_str_field(const char *obj, const char *obj_end, const char *field_quoted,
+                                 char *out, size_t cap) {
+	if (!obj || !obj_end || !field_quoted || !out || cap == 0) return 0;
+	out[0] = '\0';
+	size_t flen = strlen(field_quoted);
+	const char *pk = strstr(obj, field_quoted);
+	if (!pk || pk >= obj_end) return 0;
+	pk += flen;
+	const char *colon = memchr(pk, ':', (size_t)(obj_end - pk));
+	if (!colon) return 0;
+	const char *q1 = memchr(colon + 1, '"', (size_t)(obj_end - (colon + 1)));
+	if (!q1) return 0;
+	q1++;
+	const char *q2 = memchr(q1, '"', (size_t)(obj_end - q1));
+	if (!q2) return 0;
+	size_t vlen = (size_t)(q2 - q1);
+	if (vlen == 0 || vlen >= cap) return 0;
+	memcpy(out, q1, vlen);
+	out[vlen] = '\0';
+	return 1;
+}
+
+/*
+ * Return 2 for hard BLOCK (Confidence in {eHigh, High} and Urgency in {eHigh, High, Medium},
+ * or legacy flat string without metadata), 1 for WARN (matched phrase below block threshold,
+ * e.g. Confidence == Medium/Low or Urgency == Low), or 0 for no match.
+ */
 static int match_category_array(const char *json, size_t len, const char *cat_key,
                                 const char *text) {
 	char needle[64];
@@ -164,6 +191,7 @@ static int match_category_array(const char *json, size_t len, const char *cat_ke
 	p = memchr(p, '[', (size_t)(end - p));
 	if (!p) return 0;
 	p++;
+	int best = 0;
 	while (p < end && *p != ']') {
 		while (p < end && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n' || *p == ',')) p++;
 		if (p >= end || *p == ']') break;
@@ -171,26 +199,19 @@ static int match_category_array(const char *json, size_t len, const char *cat_ke
 			/* Real Securly pmatch.json element: {"Phrase":"...","Confidence":"...","Urgency":"..."}. */
 			const char *obj_end = memchr(p, '}', (size_t)(end - p));
 			if (!obj_end) break;
-			const char *pk = strstr(p, "\"Phrase\"");
-			if (pk && pk < obj_end) {
-				pk += 8;
-				const char *colon = memchr(pk, ':', (size_t)(obj_end - pk));
-				if (colon) {
-					const char *q1 = memchr(colon + 1, '"', (size_t)(obj_end - (colon + 1)));
-					if (q1) {
-						q1++;
-						const char *q2 = memchr(q1, '"', (size_t)(obj_end - q1));
-						if (q2) {
-							size_t plen = (size_t)(q2 - q1);
-							if (plen >= 3u && plen < 128u) {
-								char phrase[128];
-								memcpy(phrase, q1, plen);
-								phrase[plen] = '\0';
-								if (ci_contains(text, phrase)) return 1;
-							}
-						}
-					}
-				}
+			char phrase[128];
+			if (extract_obj_str_field(p, obj_end, "\"Phrase\"", phrase, sizeof(phrase)) &&
+			    strlen(phrase) >= 3u && ci_contains(text, phrase)) {
+				char conf[32] = { 0 };
+				char urg[32] = { 0 };
+				(void)extract_obj_str_field(p, obj_end, "\"Confidence\"", conf, sizeof(conf));
+				(void)extract_obj_str_field(p, obj_end, "\"Urgency\"", urg, sizeof(urg));
+				int conf_ok = (!conf[0] || strcasecmp(conf, "eHigh") == 0 ||
+				               strcasecmp(conf, "High") == 0);
+				int urg_ok = (!urg[0] || strcasecmp(urg, "eHigh") == 0 ||
+				              strcasecmp(urg, "High") == 0 || strcasecmp(urg, "Medium") == 0);
+				if (conf_ok && urg_ok) return 2;
+				best = 1;
 			}
 			p = obj_end + 1;
 			continue;
@@ -205,14 +226,14 @@ static int match_category_array(const char *json, size_t len, const char *cat_ke
 				char phrase[128];
 				memcpy(phrase, p, plen);
 				phrase[plen] = '\0';
-				if (ci_contains(text, phrase)) return 1;
+				if (ci_contains(text, phrase)) return 2;
 			}
 			p = q + 1;
 			continue;
 		}
 		p++;
 	}
-	return 0;
+	return best;
 }
 
 int holt_fp_securly_pmatch_match_json(const char *json, size_t len, const char *text,
@@ -221,12 +242,22 @@ int holt_fp_securly_pmatch_match_json(const char *json, size_t len, const char *
 	snprintf(out->source, sizeof(out->source), "%s", HOLT_SECURLY_PMATCH_SOURCE);
 
 	static const char *const CATS[] = { "Bully", "Grief", "Violence" };
+	const char *warn_cat = NULL;
 	for (size_t i = 0; i < sizeof(CATS) / sizeof(CATS[0]); i++) {
-		if (match_category_array(json, len, CATS[i], text)) {
+		int m = match_category_array(json, len, CATS[i], text);
+		if (m == 2) {
 			out->verdict = HOLT_VERDICT_BLOCK;
 			snprintf(out->category, sizeof(out->category), "PhraseMatch: %s", CATS[i]);
 			return 0;
 		}
+		if (m == 1 && !warn_cat) {
+			warn_cat = CATS[i];
+		}
+	}
+	if (warn_cat) {
+		out->verdict = HOLT_VERDICT_WARN;
+		snprintf(out->category, sizeof(out->category), "PhraseMatch: %s (Low Confidence)", warn_cat);
+		return 0;
 	}
 	out->verdict = HOLT_VERDICT_ALLOW;
 	snprintf(out->category, sizeof(out->category), "Not Listed");

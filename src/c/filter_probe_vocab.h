@@ -78,13 +78,17 @@ size_t holt_fp_vocab_deledao_count(void);
 /*
  * Netsweeper -> canonical 24-category mapping (include/holt/filter_category_vocab.h).
  *   - HOLT_CANON_EXACT (1): case-insensitive exact match on canonical name (9 entries).
- *   - HOLT_CANON_PARTIAL (2): explicit vendor-synonym mapping table (10 entries).
- *   - HOLT_CANON_UNMAPPED (0): explicit "Unmapped" (canonical_id = 0, never guessed).
+ *   - HOLT_CANON_PARTIAL (2): explicit vendor-synonym / safeguarding tier table.
+ *   - HOLT_CANON_APPROXIMATE (3): documented nearest-category cluster for general web
+ *     and granular app-action categories (flag visible in struct; raw_name preserved).
+ *   - HOLT_CANON_UNMAPPED (0): strictly non-content markers (GeoIP 2000-2299,
+ *     transport/protocol 301-308/316, and system/filter error diagnostic codes).
  */
 typedef enum holt_fp_canon_match_kind {
-	HOLT_CANON_UNMAPPED = 0,
-	HOLT_CANON_EXACT    = 1,
-	HOLT_CANON_PARTIAL  = 2,
+	HOLT_CANON_UNMAPPED    = 0,
+	HOLT_CANON_EXACT       = 1,
+	HOLT_CANON_PARTIAL     = 2,
+	HOLT_CANON_APPROXIMATE = 3,
 } holt_fp_canon_match_kind;
 
 typedef struct holt_fp_nsw_canon_map {
@@ -97,9 +101,9 @@ typedef struct holt_fp_nsw_canon_map {
 /* Map a Netsweeper category ID to the canonical 24-category vocabulary. */
 holt_fp_canon_match_kind holt_fp_vocab_nsw_to_canonical(int nsw_id, holt_fp_nsw_canon_map *out);
 
-/* Compute exact, partial, and unmapped counts across all 1202 Netsweeper entries. */
+/* Compute exact, partial, approximate, and unmapped counts across all 1202 Netsweeper entries. */
 void holt_fp_vocab_nsw_canonical_stats(size_t *exact_out, size_t *partial_out,
-                                       size_t *unmapped_out);
+                                       size_t *approx_out, size_t *unmapped_out);
 
 #ifdef __cplusplus
 }
