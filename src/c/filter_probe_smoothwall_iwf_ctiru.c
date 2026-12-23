@@ -10,6 +10,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 const char *holt_fp_smoothwall_cat_name(int cat_id) {
 	switch (cat_id) {
@@ -173,13 +175,32 @@ int holt_fp_smoothwall_iwf_ctiru_check_dir(const char *assets_dir, const char *h
 	return 0;
 }
 
+static const char *smoothwall_resolve_dir(void) {
+	const char *dir = holt_cred_get("HOLT_SMOOTHWALL_ASSETS_DIR");
+	if (dir && dir[0]) return dir;
+	return HOLT_SMOOTHWALL_ASSETS_DEFAULT_DIR;
+}
+
+static int smoothwall_asset_readable(const char *dir, const char *name) {
+	if (!dir || !dir[0] || !name) return 0;
+	char path[PATH_MAX];
+	int n = snprintf(path, sizeof(path), "%s/%s", dir, name);
+	if (n <= 0 || (size_t)n >= sizeof(path)) return 0;
+	struct stat st;
+	if (stat(path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 ||
+	    st.st_size > 32L * 1024L * 1024L) {
+		return 0;
+	}
+	return access(path, R_OK) == 0;
+}
+
 int holt_fp_smoothwall_iwf_ctiru_check(void *ud, const holt_filter_vendor_info *vendor,
                                        const char *canonical_url, const char *host,
                                        holt_filter_result *out) {
 	(void)ud;
 	(void)vendor;
 	(void)canonical_url;
-	const char *dir = holt_cred_get("HOLT_SMOOTHWALL_ASSETS_DIR");
+	const char *dir = smoothwall_resolve_dir();
 	if (!dir || !dir[0]) {
 		out->verdict = HOLT_VERDICT_UNKNOWN;
 		snprintf(out->source, sizeof(out->source), "%s", HOLT_SMOOTHWALL_IWF_CTIRU_SOURCE);
@@ -191,6 +212,11 @@ int holt_fp_smoothwall_iwf_ctiru_check(void *ud, const holt_filter_vendor_info *
 
 int holt_fp_smoothwall_iwf_ctiru_register(holt_filter_engine *eng) {
 	if (!eng) return -1;
+	const char *dir = smoothwall_resolve_dir();
+	if (!smoothwall_asset_readable(dir, "iwflist.json") &&
+	    !smoothwall_asset_readable(dir, "ctirulist.json")) {
+		return 1;
+	}
 	holt_filter_provider_ops ops = {
 		.name = HOLT_SMOOTHWALL_IWF_CTIRU_SOURCE,
 		.auth = "none",

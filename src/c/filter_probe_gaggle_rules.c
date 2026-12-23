@@ -10,6 +10,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 static int host_matches_domain(const char *host_lower, size_t hlen, const char *dom, size_t dlen) {
 	if (dlen == 0 || dlen > hlen) return 0;
@@ -180,8 +182,39 @@ int holt_fp_gaggle_rules_check(void *ud, const holt_filter_vendor_info *vendor,
 	return holt_fp_gaggle_rules_check_dir(dir, host, out);
 }
 
+static int gaggle_rules_dir_has_files(const char *rules_dir) {
+	if (!rules_dir || !rules_dir[0]) return 0;
+	static const char *const CANDIDATES[] = {
+		"domain-groups/never_block.json",
+		"domain-groups/learning_systems.json",
+		"domain-groups/google.json",
+		"domain-groups/microsoft.json",
+		"adult_content.json",
+		"gambling.json",
+		"games.json",
+		"social_media.json",
+		"streaming.json",
+		"online_shopping.json",
+		"ai_tools.json",
+		"penalty.json",
+	};
+	for (size_t i = 0; i < sizeof(CANDIDATES) / sizeof(CANDIDATES[0]); i++) {
+		char path[PATH_MAX];
+		int n = snprintf(path, sizeof(path), "%s/%s", rules_dir, CANDIDATES[i]);
+		if (n <= 0 || (size_t)n >= sizeof(path)) continue;
+		struct stat st;
+		if (stat(path, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0 &&
+		    st.st_size <= 4L * 1024L * 1024L && access(path, R_OK) == 0) {
+			return 1;
+		}
+	}
+	return 0;
+}
+
 int holt_fp_gaggle_rules_register(holt_filter_engine *eng) {
 	if (!eng) return -1;
+	const char *dir = holt_cred_get("HOLT_GAGGLE_RULES_DIR");
+	if (!gaggle_rules_dir_has_files(dir)) return 1;
 	holt_filter_provider_ops ops = {
 		.name = HOLT_GAGGLE_RULES_SOURCE,
 		.auth = "none",

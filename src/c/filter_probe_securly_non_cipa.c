@@ -9,6 +9,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 /* Compact RFC 3174 SHA-1 implementation (zero external dependency). */
 static uint32_t sha1_rol(uint32_t v, unsigned int bits) {
@@ -202,8 +204,20 @@ int holt_fp_securly_non_cipa_check(void *ud, const holt_filter_vendor_info *vend
 	return rc;
 }
 
+static int securly_non_cipa_file_readable(const char *fpath) {
+	if (!fpath || !fpath[0]) return 0;
+	struct stat st;
+	if (stat(fpath, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 ||
+	    st.st_size > 32L * 1024L * 1024L) {
+		return 0;
+	}
+	return access(fpath, R_OK) == 0;
+}
+
 int holt_fp_securly_non_cipa_register(holt_filter_engine *eng) {
 	if (!eng) return -1;
+	const char *fpath = holt_cred_get("HOLT_SECURLY_NON_CIPA_FILE");
+	if (!securly_non_cipa_file_readable(fpath)) return 1;
 	holt_filter_provider_ops ops = {
 		.name = HOLT_SECURLY_NON_CIPA_SOURCE,
 		.auth = "none",

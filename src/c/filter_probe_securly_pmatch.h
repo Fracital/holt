@@ -23,6 +23,7 @@ extern "C" {
 #define HOLT_SECURLY_PMATCH_SOURCE       "securly-pmatch-list"
 #define HOLT_SECURLY_PMATCH_URL          "http://cdn1.securly.com/pmatch.json"
 #define HOLT_SECURLY_PMATCH_PASSPHRASE   "SeCuRlY@321$"
+#define HOLT_SECURLY_PMATCH_DEFAULT_PATH "/opt/holt/extensions/securly/pmatch.json"
 
 /* Decrypt a CryptoJS "Salted__" base64 AES-256-CBC payload using passphrase. Returns 0 on success. */
 int holt_fp_securly_pmatch_decrypt(const char *b64, size_t b64_len, const char *passphrase,

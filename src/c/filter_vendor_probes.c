@@ -6705,6 +6705,31 @@ int holt_filter_install_live_probes(holt_filter_engine *eng) {
 
 void holt_filter_refresh_credentialed_probes(holt_filter_engine *eng) {
 	if (!eng) return;
+	/* Re-evaluate file-backed offline probes when credentials/env paths change. */
+	if (holt_fp_securly_non_cipa_register(eng) != 0) {
+		(void)holt_filter_unregister_provider(eng, HOLT_SECURLY_NON_CIPA_SLUG);
+	}
+	if (holt_fp_securly_iwf_register(eng) != 0) {
+		(void)holt_filter_unregister_provider(eng, HOLT_SECURLY_IWF_SLUG);
+	}
+	if (holt_fp_smoothwall_iwf_ctiru_register(eng) != 0) {
+		(void)holt_filter_unregister_provider(eng, HOLT_SMOOTHWALL_IWF_CTIRU_SLUG);
+	}
+	if (holt_fp_gaggle_rules_register(eng) != 0) {
+		(void)holt_filter_unregister_provider(eng, HOLT_GAGGLE_RULES_SLUG);
+	}
+	if (holt_fp_securly_pmatch_register(eng) != 0) {
+		(void)holt_filter_unregister_provider(eng, HOLT_SECURLY_PMATCH_SLUG);
+	}
+	if (holt_fp_gaggle_easylist_register(eng) != 0) {
+		(void)holt_filter_unregister_provider(eng, HOLT_GAGGLE_EASYLIST_SLUG);
+	}
+	if (holt_fp_ut1_toulouse_register(eng) != 0) {
+		(void)holt_filter_unregister_provider(eng, HOLT_UT1_TOULOUSE_SLUG);
+	}
+	if (holt_fp_dnsbl_feeds_register(eng) != 0) {
+		(void)holt_filter_unregister_provider(eng, HOLT_DNSBL_FEEDS_SLUG);
+	}
 #ifdef HOLT_HAVE_CURL
 	if (holt_fp_hapara_register(eng) != 0) {
 		(void)holt_filter_unregister_provider(eng, "hapara");

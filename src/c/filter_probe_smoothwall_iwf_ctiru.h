@@ -17,6 +17,7 @@ extern "C" {
 #define HOLT_SMOOTHWALL_IWF_CTIRU_SLUG         "smoothwall-iwf-ctiru"
 #define HOLT_SMOOTHWALL_IWF_CTIRU_DISPLAY_NAME "Smoothwall IWF/CTIRU"
 #define HOLT_SMOOTHWALL_IWF_CTIRU_SOURCE       "smoothwall-iwf-ctiru"
+#define HOLT_SMOOTHWALL_ASSETS_DEFAULT_DIR     "/opt/holt/extensions/smoothwall/mini-blocklist-data/assets"
 
 /* Map all 24 exact Smoothwall categorydata.json numeric IDs to their display names, or NULL. */
 const char *holt_fp_smoothwall_cat_name(int cat_id);

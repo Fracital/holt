@@ -9,6 +9,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 int holt_fp_gaggle_easylist_valid_engine_header(const uint8_t *buf, size_t len) {
 	if (!buf || len < 8u) return 0;
@@ -139,8 +141,27 @@ int holt_fp_gaggle_easylist_check(void *ud, const holt_filter_vendor_info *vendo
 	return rc;
 }
 
+static int gaggle_easylist_file_usable(const char *fpath) {
+	if (!fpath || !fpath[0]) return 0;
+	struct stat st;
+	if (stat(fpath, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 ||
+	    st.st_size > 16L * 1024L * 1024L || access(fpath, R_OK) != 0) {
+		return 0;
+	}
+	FILE *fp = fopen(fpath, "rb");
+	if (!fp) return 0;
+	uint8_t hdr[8] = { 0 };
+	size_t n = fread(hdr, 1, sizeof(hdr), fp);
+	fclose(fp);
+	if (n == 0) return 0;
+	if (holt_fp_gaggle_easylist_valid_engine_header(hdr, n)) return 0;
+	return 1;
+}
+
 int holt_fp_gaggle_easylist_register(holt_filter_engine *eng) {
 	if (!eng) return -1;
+	const char *fpath = holt_cred_get("HOLT_GAGGLE_EASYLIST_FILE");
+	if (!gaggle_easylist_file_usable(fpath)) return 1;
 	holt_filter_provider_ops ops = {
 		.name = HOLT_GAGGLE_EASYLIST_SOURCE,
 		.auth = "none",

@@ -9,6 +9,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #ifdef HOLT_HAVE_OPENSSL_CRYPTO
 #include <openssl/evp.h>
@@ -164,6 +166,22 @@ int holt_fp_securly_pmatch_match_json(const char *json, size_t len, const char *
 	return 0;
 }
 
+static const char *pmatch_resolve_path(void) {
+	const char *fpath = holt_cred_get("HOLT_SECURLY_PMATCH_FILE");
+	if (fpath && fpath[0]) return fpath;
+	return HOLT_SECURLY_PMATCH_DEFAULT_PATH;
+}
+
+static int pmatch_file_readable(const char *fpath) {
+	if (!fpath || !fpath[0]) return 0;
+	struct stat st;
+	if (stat(fpath, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 ||
+	    st.st_size > 8L * 1024L * 1024L) {
+		return 0;
+	}
+	return access(fpath, R_OK) == 0;
+}
+
 int holt_fp_securly_pmatch_check(void *ud, const holt_filter_vendor_info *vendor,
                                  const char *canonical_url, const char *host,
                                  holt_filter_result *out) {
@@ -171,7 +189,7 @@ int holt_fp_securly_pmatch_check(void *ud, const holt_filter_vendor_info *vendor
 	(void)vendor;
 	if (!out) return -1;
 	snprintf(out->source, sizeof(out->source), "%s", HOLT_SECURLY_PMATCH_SOURCE);
-	const char *fpath = holt_cred_get("HOLT_SECURLY_PMATCH_FILE");
+	const char *fpath = pmatch_resolve_path();
 	if (!fpath || !fpath[0]) {
 		out->verdict = HOLT_VERDICT_UNKNOWN;
 		snprintf(out->category, sizeof(out->category), "PhraseMatch list not staged");
@@ -225,6 +243,7 @@ int holt_fp_securly_pmatch_check(void *ud, const holt_filter_vendor_info *vendor
 
 int holt_fp_securly_pmatch_register(holt_filter_engine *eng) {
 	if (!eng) return -1;
+	if (!pmatch_file_readable(pmatch_resolve_path())) return 1;
 	holt_filter_provider_ops ops = {
 		.name = HOLT_SECURLY_PMATCH_SOURCE,
 		.auth = "none",

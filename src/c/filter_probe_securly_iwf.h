@@ -20,6 +20,7 @@ extern "C" {
 #define HOLT_SECURLY_IWF_DISPLAY_NAME "Securly IWF"
 #define HOLT_SECURLY_IWF_SOURCE       "securly-iwf-list"
 #define HOLT_SECURLY_IWF_URL          "http://cdn1.securly.com/iwf-encode.txt"
+#define HOLT_SECURLY_IWF_DEFAULT_PATH "/opt/holt/extensions/securly/iwf-encode.txt"
 
 /* Match host against an in-memory iwf-encode.txt buffer. */
 int holt_fp_securly_iwf_match_buf(const char *buf, size_t len, const char *host,

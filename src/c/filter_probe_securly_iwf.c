@@ -8,6 +8,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 int holt_fp_securly_iwf_match_buf(const char *buf, size_t len, const char *host,
                                   holt_filter_result *out) {
@@ -35,6 +37,22 @@ int holt_fp_securly_iwf_match_buf(const char *buf, size_t len, const char *host,
 	return 0;
 }
 
+static const char *securly_iwf_resolve_path(void) {
+	const char *fpath = holt_cred_get("HOLT_SECURLY_IWF_FILE");
+	if (fpath && fpath[0]) return fpath;
+	return HOLT_SECURLY_IWF_DEFAULT_PATH;
+}
+
+static int securly_iwf_file_readable(const char *fpath) {
+	if (!fpath || !fpath[0]) return 0;
+	struct stat st;
+	if (stat(fpath, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 40L ||
+	    st.st_size > 32L * 1024L * 1024L) {
+		return 0;
+	}
+	return access(fpath, R_OK) == 0;
+}
+
 int holt_fp_securly_iwf_check(void *ud, const holt_filter_vendor_info *vendor,
                               const char *canonical_url, const char *host,
                               holt_filter_result *out) {
@@ -43,7 +61,7 @@ int holt_fp_securly_iwf_check(void *ud, const holt_filter_vendor_info *vendor,
 	(void)canonical_url;
 	if (!host || !out) return -1;
 	snprintf(out->source, sizeof(out->source), "%s", HOLT_SECURLY_IWF_SOURCE);
-	const char *fpath = holt_cred_get("HOLT_SECURLY_IWF_FILE");
+	const char *fpath = securly_iwf_resolve_path();
 	if (!fpath || !fpath[0]) {
 		out->verdict = HOLT_VERDICT_UNKNOWN;
 		snprintf(out->category, sizeof(out->category), "IWF list not staged");
@@ -82,6 +100,7 @@ int holt_fp_securly_iwf_check(void *ud, const holt_filter_vendor_info *vendor,
 
 int holt_fp_securly_iwf_register(holt_filter_engine *eng) {
 	if (!eng) return -1;
+	if (!securly_iwf_file_readable(securly_iwf_resolve_path())) return 1;
 	holt_filter_provider_ops ops = {
 		.name = HOLT_SECURLY_IWF_SOURCE,
 		.auth = "none",

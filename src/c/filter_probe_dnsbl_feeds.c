@@ -133,8 +133,34 @@ int holt_fp_dnsbl_feeds_check(void *ud, const holt_filter_vendor_info *vendor,
 	return holt_fp_dnsbl_feeds_check_dir(dir, host, out);
 }
 
+static int dnsbl_dir_has_indexes(const char *dir) {
+	if (!dir || !dir[0]) return 0;
+	DIR *dp = opendir(dir);
+	if (!dp) return 0;
+	int found = 0;
+	struct dirent *de;
+	while ((de = readdir(dp)) != NULL) {
+		if (!is_dnsbl_idx_name(de->d_name)) continue;
+		char full[PATH_MAX];
+		int n = snprintf(full, sizeof(full), "%s/%s", dir, de->d_name);
+		if (n <= 0 || (size_t)n >= sizeof(full)) continue;
+		holt_feed_index set;
+		if (holt_feed_index_load(full, &set) == 0) {
+			holt_feed_index_free(&set);
+			found = 1;
+			break;
+		}
+	}
+	closedir(dp);
+	return found;
+}
+
 int holt_fp_dnsbl_feeds_register(holt_filter_engine *eng) {
 	if (!eng) return -1;
+	const char *dir = holt_cred_get("HOLT_DNSBL_FEED_DIR");
+	if (!dir || !dir[0]) dir = holt_cred_get(HOLT_FEED_INDEX_ENV_DIR);
+	if (!dir || !dir[0]) dir = HOLT_FEED_INDEX_DEFAULT_DIR;
+	if (!dnsbl_dir_has_indexes(dir)) return 1;
 	holt_filter_provider_ops ops = {
 		.name = HOLT_DNSBL_FEEDS_SOURCE,
 		.auth = "none",
