@@ -75,6 +75,32 @@ const char *holt_fp_vocab_deledao_cat_name(int id, int *is_blocked);
 /* Return the number of entries in the compiled-in Deledao table. */
 size_t holt_fp_vocab_deledao_count(void);
 
+/*
+ * Netsweeper -> canonical 24-category mapping (include/holt/filter_category_vocab.h).
+ *   - HOLT_CANON_EXACT (1): case-insensitive exact match on canonical name (9 entries).
+ *   - HOLT_CANON_PARTIAL (2): explicit vendor-synonym mapping table (10 entries).
+ *   - HOLT_CANON_UNMAPPED (0): explicit "Unmapped" (canonical_id = 0, never guessed).
+ */
+typedef enum holt_fp_canon_match_kind {
+	HOLT_CANON_UNMAPPED = 0,
+	HOLT_CANON_EXACT    = 1,
+	HOLT_CANON_PARTIAL  = 2,
+} holt_fp_canon_match_kind;
+
+typedef struct holt_fp_nsw_canon_map {
+	holt_fp_canon_match_kind kind;
+	int canonical_id;
+	const char *canonical_name;
+	const char *raw_name;
+} holt_fp_nsw_canon_map;
+
+/* Map a Netsweeper category ID to the canonical 24-category vocabulary. */
+holt_fp_canon_match_kind holt_fp_vocab_nsw_to_canonical(int nsw_id, holt_fp_nsw_canon_map *out);
+
+/* Compute exact, partial, and unmapped counts across all 1202 Netsweeper entries. */
+void holt_fp_vocab_nsw_canonical_stats(size_t *exact_out, size_t *partial_out,
+                                       size_t *unmapped_out);
+
 #ifdef __cplusplus
 }
 #endif

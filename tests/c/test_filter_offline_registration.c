@@ -3,7 +3,9 @@
  * default-path tests for file-backed offline filter probes.
  */
 #include "holt/filter_check.h"
+#include "holt/filter_category_vocab.h"
 #include "holt/filter_creds.h"
+#include "filter_probe_vocab.h"
 #include "filter_probe_securly_pmatch.h"
 #include "filter_probe_smoothwall_iwf_ctiru.h"
 #include "filter_probe_securly_iwf.h"
@@ -74,34 +76,61 @@ int main(void) {
 	setenv("HOLT_GAGGLE_EASYLIST_FILE", eng_bin_path, 1);
 	CHECK(holt_fp_gaggle_easylist_register(eng) == 1, "gaggle-easylist rejects engine.bin");
 
-	/* 3. Valid staged files register and return real BLOCK/ALLOW verdicts (never UNKNOWN). */
+	/* 3. Valid staged files register and return real BLOCK/ALLOW verdicts + exact categories. */
 	char pmatch_path[256];
 	snprintf(pmatch_path, sizeof(pmatch_path), "%s/pmatch.json", tmpdir);
-	const char *pmatch_json = "{\"Bully\":[\"mean phrase\"],\"Grief\":[],\"Violence\":[\"weapon guide\"]}";
+	const char *pmatch_json =
+	    "{\"Bully\":[{\"Phrase\":\"dad beats me\",\"Confidence\":\"eHigh\",\"Urgency\":\"eHigh\"}],"
+	    "\"Grief\":[],\"Violence\":[{\"Phrase\":\"weapon guide\",\"Confidence\":\"eHigh\"}]}";
 	CHECK(write_bytes(pmatch_path, pmatch_json, strlen(pmatch_json)) == 0, "write pmatch.json");
 	setenv("HOLT_SECURLY_PMATCH_FILE", pmatch_path, 1);
 	CHECK(holt_fp_securly_pmatch_register(eng) == 0, "securly-pmatch registers when file exists");
 
 	holt_filter_result r;
 	memset(&r, 0, sizeof(r));
-	CHECK(holt_fp_securly_pmatch_check(NULL, NULL, "https://search.example/?q=weapon guide", "search.example", &r) == 0, "pmatch check");
-	CHECK(r.verdict == HOLT_VERDICT_BLOCK, "pmatch blocks weapon guide");
+	CHECK(holt_fp_securly_pmatch_check(NULL, NULL, "https://www.google.com/search?q=dad%20beats%20me",
+	                                   "www.google.com", &r) == 0, "pmatch percent-encoded check");
+	CHECK(r.verdict == HOLT_VERDICT_BLOCK, "pmatch blocks percent-encoded phrase");
+	CHECK(strcmp(r.category, "PhraseMatch: Bully") == 0, "pmatch category Bully");
+	CHECK(strcmp(r.source, "securly-pmatch-list") == 0, "pmatch source");
 
-	/* Smoothwall assets dir with iwflist.json. */
-	char sw_dir[256], sw_iwf[300], blocked_sha1[41];
+	memset(&r, 0, sizeof(r));
+	CHECK(holt_fp_securly_pmatch_check(NULL, NULL, "https://www.google.com/search?q=weapon+guide",
+	                                   "www.google.com", &r) == 0, "pmatch plus-encoded check");
+	CHECK(r.verdict == HOLT_VERDICT_BLOCK, "pmatch blocks plus-encoded phrase");
+	CHECK(strcmp(r.category, "PhraseMatch: Violence") == 0, "pmatch category Violence");
+
+	memset(&r, 0, sizeof(r));
+	CHECK(holt_fp_securly_pmatch_check(NULL, NULL, "https://example.com/confidence/urgency",
+	                                   "example.com", &r) == 0, "pmatch ignores metadata keys");
+	CHECK(r.verdict == HOLT_VERDICT_ALLOW, "pmatch does not false-positive on JSON keys");
+
+	/* Smoothwall assets dir with iwflist.json and ctirulist.json. */
+	char sw_dir[256], sw_iwf[300], sw_ctiru[300], blocked_sha1[41], ctiru_sha1[41];
 	snprintf(sw_dir, sizeof(sw_dir), "%s/sw", tmpdir);
 	CHECK(mkdir(sw_dir, 0700) == 0, "mkdir sw");
 	CHECK(holt_fp_securly_sha1_host("bad.iwf.test", blocked_sha1) == 0, "sha1 bad.iwf.test");
+	CHECK(holt_fp_securly_sha1_host("bad.ctiru.test", ctiru_sha1) == 0, "sha1 bad.ctiru.test");
 	snprintf(sw_iwf, sizeof(sw_iwf), "%s/iwflist.json", sw_dir);
+	snprintf(sw_ctiru, sizeof(sw_ctiru), "%s/ctirulist.json", sw_dir);
 	char sw_json[128];
 	snprintf(sw_json, sizeof(sw_json), "[\"%s\"]", blocked_sha1);
 	CHECK(write_bytes(sw_iwf, sw_json, strlen(sw_json)) == 0, "write iwflist.json");
+	snprintf(sw_json, sizeof(sw_json), "[\"%s\"]", ctiru_sha1);
+	CHECK(write_bytes(sw_ctiru, sw_json, strlen(sw_json)) == 0, "write ctirulist.json");
 	setenv("HOLT_SMOOTHWALL_ASSETS_DIR", sw_dir, 1);
 	CHECK(holt_fp_smoothwall_iwf_ctiru_register(eng) == 0, "smoothwall registers when iwflist exists");
 
 	memset(&r, 0, sizeof(r));
-	CHECK(holt_fp_smoothwall_iwf_ctiru_check(NULL, NULL, "https://bad.iwf.test/", "bad.iwf.test", &r) == 0, "smoothwall check");
-	CHECK(r.verdict == HOLT_VERDICT_BLOCK, "smoothwall blocks sha1");
+	CHECK(holt_fp_smoothwall_iwf_ctiru_check(NULL, NULL, "https://bad.iwf.test/", "bad.iwf.test", &r) == 0, "smoothwall iwf check");
+	CHECK(r.verdict == HOLT_VERDICT_BLOCK, "smoothwall blocks iwf sha1");
+	CHECK(strcmp(r.category, "Child Abuse") == 0, "smoothwall iwf category Child Abuse");
+	CHECK(strcmp(r.source, "smoothwall-iwf-ctiru") == 0, "smoothwall source");
+
+	memset(&r, 0, sizeof(r));
+	CHECK(holt_fp_smoothwall_iwf_ctiru_check(NULL, NULL, "https://bad.ctiru.test/", "bad.ctiru.test", &r) == 0, "smoothwall ctiru check");
+	CHECK(r.verdict == HOLT_VERDICT_BLOCK, "smoothwall blocks ctiru sha1");
+	CHECK(strcmp(r.category, "Terrorism") == 0, "smoothwall ctiru category Terrorism");
 
 	/* Securly IWF 41-byte single-SHA1 file (matches edge iwf-encode.txt shape). */
 	char iwf_path[256], iwf_line[44];
@@ -114,6 +143,8 @@ int main(void) {
 	memset(&r, 0, sizeof(r));
 	CHECK(holt_fp_securly_iwf_check(NULL, NULL, "https://bad.iwf.test/", "bad.iwf.test", &r) == 0, "iwf hit");
 	CHECK(r.verdict == HOLT_VERDICT_BLOCK, "iwf blocks matching sha1");
+	CHECK(strcmp(r.category, "IWF / Child Abuse") == 0, "iwf category IWF / Child Abuse");
+	CHECK(strcmp(r.source, "securly-iwf-list") == 0, "iwf source");
 	memset(&r, 0, sizeof(r));
 	CHECK(holt_fp_securly_iwf_check(NULL, NULL, "https://clean.test/", "clean.test", &r) == 0, "iwf miss");
 	CHECK(r.verdict == HOLT_VERDICT_ALLOW, "iwf allows non-matching host");
@@ -155,10 +186,79 @@ int main(void) {
 
 	holt_filter_engine_free(eng);
 
+	/* 5. Hot-reload via HOLT_CREDENTIALS_FILE flips gaggle-easylist on and off in vendors JSON. */
+	unsetenv("HOLT_GAGGLE_EASYLIST_FILE");
+	char creds_path[256];
+	snprintf(creds_path, sizeof(creds_path), "%s/creds.env", tmpdir);
+	CHECK(write_bytes(creds_path, "# empty\n", 8u) == 0, "write empty creds");
+	setenv("HOLT_CREDENTIALS_FILE", creds_path, 1);
+	holt_cred_clear();
+
+	holt_filter_engine *live_eng = holt_filter_engine_new(NULL);
+	CHECK(live_eng != NULL, "create live_eng");
+	(void)holt_filter_install_live_probes(live_eng);
+
+	char vjson[65536];
+	const char *entry = NULL;
+	const char *entry_end = NULL;
+	CHECK(holt_filter_vendors_to_json_for_engine(live_eng, vjson, sizeof(vjson)) == 0, "vendors json before");
+	entry = strstr(vjson, "\"slug\":\"gaggle-easylist\"");
+	entry_end = entry ? strchr(entry, '}') : NULL;
+	CHECK(entry != NULL && entry_end != NULL &&
+	      strstr(entry, "\"configured\":false") != NULL &&
+	      strstr(entry, "\"configured\":false") < entry_end,
+	      "gaggle-easylist initially unconfigured");
+
+	char creds_line[320];
+	snprintf(creds_line, sizeof(creds_line), "HOLT_GAGGLE_EASYLIST_FILE=%s\n", easy_path);
+	CHECK(write_bytes(creds_path, creds_line, strlen(creds_line)) == 0, "write populated creds");
+
+	CHECK(holt_filter_vendors_to_json_for_engine(live_eng, vjson, sizeof(vjson)) == 0, "vendors json after enable");
+	entry = strstr(vjson, "\"slug\":\"gaggle-easylist\"");
+	entry_end = entry ? strchr(entry, '}') : NULL;
+	CHECK(entry != NULL && entry_end != NULL &&
+	      strstr(entry, "\"configured\":true") != NULL &&
+	      strstr(entry, "\"configured\":true") < entry_end,
+	      "gaggle-easylist hot-reloaded to configured true");
+
+	CHECK(write_bytes(creds_path, "# cleared\n", 10u) == 0, "clear creds");
+	CHECK(holt_filter_vendors_to_json_for_engine(live_eng, vjson, sizeof(vjson)) == 0, "vendors json after disable");
+	entry = strstr(vjson, "\"slug\":\"gaggle-easylist\"");
+	entry_end = entry ? strchr(entry, '}') : NULL;
+	CHECK(entry != NULL && entry_end != NULL &&
+	      strstr(entry, "\"configured\":false") != NULL &&
+	      strstr(entry, "\"configured\":false") < entry_end,
+	      "gaggle-easylist hot-reloaded back to configured false");
+
+	holt_filter_engine_free(live_eng);
+	unsetenv("HOLT_CREDENTIALS_FILE");
+	holt_cred_clear();
+
+	/* 6. Canonical 24-category vocabulary + Netsweeper mapping layer stats (9 exact, 10 partial, 1183 unmapped). */
+	CHECK(HOLT_CANON_CATEGORY_COUNT == 24u, "canonical 24 categories");
+	CHECK(strcmp(holt_canon_category_name(171), "Child Abuse") == 0, "canon 171");
+	CHECK(strcmp(holt_canon_category_name(207), "Terrorism") == 0, "canon 207");
+	CHECK(strcmp(holt_canon_category_name(1536), "Unsafe AI Tools") == 0, "canon 1536");
+	size_t nsw_exact = 0, nsw_partial = 0, nsw_unmapped = 0;
+	holt_fp_vocab_nsw_canonical_stats(&nsw_exact, &nsw_partial, &nsw_unmapped);
+	CHECK(nsw_exact == 9u, "netsweeper 9 exact canonical matches");
+	CHECK(nsw_partial == 10u, "netsweeper 10 partial canonical matches");
+	CHECK(nsw_unmapped == 1183u, "netsweeper 1183 explicit unmapped entries");
+	holt_fp_nsw_canon_map nm;
+	CHECK(holt_fp_vocab_nsw_to_canonical(23, &nm) == HOLT_CANON_EXACT &&
+	      strcmp(nm.canonical_name, "Pornography") == 0, "nsw 23 exact Pornography");
+	CHECK(holt_fp_vocab_nsw_to_canonical(113, &nm) == HOLT_CANON_PARTIAL &&
+	      strcmp(nm.canonical_name, "Child Abuse") == 0, "nsw 113 partial Child Abuse");
+	CHECK(holt_fp_vocab_nsw_to_canonical(2000, &nm) == HOLT_CANON_UNMAPPED &&
+	      nm.canonical_id == 0 && strcmp(nm.canonical_name, "Unmapped") == 0,
+	      "nsw 2000 explicit Unmapped");
+
 	/* Cleanup temp files. */
+	unlink(creds_path);
 	unlink(eng_bin_path);
 	unlink(pmatch_path);
 	unlink(sw_iwf);
+	unlink(sw_ctiru);
 	rmdir(sw_dir);
 	unlink(iwf_path);
 	unlink(easy_path);

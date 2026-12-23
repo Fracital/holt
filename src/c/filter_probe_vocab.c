@@ -7,6 +7,10 @@
  * deledao.json tables verified against live vendor probes on 2026-12-20.
  */
 #include "filter_probe_vocab.h"
+#include "holt/filter_category_vocab.h"
+
+#include <string.h>
+#include <strings.h>
 
 #include <stddef.h>
 
@@ -1361,4 +1365,75 @@ const char *holt_fp_vocab_deledao_cat_name(int id, int *is_blocked) {
 
 size_t holt_fp_vocab_deledao_count(void) {
 	return sizeof(k_deledao_cats) / sizeof(k_deledao_cats[0]);
+}
+
+/* Explicit Netsweeper -> canonical partial-match table (unambiguous vendor synonyms only). */
+static const struct {
+	int nsw_id;
+	int canon_id;
+} k_nsw_partial_map[] = {
+	{ 4,   227 }, /* Criminal Skills -> Criminal Activity */
+	{ 7,   9   }, /* Substance Abuse -> Drugs */
+	{ 11,  19  }, /* Games -> Video Games */
+	{ 13,  35  }, /* Hate Speech -> Intolerance */
+	{ 27,  41  }, /* Sex Education -> Sexuality */
+	{ 30,  114 }, /* Tobacco -> Alcohol and Tobacco */
+	{ 112, 171 }, /* Child Erotica -> Child Abuse */
+	{ 113, 171 }, /* Child Sexual Abuse -> Child Abuse */
+	{ 160, 114 }, /* Alcohol -> Alcohol and Tobacco */
+	{ 170, 528 }, /* Profanity -> Inappropriate/Vulgar Search Terms */
+};
+
+holt_fp_canon_match_kind holt_fp_vocab_nsw_to_canonical(int nsw_id, holt_fp_nsw_canon_map *out) {
+	const char *raw = holt_fp_vocab_nsw_raw_name(nsw_id);
+	holt_fp_nsw_canon_map res = {
+		.kind = HOLT_CANON_UNMAPPED,
+		.canonical_id = 0,
+		.canonical_name = "Unmapped",
+		.raw_name = raw,
+	};
+
+	if (raw && strcmp(raw, "Unknown") != 0) {
+		for (size_t i = 0; i < HOLT_CANON_CATEGORY_COUNT; i++) {
+			if (strcasecmp(raw, HOLT_CANON_CATEGORIES[i].name) == 0) {
+				res.kind = HOLT_CANON_EXACT;
+				res.canonical_id = HOLT_CANON_CATEGORIES[i].id;
+				res.canonical_name = HOLT_CANON_CATEGORIES[i].name;
+				if (out) *out = res;
+				return res.kind;
+			}
+		}
+		for (size_t i = 0; i < sizeof(k_nsw_partial_map) / sizeof(k_nsw_partial_map[0]); i++) {
+			if (k_nsw_partial_map[i].nsw_id == nsw_id) {
+				const char *cname = holt_canon_category_name(k_nsw_partial_map[i].canon_id);
+				if (cname) {
+					res.kind = HOLT_CANON_PARTIAL;
+					res.canonical_id = k_nsw_partial_map[i].canon_id;
+					res.canonical_name = cname;
+					if (out) *out = res;
+					return res.kind;
+				}
+			}
+		}
+	}
+
+	if (out) *out = res;
+	return res.kind;
+}
+
+void holt_fp_vocab_nsw_canonical_stats(size_t *exact_out, size_t *partial_out,
+                                       size_t *unmapped_out) {
+	size_t exact = 0;
+	size_t partial = 0;
+	size_t unmapped = 0;
+	size_t n = sizeof(k_nsw_cats) / sizeof(k_nsw_cats[0]);
+	for (size_t i = 0; i < n; i++) {
+		holt_fp_canon_match_kind k = holt_fp_vocab_nsw_to_canonical(k_nsw_cats[i].id, NULL);
+		if (k == HOLT_CANON_EXACT) exact++;
+		else if (k == HOLT_CANON_PARTIAL) partial++;
+		else unmapped++;
+	}
+	if (exact_out) *exact_out = exact;
+	if (partial_out) *partial_out = partial;
+	if (unmapped_out) *unmapped_out = unmapped;
 }

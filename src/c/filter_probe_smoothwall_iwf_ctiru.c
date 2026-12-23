@@ -3,6 +3,7 @@
  * (IWF cat 171 Child Abuse, CTIRU cat 207 Terrorism, and 24 categorydata.json IDs).
  */
 #include "filter_probe_smoothwall_iwf_ctiru.h"
+#include "holt/filter_category_vocab.h"
 #include "holt/filter_creds.h"
 #include "filter_probe_securly_non_cipa.h"
 
@@ -14,33 +15,7 @@
 #include <unistd.h>
 
 const char *holt_fp_smoothwall_cat_name(int cat_id) {
-	switch (cat_id) {
-	case 6:    return "Violence";
-	case 9:    return "Drugs";
-	case 11:   return "Adult Mixed Content";
-	case 13:   return "Gambling";
-	case 19:   return "Video Games";
-	case 23:   return "Academic Dishonesty";
-	case 26:   return "Nudity";
-	case 35:   return "Intolerance";
-	case 39:   return "Pornography";
-	case 41:   return "Sexuality";
-	case 111:  return "Gore";
-	case 114:  return "Alcohol and Tobacco";
-	case 171:  return "Child Abuse";
-	case 181:  return "Weapons";
-	case 182:  return "Hunting and Sporting";
-	case 194:  return "Intimate Apparel and Swimwear";
-	case 207:  return "Terrorism";
-	case 214:  return "Self Harm";
-	case 223:  return "Abortions";
-	case 227:  return "Criminal Activity";
-	case 231:  return "Fireworks";
-	case 528:  return "Inappropriate/Vulgar Search Terms";
-	case 747:  return "Marijuana";
-	case 1536: return "Unsafe AI Tools";
-	default:   return NULL;
-	}
+	return holt_canon_category_name(cat_id);
 }
 
 int holt_fp_smoothwall_json_contains_sha1(const char *buf, size_t len, const char sha1_hex[41]) {

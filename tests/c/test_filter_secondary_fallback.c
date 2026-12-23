@@ -1,7 +1,10 @@
 /*
  * tests/c/test_filter_secondary_fallback.c - Contract test for secondary lane fallback:
  *   1. Configured primary returning BLOCK is never overridden by secondary; source names primary.
- *   2. Configured primary returning ALLOW is never overridden by secondary; source names primary.
+ *   2a. Configured primary returning ALLOW is overridden when the local secondary blocklist HITS (BLOCK);
+ *       source names the secondary slug.
+ *   2b. Configured primary returning ALLOW is NOT overridden when the local secondary misses (ALLOW);
+ *       source keeps naming primary.
  *   3. Configured primary returning ERROR is never masked by secondary; source names primary.
  *   4. Configured primary returning UNKNOWN falls back to secondary; source names secondary slug.
  *   5. Unconfigured (dark) primary falls back to secondary; source names secondary slug.
@@ -87,7 +90,7 @@ int main(void) {
 		      strcmp(rep.results[0].source, "primary-mock") == 0,
 		      "primary BLOCK is not overridden by secondary and keeps primary source");
 
-		/* Case 2: Configured primary returning ALLOW is never overridden (even on CTIRU-blocked URL). */
+		/* Case 2a: Configured primary returning ALLOW IS overridden by a local CTIRU BLOCK hit. */
 		mock_primary_cfg cfg_allow = { HOLT_VERDICT_ALLOW, "Primary Policy Allow" };
 		CHECK(holt_filter_register_provider(eng, "netsupport", &ops, &cfg_allow) == 0,
 		      "register primary ALLOW mock");
@@ -97,9 +100,20 @@ int main(void) {
 		req.vendor_slug = "netsupport";
 		req.nocache = 1;
 		CHECK(holt_filter_check(eng, &req, &rep) == 0 && rep.result_count == 1u &&
+		      rep.results[0].verdict == HOLT_VERDICT_BLOCK &&
+		      strcmp(rep.results[0].source, "netsupport_ctiru") == 0,
+		      "local blocklist HIT overrides primary ALLOW and names secondary source");
+
+		/* Case 2b: Configured primary returning ALLOW is preserved when local CTIRU misses. */
+		memset(&req, 0, sizeof(req));
+		memset(&rep, 0, sizeof(rep));
+		req.url = "https://clean.example/";
+		req.vendor_slug = "netsupport";
+		req.nocache = 1;
+		CHECK(holt_filter_check(eng, &req, &rep) == 0 && rep.result_count == 1u &&
 		      rep.results[0].verdict == HOLT_VERDICT_ALLOW &&
 		      strcmp(rep.results[0].source, "primary-mock") == 0,
-		      "primary ALLOW is not overridden by secondary and keeps primary source");
+		      "local miss preserves primary ALLOW and keeps primary source");
 
 		/* Case 3: Configured primary returning ERROR is never masked by secondary. */
 		mock_primary_cfg cfg_err = { HOLT_VERDICT_ERROR, "Probe error: primary failed" };

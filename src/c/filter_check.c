@@ -1436,11 +1436,17 @@ static int eval_one_vendor(const engine_snapshot *snap, const holt_filter_vendor
 		}
 	}
 
-	/* Secondary fallback: runs when the primary slot is unconfigured, or when the primary
-	 * returned no real verdict (UNKNOWN). Primary BLOCK, ALLOW, or explicit ERROR is never
-	 * overridden. Sets out->source to the secondary slug so callers see which lane answered. */
-	if ((!resolved || out->verdict == HOLT_VERDICT_UNKNOWN) &&
+	/* Secondary / local-list precedence:
+	 *   - Primary BLOCK or explicit ERROR is never overridden by the secondary.
+	 *   - Primary ALLOW is checked against the secondary: a local blocklist HIT (BLOCK)
+	 *     overrides primary ALLOW with out->source set to the secondary slug, while a
+	 *     local miss (ALLOW/UNKNOWN) preserves the primary ALLOW and primary source.
+	 *   - Primary UNKNOWN or unconfigured falls back to the secondary for BLOCK/ALLOW/WARN
+	 *     with out->source set to the secondary slug.
+	 */
+	if ((!resolved || out->verdict == HOLT_VERDICT_UNKNOWN || out->verdict == HOLT_VERDICT_ALLOW) &&
 	    !g_in_crosscheck && snap->eng) {
+		const int primary_was_allow = (resolved && out->verdict == HOLT_VERDICT_ALLOW);
 		const char *sec_slug = NULL;
 		const holt_filter_provider_ops *sec_ops = NULL;
 		void *sec_ud = NULL;
@@ -1472,12 +1478,20 @@ static int eval_one_vendor(const engine_snapshot *snap, const holt_filter_vendor
 			g_in_crosscheck = 1;
 			int src = sec_ops->check(sec_ud, info, canonical_url, host, &sec_out);
 			g_in_crosscheck = 0;
-			if (src == 0 && (sec_out.verdict == HOLT_VERDICT_BLOCK ||
-			                 sec_out.verdict == HOLT_VERDICT_ALLOW ||
-			                 sec_out.verdict == HOLT_VERDICT_WARN)) {
-				*out = sec_out;
-				snprintf(out->source, sizeof(out->source), "%s", sec_slug);
-				resolved = 1;
+			if (src == 0) {
+				if (primary_was_allow) {
+					if (sec_out.verdict == HOLT_VERDICT_BLOCK) {
+						*out = sec_out;
+						snprintf(out->source, sizeof(out->source), "%s", sec_slug);
+						resolved = 1;
+					}
+				} else if (sec_out.verdict == HOLT_VERDICT_BLOCK ||
+				           sec_out.verdict == HOLT_VERDICT_ALLOW ||
+				           sec_out.verdict == HOLT_VERDICT_WARN) {
+					*out = sec_out;
+					snprintf(out->source, sizeof(out->source), "%s", sec_slug);
+					resolved = 1;
+				}
 			}
 		}
 	}

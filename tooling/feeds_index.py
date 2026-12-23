@@ -193,6 +193,51 @@ FEEDS: dict[str, dict] = {
         "url": "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=adblockplus&showintro=0&mimetype=plaintext",
         "note": "Yoyo adblock list.",
     },
+    "oisd-big": {
+        "label": "Advertising",
+        "url": "https://big.oisd.nl/domainswild",
+        "note": "OISD big domain blocklist (matches dnsbl-feeds prefix oisd).",
+    },
+    "ut1-adult": {
+        "label": "Pornography",
+        "url": "https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/adult/domains",
+        "note": "UT1 Toulouse Capitole blacklist: adult (matches ut1-toulouse prefix ut1-).",
+    },
+    "ut1-gambling": {
+        "label": "Gambling",
+        "url": "https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/gambling/domains",
+        "note": "UT1 Toulouse Capitole blacklist: gambling.",
+    },
+    "ut1-phishing": {
+        "label": "Phishing",
+        "url": "https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/phishing/domains",
+        "note": "UT1 Toulouse Capitole blacklist: phishing.",
+    },
+    "ut1-malware": {
+        "label": "Malware",
+        "url": "https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/malware/domains",
+        "note": "UT1 Toulouse Capitole blacklist: malware.",
+    },
+    "ut1-publicite": {
+        "label": "Advertising",
+        "url": "https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/publicite/domains",
+        "note": "UT1 Toulouse Capitole blacklist: advertising.",
+    },
+    "ut1-games": {
+        "label": "Games",
+        "url": "https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/games/domains",
+        "note": "UT1 Toulouse Capitole blacklist: games.",
+    },
+    "ut1-social_networks": {
+        "label": "Social Networks",
+        "url": "https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/social_networks/domains",
+        "note": "UT1 Toulouse Capitole blacklist: social networks.",
+    },
+    "ut1-hacking": {
+        "label": "Hacking",
+        "url": "https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/hacking/domains",
+        "note": "UT1 Toulouse Capitole blacklist: hacking.",
+    },
 }
 
 

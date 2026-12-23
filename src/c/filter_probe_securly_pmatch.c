@@ -120,6 +120,40 @@ static int ci_contains(const char *hay, const char *needle) {
 	return 0;
 }
 
+static int hex_nibble(unsigned char c) {
+	if (c >= '0' && c <= '9') return (int)(c - '0');
+	if (c >= 'a' && c <= 'f') return (int)(c - 'a') + 10;
+	if (c >= 'A' && c <= 'F') return (int)(c - 'A') + 10;
+	return -1;
+}
+
+static void url_decode_for_pmatch(const char *src, char *dst, size_t cap) {
+	if (!dst || cap == 0) return;
+	if (!src) {
+		dst[0] = '\0';
+		return;
+	}
+	size_t out = 0;
+	for (size_t i = 0; src[i] && out + 1u < cap; i++) {
+		if (src[i] == '+') {
+			dst[out++] = ' ';
+		} else if (src[i] == '%' && src[i + 1] && src[i + 2]) {
+			int hi = hex_nibble((unsigned char)src[i + 1]);
+			int lo = hex_nibble((unsigned char)src[i + 2]);
+			if (hi >= 0 && lo >= 0) {
+				unsigned char ch = (unsigned char)((hi << 4) | lo);
+				dst[out++] = (ch >= 0x20u && ch < 0x7fu) ? (char)ch : ' ';
+				i += 2;
+			} else {
+				dst[out++] = src[i];
+			}
+		} else {
+			dst[out++] = src[i];
+		}
+	}
+	dst[out] = '\0';
+}
+
 static int match_category_array(const char *json, size_t len, const char *cat_key,
                                 const char *text) {
 	char needle[64];
@@ -131,19 +165,52 @@ static int match_category_array(const char *json, size_t len, const char *cat_ke
 	if (!p) return 0;
 	p++;
 	while (p < end && *p != ']') {
-		while (p < end && *p != '"' && *p != ']') p++;
+		while (p < end && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n' || *p == ',')) p++;
 		if (p >= end || *p == ']') break;
-		p++;
-		const char *q = memchr(p, '"', (size_t)(end - p));
-		if (!q) break;
-		size_t plen = (size_t)(q - p);
-		if (plen >= 3u && plen < 128u) {
-			char phrase[128];
-			memcpy(phrase, p, plen);
-			phrase[plen] = '\0';
-			if (ci_contains(text, phrase)) return 1;
+		if (*p == '{') {
+			/* Real Securly pmatch.json element: {"Phrase":"...","Confidence":"...","Urgency":"..."}. */
+			const char *obj_end = memchr(p, '}', (size_t)(end - p));
+			if (!obj_end) break;
+			const char *pk = strstr(p, "\"Phrase\"");
+			if (pk && pk < obj_end) {
+				pk += 8;
+				const char *colon = memchr(pk, ':', (size_t)(obj_end - pk));
+				if (colon) {
+					const char *q1 = memchr(colon + 1, '"', (size_t)(obj_end - (colon + 1)));
+					if (q1) {
+						q1++;
+						const char *q2 = memchr(q1, '"', (size_t)(obj_end - q1));
+						if (q2) {
+							size_t plen = (size_t)(q2 - q1);
+							if (plen >= 3u && plen < 128u) {
+								char phrase[128];
+								memcpy(phrase, q1, plen);
+								phrase[plen] = '\0';
+								if (ci_contains(text, phrase)) return 1;
+							}
+						}
+					}
+				}
+			}
+			p = obj_end + 1;
+			continue;
 		}
-		p = q + 1;
+		if (*p == '"') {
+			/* Legacy flat string array element: "phrase". */
+			p++;
+			const char *q = memchr(p, '"', (size_t)(end - p));
+			if (!q) break;
+			size_t plen = (size_t)(q - p);
+			if (plen >= 3u && plen < 128u) {
+				char phrase[128];
+				memcpy(phrase, p, plen);
+				phrase[plen] = '\0';
+				if (ci_contains(text, phrase)) return 1;
+			}
+			p = q + 1;
+			continue;
+		}
+		p++;
 	}
 	return 0;
 }
@@ -222,7 +289,10 @@ int holt_fp_securly_pmatch_check(void *ud, const holt_filter_vendor_info *vendor
 	fclose(fp);
 	buf[got] = '\0';
 
-	const char *target = (canonical_url && canonical_url[0]) ? canonical_url : host;
+	const char *raw_target = (canonical_url && canonical_url[0]) ? canonical_url : host;
+	char decoded_target[2048];
+	url_decode_for_pmatch(raw_target, decoded_target, sizeof(decoded_target));
+	const char *target = decoded_target[0] ? decoded_target : raw_target;
 	char *plain = NULL;
 	size_t plain_len = 0;
 	int rc;
