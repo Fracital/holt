@@ -8,9 +8,11 @@
 #include "internal.h"
 
 #include <ctype.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 int holt_c_backend_v2_env_enabled(void) {
 	const char *v = getenv("HOLT_C_BACKEND_V2");
@@ -1252,6 +1254,284 @@ static int handle_discord_bridge_moderate(const holt_c_backend_v2_cfg *cfg,
 	return 1;
 }
 
+static int handle_discord_bridge_pin(const holt_c_backend_v2_cfg *cfg,
+                                     const holt_http_req *req,
+                                     holt_http_resp *resp,
+                                     const char *plat_id) {
+	if (holt_is_ip_banned(cfg->holt, req->client_ip) == 1) {
+		holt_http_resp_set_json(resp, 403, "{\"error\":\"banned\"}");
+		return 1;
+	}
+	if (strcmp(req->method, "POST") != 0) {
+		holt_http_resp_set_json(resp, 405, "{\"error\":\"Method not allowed\"}");
+		return 1;
+	}
+	const char *tok = bearer_from_req(req);
+	holt_principal p;
+	memset(&p, 0, sizeof(p));
+	if (!tok || holt_verify_session(cfg->holt, tok, &p) != 0 ||
+	    strcmp(p.platform_id, plat_id) != 0) {
+		holt_http_resp_set_json(resp, 401, "{\"error\":\"Sign in to chat.\"}");
+		return 1;
+	}
+	if (req->body_len > 16u * 1024u) {
+		holt_http_resp_set_json(resp, 413, "{\"error\":\"too large\"}");
+		return 1;
+	}
+	char body[16385] = { 0 };
+	if (req->body && req->body_len > 0) {
+		memcpy(body, req->body, req->body_len);
+		body[req->body_len] = '\0';
+	}
+	int64_t msg_id = 0;
+	if (holt_json_get_int64(body, "messageId", &msg_id) != 0 || msg_id <= 0) {
+		holt_http_resp_set_json(resp, 400, "{\"error\":\"Missing message.\"}");
+		return 1;
+	}
+	holt_http_resp_set_json(resp, 404, "{\"error\":\"Unknown Message\",\"code\":10008}");
+	return 1;
+}
+
+static int is_valid_role_id(const char *s) {
+	if (!s || !s[0]) return 0;
+	size_t n = strlen(s);
+	if (n < 5u || n > 25u) return 0;
+	for (size_t i = 0; i < n; i++) {
+		if (!isdigit((unsigned char)s[i])) return 0;
+	}
+	return 1;
+}
+
+static int handle_discord_bridge_role_members(const holt_c_backend_v2_cfg *cfg,
+                                              const holt_http_req *req,
+                                              holt_http_resp *resp) {
+	if (holt_is_ip_banned(cfg->holt, req->client_ip) == 1) {
+		holt_http_resp_set_json(resp, 403, "{\"error\":\"banned\"}");
+		return 1;
+	}
+	if (strcmp(req->method, "GET") != 0) {
+		holt_http_resp_set_json(resp, 405, "{\"error\":\"Method not allowed\"}");
+		return 1;
+	}
+	char chan_id[64] = { 0 };
+	char role_id[32] = { 0 };
+	if (!req->query ||
+	    holt_query_get_param(req->query, "channel", chan_id, sizeof(chan_id)) != 1 || !chan_id[0] ||
+	    holt_query_get_param(req->query, "role", role_id, sizeof(role_id)) != 1 ||
+	    !is_valid_role_id(role_id)) {
+		holt_http_resp_set_json(resp, 400, "{\"error\":\"Missing channel or role.\"}");
+		return 1;
+	}
+	holt_http_resp_set_json(resp, 404, "{\"error\":\"Unknown Role\",\"code\":10011}");
+	return 1;
+}
+
+static int handle_discord_bridge_posts(const holt_c_backend_v2_cfg *cfg,
+                                       const holt_http_req *req,
+                                       holt_http_resp *resp) {
+	if (holt_is_ip_banned(cfg->holt, req->client_ip) == 1) {
+		holt_http_resp_set_json(resp, 403, "{\"error\":\"banned\"}");
+		return 1;
+	}
+	if (strcmp(req->method, "GET") != 0) {
+		holt_http_resp_set_json(resp, 405, "{\"error\":\"Method not allowed\"}");
+		return 1;
+	}
+	char chan_id[64] = { 0 };
+	if (!req->query || holt_query_get_param(req->query, "channel", chan_id, sizeof(chan_id)) != 1 ||
+	    !chan_id[0]) {
+		holt_http_resp_set_json(resp, 400, "{\"error\":\"Missing channel.\"}");
+		return 1;
+	}
+	holt_http_resp_set_json(resp, 400, "{\"error\":\"Not a forum channel.\",\"code\":10003}");
+	return 1;
+}
+
+static int handle_discord_bridge_post_create(const holt_c_backend_v2_cfg *cfg,
+                                             const holt_http_req *req,
+                                             holt_http_resp *resp,
+                                             const char *plat_id) {
+	if (holt_is_ip_banned(cfg->holt, req->client_ip) == 1) {
+		holt_http_resp_set_json(resp, 403, "{\"error\":\"banned\"}");
+		return 1;
+	}
+	if (strcmp(req->method, "POST") != 0) {
+		holt_http_resp_set_json(resp, 405, "{\"error\":\"Method not allowed\"}");
+		return 1;
+	}
+	const char *tok = bearer_from_req(req);
+	holt_principal p;
+	memset(&p, 0, sizeof(p));
+	if (!tok || holt_verify_session(cfg->holt, tok, &p) != 0 ||
+	    strcmp(p.platform_id, plat_id) != 0) {
+		holt_http_resp_set_json(resp, 401, "{\"error\":\"Sign in to chat.\"}");
+		return 1;
+	}
+	if (req->body_len > 16u * 1024u) {
+		holt_http_resp_set_json(resp, 413, "{\"error\":\"too large\"}");
+		return 1;
+	}
+	char body[16385] = { 0 };
+	if (req->body && req->body_len > 0) {
+		memcpy(body, req->body, req->body_len);
+		body[req->body_len] = '\0';
+	}
+	char name[256] = { 0 };
+	if (holt_json_get_string(body, "name", name, sizeof(name)) != 0) {
+		holt_http_resp_set_json(resp, 400,
+		                        "{\"error\":\"A post title must be 1-100 characters.\",\"code\":50035}");
+		return 1;
+	}
+	const char *ns = name;
+	while (*ns == ' ' || *ns == '\t' || *ns == '\r' || *ns == '\n') ns++;
+	size_t nlen = strlen(ns);
+	while (nlen > 0 && (ns[nlen - 1u] == ' ' || ns[nlen - 1u] == '\t' ||
+	                    ns[nlen - 1u] == '\r' || ns[nlen - 1u] == '\n')) {
+		nlen--;
+	}
+	if (nlen == 0 || nlen > 100u) {
+		holt_http_resp_set_json(resp, 400,
+		                        "{\"error\":\"A post title must be 1-100 characters.\",\"code\":50035}");
+		return 1;
+	}
+	char content[4096] = { 0 };
+	if (holt_json_get_string(body, "content", content, sizeof(content)) == 0) {
+		const char *cs = content;
+		while (*cs == ' ' || *cs == '\t' || *cs == '\r' || *cs == '\n') cs++;
+		size_t clen = strlen(cs);
+		while (clen > 0 && (cs[clen - 1u] == ' ' || cs[clen - 1u] == '\t' ||
+		                    cs[clen - 1u] == '\r' || cs[clen - 1u] == '\n')) {
+			clen--;
+		}
+		if (clen > 2000u) {
+			holt_http_resp_set_json(resp, 400,
+			                        "{\"error\":\"A post message must be 2000 characters or fewer.\",\"code\":50035}");
+			return 1;
+		}
+	}
+	holt_http_resp_set_json(resp, 404, "{\"error\":\"Unknown channel.\",\"code\":10003}");
+	return 1;
+}
+
+static int handle_discord_bridge_post_moderate(const holt_c_backend_v2_cfg *cfg,
+                                               const holt_http_req *req,
+                                               holt_http_resp *resp,
+                                               const char *plat_id) {
+	if (holt_is_ip_banned(cfg->holt, req->client_ip) == 1) {
+		holt_http_resp_set_json(resp, 403, "{\"error\":\"banned\"}");
+		return 1;
+	}
+	if (strcmp(req->method, "POST") != 0) {
+		holt_http_resp_set_json(resp, 405, "{\"error\":\"Method not allowed\"}");
+		return 1;
+	}
+	const char *tok = bearer_from_req(req);
+	holt_principal p;
+	memset(&p, 0, sizeof(p));
+	if (!tok || holt_verify_session(cfg->holt, tok, &p) != 0 ||
+	    strcmp(p.platform_id, plat_id) != 0) {
+		holt_http_resp_set_json(resp, 401, "{\"error\":\"Sign in to chat.\"}");
+		return 1;
+	}
+	if (req->body_len > 16u * 1024u) {
+		holt_http_resp_set_json(resp, 413, "{\"error\":\"too large\"}");
+		return 1;
+	}
+	char body[16385] = { 0 };
+	if (req->body && req->body_len > 0) {
+		memcpy(body, req->body, req->body_len);
+		body[req->body_len] = '\0';
+	}
+	char action[32] = { 0 };
+	if (holt_json_get_string(body, "action", action, sizeof(action)) != 0 ||
+	    (strcmp(action, "lock") != 0 && strcmp(action, "unlock") != 0 &&
+	     strcmp(action, "pin") != 0 && strcmp(action, "unpin") != 0 &&
+	     strcmp(action, "archive") != 0 && strcmp(action, "unarchive") != 0 &&
+	     strcmp(action, "tags") != 0 && strcmp(action, "rename") != 0 &&
+	     strcmp(action, "delete") != 0)) {
+		holt_http_resp_set_json(resp, 400, "{\"error\":\"Unknown post action.\"}");
+		return 1;
+	}
+	holt_http_resp_set_json(resp, 404, "{\"error\":\"Unknown post.\",\"code\":10003}");
+	return 1;
+}
+
+static const char *dist_content_type_for_ext(const char *path) {
+	const char *dot = strrchr(path, '.');
+	if (!dot) return NULL;
+	if (strcasecmp(dot, ".js") == 0 || strcasecmp(dot, ".mjs") == 0) return "text/javascript; charset=utf-8";
+	if (strcasecmp(dot, ".css") == 0) return "text/css; charset=utf-8";
+	if (strcasecmp(dot, ".json") == 0) return "application/json; charset=utf-8";
+	if (strcasecmp(dot, ".wasm") == 0) return "application/wasm";
+	if (strcasecmp(dot, ".svg") == 0) return "image/svg+xml";
+	if (strcasecmp(dot, ".png") == 0) return "image/png";
+	if (strcasecmp(dot, ".webp") == 0) return "image/webp";
+	if (strcasecmp(dot, ".woff2") == 0) return "font/woff2";
+	if (strcasecmp(dot, ".bin") == 0) return "application/octet-stream";
+	return NULL;
+}
+
+/* Serve a compiled build artifact from cfg->dist_dir (migrated from holt-service.ts:291-308,458-473).
+ * Never serves index.html, never escapes dist_dir, preserves exact CONTENT_TYPES and Cache-Control. */
+static int try_serve_dist_file(const holt_c_backend_v2_cfg *cfg, const char *method,
+                               const char *rel_path, holt_http_resp *resp) {
+	if (!cfg->dist_dir || !cfg->dist_dir[0] || !rel_path || rel_path[0] != '/') return 0;
+	if (strcmp(method, "GET") != 0 && strcmp(method, "HEAD") != 0) return 0;
+	if (strstr(rel_path, "..") != NULL || strchr(rel_path, '\\') != NULL) return 0;
+
+	const char *base = strrchr(rel_path, '/');
+	if (!base || strcmp(base + 1, "index.html") == 0) return 0;
+
+	const char *ctype = dist_content_type_for_ext(rel_path);
+	if (!ctype) return 0;
+
+	char real_root[PATH_MAX];
+	if (!realpath(cfg->dist_dir, real_root)) return 0;
+	size_t rlen = strlen(real_root);
+
+	char cand[PATH_MAX];
+	if (snprintf(cand, sizeof(cand), "%s%s", real_root, rel_path) >= (int)sizeof(cand)) return 0;
+
+	char real_file[PATH_MAX];
+	if (!realpath(cand, real_file)) return 0;
+	if (strncmp(real_file, real_root, rlen) != 0 || real_file[rlen] != '/') return 0;
+
+	struct stat sb;
+	if (stat(real_file, &sb) != 0 || !S_ISREG(sb.st_mode) || sb.st_size < 0 ||
+	    sb.st_size > 16L * 1024L * 1024L) {
+		return 0;
+	}
+
+	const char *cache = (strncmp(rel_path, "/assets/", 8u) == 0)
+		? "public, max-age=31536000, immutable"
+		: "no-cache";
+	(void)holt_http_resp_set_header(resp, "Cache-Control", cache);
+	(void)holt_http_resp_set_header(resp, "X-Content-Type-Options", "nosniff");
+	resp->status = 200;
+	snprintf(resp->content_type, sizeof(resp->content_type), "%s", ctype);
+
+	if (strcmp(method, "HEAD") == 0) {
+		return 1;
+	}
+	FILE *fp = fopen(real_file, "rb");
+	if (!fp) return 0;
+	size_t fsz = (size_t)sb.st_size;
+	char *buf = (char *)malloc(fsz > 0 ? fsz : 1u);
+	if (!buf) {
+		fclose(fp);
+		return 0;
+	}
+	size_t got = (fsz > 0) ? fread(buf, 1u, fsz, fp) : 0u;
+	fclose(fp);
+	if (got != fsz) {
+		free(buf);
+		return 0;
+	}
+	holt_http_resp_set_body(resp, buf, fsz);
+	free(buf);
+	return 1;
+}
+
 int holt_c_backend_v2_handle_http(const holt_c_backend_v2_cfg *cfg,
                                   const holt_http_req *req,
                                   holt_http_resp *resp) {
@@ -1683,6 +1963,11 @@ int holt_c_backend_v2_handle_http(const holt_c_backend_v2_cfg *cfg,
 	int is_bridge_forward_route = (strcmp(rest, "/_holt/api/discord/bridge/forward") == 0);
 	int is_bridge_suppress_embeds_route = (strcmp(rest, "/_holt/api/discord/bridge/suppress-embeds") == 0);
 	int is_bridge_moderate_route = (strcmp(rest, "/_holt/api/discord/bridge/moderate") == 0);
+	int is_bridge_pin_route = (strcmp(rest, "/_holt/api/discord/bridge/pin") == 0);
+	int is_bridge_role_members_route = (strcmp(rest, "/_holt/api/discord/bridge/role-members") == 0);
+	int is_bridge_posts_route = (strcmp(rest, "/_holt/api/discord/bridge/posts") == 0);
+	int is_bridge_post_route = (strcmp(rest, "/_holt/api/discord/bridge/post") == 0);
+	int is_bridge_post_moderate_route = (strcmp(rest, "/_holt/api/discord/bridge/post-moderate") == 0);
 	int is_me_route = (strcmp(rest, "/_holt/me") == 0);
 	int is_session_route = (strcmp(rest, "/_holt/session") == 0);
 	int is_byod_status_route = (strcmp(rest, "/_holt/api/byod/status") == 0);
@@ -1715,6 +2000,11 @@ int holt_c_backend_v2_handle_http(const holt_c_backend_v2_cfg *cfg,
 	                    is_bridge_forward_route ||
 	                    is_bridge_suppress_embeds_route ||
 	                    is_bridge_moderate_route ||
+	                    is_bridge_pin_route ||
+	                    is_bridge_role_members_route ||
+	                    is_bridge_posts_route ||
+	                    is_bridge_post_route ||
+	                    is_bridge_post_moderate_route ||
 	                    is_me_route ||
 	                    is_session_route ||
 	                    is_byod_status_route ||
@@ -1729,7 +2019,16 @@ int holt_c_backend_v2_handle_http(const holt_c_backend_v2_cfg *cfg,
 	                    strcmp(rest, "/_holt/api/account/guild-folders") == 0 ||
 	                    strcmp(rest, "/_holt/api/auth/resend-verification") == 0 ||
 	                    strcmp(rest, "/_holt/api/avatars/me") == 0);
-	if (!is_own_route) return 0;
+	if (!is_own_route) {
+		if (cfg->dist_dir && cfg->dist_dir[0]) {
+			const char *lic = holt_http_req_header(req, "X-Holt-License");
+			if (holt_check_license(cfg->holt, plat_id, lic, NULL) == HOLT_LIC_OK &&
+			    try_serve_dist_file(cfg, method, rest, resp) == 1) {
+				return 1;
+			}
+		}
+		return 0;
+	}
 
 	/* Licensing gate always runs first. */
 	const char *lic = holt_http_req_header(req, "X-Holt-License");
@@ -1815,6 +2114,21 @@ int holt_c_backend_v2_handle_http(const holt_c_backend_v2_cfg *cfg,
 	}
 	if (is_bridge_moderate_route) {
 		return handle_discord_bridge_moderate(cfg, req, resp, plat_id);
+	}
+	if (is_bridge_pin_route) {
+		return handle_discord_bridge_pin(cfg, req, resp, plat_id);
+	}
+	if (is_bridge_role_members_route) {
+		return handle_discord_bridge_role_members(cfg, req, resp);
+	}
+	if (is_bridge_posts_route) {
+		return handle_discord_bridge_posts(cfg, req, resp);
+	}
+	if (is_bridge_post_route) {
+		return handle_discord_bridge_post_create(cfg, req, resp, plat_id);
+	}
+	if (is_bridge_post_moderate_route) {
+		return handle_discord_bridge_post_moderate(cfg, req, resp, plat_id);
 	}
 
 	/* Endpoint 3: GET /<platform>/_holt/api/byod/status (licensed, X-Holt: 1 gated). */

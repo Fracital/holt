@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -1734,6 +1735,139 @@ static void test_slice8_internal_account_and_onboarding_routes(void) {
 	      strstr((const char *)resp.body, "Unknown channel.") != NULL,
 	      "POST bridge/moderate unknown channel -> 404");
 	holt_http_resp_free(&resp);
+
+	/* Slice 18: pin, role-members, posts, post, post-moderate, and static distFile */
+	req.path = "/fracital/_holt/api/discord/bridge/pin";
+	const char *ok_pin = "{\"messageId\":42,\"pinned\":true}";
+	req.body = (const uint8_t *)ok_pin;
+	req.body_len = strlen(ok_pin);
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 404 &&
+	      strstr((const char *)resp.body, "Unknown Message") != NULL,
+	      "POST bridge/pin unknown message -> 404 Unknown Message");
+	holt_http_resp_free(&resp);
+
+	memset(&req, 0, sizeof(req));
+	req.method = "GET";
+	req.path = "/fracital/_holt/api/discord/bridge/role-members";
+	req.query = "channel=123456789012345678&role=99999";
+	req.headers = lic_hdr;
+	req.header_count = 1;
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 404 &&
+	      strstr((const char *)resp.body, "Unknown Role") != NULL &&
+	      strstr((const char *)resp.body, "10011") != NULL,
+	      "GET bridge/role-members unknown role -> 404 code 10011");
+	holt_http_resp_free(&resp);
+
+	req.path = "/fracital/_holt/api/discord/bridge/posts";
+	req.query = "channel=123456789012345678";
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 400 &&
+	      strstr((const char *)resp.body, "Not a forum channel.") != NULL,
+	      "GET bridge/posts non-forum channel -> 400");
+	holt_http_resp_free(&resp);
+
+	req.method = "POST";
+	req.path = "/fracital/_holt/api/discord/bridge/post";
+	req.query = NULL;
+	req.headers = lic_auth;
+	req.header_count = 2;
+	const char *bad_post = "{\"channelId\":\"123456789012345678\",\"name\":\"\"}";
+	req.body = (const uint8_t *)bad_post;
+	req.body_len = strlen(bad_post);
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 400 &&
+	      strstr((const char *)resp.body, "A post title must be 1-100 characters.") != NULL,
+	      "POST bridge/post empty title -> 400 code 50035");
+	holt_http_resp_free(&resp);
+
+	const char *ok_post = "{\"channelId\":\"123456789012345678\",\"name\":\"Hello\",\"content\":\"Body\"}";
+	req.body = (const uint8_t *)ok_post;
+	req.body_len = strlen(ok_post);
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 404 &&
+	      strstr((const char *)resp.body, "Unknown channel.") != NULL,
+	      "POST bridge/post unknown channel -> 404");
+	holt_http_resp_free(&resp);
+
+	req.path = "/fracital/_holt/api/discord/bridge/post-moderate";
+	const char *bad_pm = "{\"action\":\"nope\",\"postId\":\"123456789012345678\"}";
+	req.body = (const uint8_t *)bad_pm;
+	req.body_len = strlen(bad_pm);
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 400 &&
+	      strstr((const char *)resp.body, "Unknown post action.") != NULL,
+	      "POST bridge/post-moderate invalid action -> 400");
+	holt_http_resp_free(&resp);
+
+	const char *ok_pm = "{\"action\":\"lock\",\"postId\":\"123456789012345678\"}";
+	req.body = (const uint8_t *)ok_pm;
+	req.body_len = strlen(ok_pm);
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 404 &&
+	      strstr((const char *)resp.body, "Unknown post.") != NULL,
+	      "POST bridge/post-moderate unknown post -> 404");
+	holt_http_resp_free(&resp);
+
+	/* Static distFile serving: assets immutable, non-assets no-cache, index.html blocked, traversal blocked */
+	char dist_tmp[128], assets_dir[160], js_path[192], idx_path[192], json_path[192];
+	snprintf(dist_tmp, sizeof(dist_tmp), "/tmp/holt_dist_test_%d", (int)getpid());
+	snprintf(assets_dir, sizeof(assets_dir), "%s/assets", dist_tmp);
+	snprintf(js_path, sizeof(js_path), "%s/app-abc123.js", assets_dir);
+	snprintf(idx_path, sizeof(idx_path), "%s/index.html", dist_tmp);
+	snprintf(json_path, sizeof(json_path), "%s/manifest.json", dist_tmp);
+	(void)mkdir(dist_tmp, 0755);
+	(void)mkdir(assets_dir, 0755);
+	FILE *dfp = fopen(js_path, "wb");
+	if (dfp) { fprintf(dfp, "console.log(1);\n"); fclose(dfp); }
+	dfp = fopen(idx_path, "wb");
+	if (dfp) { fprintf(dfp, "<html></html>"); fclose(dfp); }
+	dfp = fopen(json_path, "wb");
+	if (dfp) { fprintf(dfp, "{\"ok\":true}"); fclose(dfp); }
+	v2.dist_dir = dist_tmp;
+
+	memset(&req, 0, sizeof(req));
+	req.method = "GET";
+	req.path = "/fracital/assets/app-abc123.js";
+	req.headers = lic_hdr;
+	req.header_count = 1;
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 200 &&
+	      strcmp(resp.content_type, "text/javascript; charset=utf-8") == 0 &&
+	      resp_header_val(&resp, "Cache-Control") != NULL &&
+	      strcmp(resp_header_val(&resp, "Cache-Control"), "public, max-age=31536000, immutable") == 0 &&
+	      strstr((const char *)resp.body, "console.log(1)") != NULL,
+	      "distFile /assets/*.js -> 200 text/javascript immutable");
+	holt_http_resp_free(&resp);
+
+	req.path = "/fracital/manifest.json";
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 200 &&
+	      strcmp(resp.content_type, "application/json; charset=utf-8") == 0 &&
+	      resp_header_val(&resp, "Cache-Control") != NULL &&
+	      strcmp(resp_header_val(&resp, "Cache-Control"), "no-cache") == 0,
+	      "distFile /manifest.json -> 200 application/json no-cache");
+	holt_http_resp_free(&resp);
+
+	req.path = "/fracital/index.html";
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 0,
+	      "distFile never serves index.html");
+	holt_http_resp_free(&resp);
+
+	req.path = "/fracital/../etc/passwd";
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 0,
+	      "distFile blocks path traversal");
+	holt_http_resp_free(&resp);
+
+	v2.dist_dir = NULL;
+	unlink(js_path);
+	unlink(idx_path);
+	unlink(json_path);
+	rmdir(assets_dir);
+	rmdir(dist_tmp);
 
 	holt_shm_close(shm);
 	holt_free(h);

@@ -22,6 +22,7 @@ typedef struct holt_c_backend_v2_cfg {
 	const char *embed_html;    /* Optional preloaded main/dist/index.html bytes */
 	size_t embed_html_len;
 	const char *public_origin; /* Optional public origin for 308 redirect Location (e.g. https://holt.example) */
+	const char *dist_dir;      /* Optional main/dist directory for static distFile serving */
 } holt_c_backend_v2_cfg;
 
 /* Return 1 if HOLT_C_BACKEND_V2=1 is set in the environment, else 0. */
@@ -100,6 +101,12 @@ int holt_c_backend_v2_principal_from_user_state(const char *platform_id,
  *   POST /<platform>/_holt/api/discord/bridge/forward
  *   POST /<platform>/_holt/api/discord/bridge/suppress-embeds
  *   POST /<platform>/_holt/api/discord/bridge/moderate
+ *   POST /<platform>/_holt/api/discord/bridge/pin
+ *   GET  /<platform>/_holt/api/discord/bridge/role-members
+ *   GET  /<platform>/_holt/api/discord/bridge/posts
+ *   POST /<platform>/_holt/api/discord/bridge/post
+ *   POST /<platform>/_holt/api/discord/bridge/post-moderate
+ *   GET/HEAD /<path> and /<platform>/<path> (static distFile serving when dist_dir is set)
  *   GET  /<platform>/_holt/me
  *   POST /<platform>/_holt/session
  *   GET  /<platform>/_holt/api/auth/me
