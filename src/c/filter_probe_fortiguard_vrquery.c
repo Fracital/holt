@@ -9,6 +9,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef HOLT_HAVE_CURL
+#include <curl/curl.h>
+#endif
+
 static int valid_yt_id(const char *vid) {
 	if (!vid || !vid[0]) return 0;
 	size_t n = 0;
@@ -123,6 +127,48 @@ int holt_fp_fortiguard_vrquery_parse_response(const char *body, size_t len,
 	return 0;
 }
 
+static int vr_extract_yt_id(const char *canonical_url, char *vid_out, size_t cap) {
+	if (!canonical_url || !vid_out || cap < 8u) return -1;
+	const char *p = strstr(canonical_url, "youtube.com/watch");
+	if (p) {
+		const char *v = strstr(p, "?v=");
+		if (!v) v = strstr(p, "&v=");
+		if (!v) return -1;
+		p = v + 3;
+	} else {
+		p = strstr(canonical_url, "youtu.be/");
+		if (!p) return -1;
+		p += 9;
+	}
+	size_t n = 0;
+	while (p[n] && p[n] != '&' && p[n] != '?' && p[n] != '#' && p[n] != '/' && n + 1u < cap) {
+		vid_out[n] = p[n];
+		n++;
+	}
+	vid_out[n] = '\0';
+	return valid_yt_id(vid_out) ? 0 : -1;
+}
+
+#ifdef HOLT_HAVE_CURL
+typedef struct vr_resp_buf {
+	char data[4096];
+	size_t len;
+} vr_resp_buf;
+
+static size_t vr_write_cb(char *ptr, size_t size, size_t nmemb, void *userdata) {
+	vr_resp_buf *rb = (vr_resp_buf *)userdata;
+	size_t total = size * nmemb;
+	size_t avail = (rb->len < sizeof(rb->data) - 1u) ? (sizeof(rb->data) - 1u - rb->len) : 0u;
+	size_t copy = total < avail ? total : avail;
+	if (copy > 0) {
+		memcpy(rb->data + rb->len, ptr, copy);
+		rb->len += copy;
+		rb->data[rb->len] = '\0';
+	}
+	return total;
+}
+#endif
+
 int holt_fp_fortiguard_vrquery_check(void *ud, const holt_filter_vendor_info *vendor,
                                      const char *canonical_url, const char *host,
                                      holt_filter_result *out) {
@@ -131,14 +177,51 @@ int holt_fp_fortiguard_vrquery_check(void *ud, const holt_filter_vendor_info *ve
 	(void)host;
 	if (!out) return -1;
 	snprintf(out->source, sizeof(out->source), "%s", HOLT_FORTIGUARD_VRQUERY_SOURCE);
-	if (!canonical_url || strstr(canonical_url, "youtube.com/watch?v=") == NULL) {
+	char vid[40] = { 0 };
+	if (vr_extract_yt_id(canonical_url, vid, sizeof(vid)) != 0) {
 		out->verdict = HOLT_VERDICT_UNKNOWN;
 		snprintf(out->category, sizeof(out->category), "Requires YouTube video URL");
 		return 0;
 	}
-	out->verdict = HOLT_VERDICT_UNKNOWN;
-	snprintf(out->category, sizeof(out->category), "FortiGuard vrquery requires live client key");
-	return 0;
+#ifdef HOLT_HAVE_CURL
+	const char *cltkey = holt_cred_get("HOLT_FORTIGUARD_VRQUERY_KEY");
+	char url[512];
+	if (holt_fp_fortiguard_vrquery_build_url(vid, cltkey ? cltkey : "", url, sizeof(url)) != 0) {
+		out->verdict = HOLT_VERDICT_ERROR;
+		snprintf(out->category, sizeof(out->category), "Probe error: FortiGuard vrquery URL build");
+		return -1;
+	}
+	CURL *curl = curl_easy_init();
+	if (!curl) {
+		out->verdict = HOLT_VERDICT_ERROR;
+		snprintf(out->category, sizeof(out->category), "Probe error: curl init");
+		return -1;
+	}
+	vr_resp_buf rb;
+	rb.len = 0;
+	rb.data[0] = '\0';
+	curl_easy_setopt(curl, CURLOPT_URL, url);
+	curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, vr_write_cb);
+	curl_easy_setopt(curl, CURLOPT_WRITEDATA, &rb);
+	curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, 3000L);
+	curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, 5000L);
+	curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+	curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
+	CURLcode rc = curl_easy_perform(curl);
+	long status = 0;
+	if (rc == CURLE_OK) curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
+	curl_easy_cleanup(curl);
+	if (rc != CURLE_OK || status != 200 || rb.len == 0) {
+		out->verdict = HOLT_VERDICT_ERROR;
+		snprintf(out->category, sizeof(out->category), "Probe error: FortiGuard vrquery HTTP %ld", status);
+		return -1;
+	}
+	return holt_fp_fortiguard_vrquery_parse_response(rb.data, rb.len, out);
+#else
+	out->verdict = HOLT_VERDICT_ERROR;
+	snprintf(out->category, sizeof(out->category), "Probe error: libcurl not enabled");
+	return -1;
+#endif
 }
 
 int holt_fp_fortiguard_vrquery_register(holt_filter_engine *eng) {
