@@ -15,17 +15,30 @@
 #include <stdlib.h>
 #include <string.h>
 
+#define HOLT_ROOM_REPLAY_CAP 64u
+
 typedef struct room_member {
 	holt_ws_conn *conn;
 	char principal_key[164];
 	char client_ip[64];
+	int authenticated;
+	char sub_guild[64];
+	char sub_channel[64];
 } room_member;
+
+typedef struct room_replay_ev {
+	uint64_t seq;
+	char json[1024];
+} room_replay_ev;
 
 typedef struct holt_room {
 	char id[64];
 	room_member members[HOLT_MAX_ROOM_MEMBERS];
 	size_t member_count;
 	uint64_t seq;
+	room_replay_ev replay[HOLT_ROOM_REPLAY_CAP];
+	size_t replay_head;
+	size_t replay_count;
 } holt_room;
 
 struct holt_room_mgr {
@@ -108,6 +121,7 @@ int holt_room_on_ws(holt_ctx *h, holt_room_mgr *m, const char *room_id,
 		}
 
 		char key[164];
+		int authed = 0;
 		holt_principal p;
 		if (conn->bearer_token && conn->bearer_token[0]) {
 			if (holt_verify_session(h, conn->bearer_token, &p) != 0 ||
@@ -116,6 +130,7 @@ int holt_room_on_ws(holt_ctx *h, holt_room_mgr *m, const char *room_id,
 				return 1;
 			}
 			snprintf(key, sizeof(key), "%s", p.key);
+			authed = 1;
 		} else {
 			snprintf(key, sizeof(key), "guest:%s",
 			         (conn->client_ip && *conn->client_ip) ? conn->client_ip : "unknown");
@@ -146,6 +161,9 @@ int holt_room_on_ws(holt_ctx *h, holt_room_mgr *m, const char *room_id,
 			mem = &rm->members[rm->member_count++];
 		}
 		mem->conn = conn;
+		mem->authenticated = authed;
+		mem->sub_guild[0] = '\0';
+		mem->sub_channel[0] = '\0';
 		snprintf(mem->principal_key, sizeof(mem->principal_key), "%s", key);
 		snprintf(mem->client_ip, sizeof(mem->client_ip), "%s",
 		         (conn->client_ip && *conn->client_ip) ? conn->client_ip : "");
@@ -201,6 +219,8 @@ int holt_room_on_ws(holt_ctx *h, holt_room_mgr *m, const char *room_id,
 	}
 
 	if (frame->opcode == HOLT_WS_CLOSE) {
+		holt_ws_conn *remaining[HOLT_MAX_ROOM_MEMBERS];
+		size_t rem_count = 0;
 		pthread_mutex_lock(&m->mu);
 		holt_room *rm = room_find_locked(m, room_id);
 		if (rm) {
@@ -211,9 +231,26 @@ int holt_room_on_ws(holt_ctx *h, holt_room_mgr *m, const char *room_id,
 					break;
 				}
 			}
-			// Keep room entry (and its monotonic seq) when member_count reaches 0.
+			if (is_rt_stream) {
+				for (size_t i = 0; i < rm->member_count; i++) {
+					if (rm->members[i].conn && rm->members[i].conn->send) {
+						remaining[rem_count++] = rm->members[i].conn;
+					}
+				}
+			}
+			// Keep room entry (and its monotonic seq/replay) when member_count reaches 0.
 		}
 		pthread_mutex_unlock(&m->mu);
+		if (is_rt_stream && rem_count > 0) {
+			char pres[96];
+			int pn = snprintf(pres, sizeof(pres), "{\"type\":\"presence\",\"online\":%zu}", rem_count);
+			if (pn > 0) {
+				size_t pl = (size_t)pn < sizeof(pres) ? (size_t)pn : sizeof(pres) - 1u;
+				for (size_t i = 0; i < rem_count; i++) {
+					remaining[i]->send(remaining[i], HOLT_WS_TEXT, (const uint8_t *)pres, pl);
+				}
+			}
+		}
 		return 1;
 	}
 
@@ -227,21 +264,56 @@ int holt_room_on_ws(holt_ctx *h, holt_room_mgr *m, const char *room_id,
 				body[copy] = '\0';
 				char cmd_type[32];
 				if (holt_json_get_string(body, "type", cmd_type, sizeof(cmd_type)) == 0) {
-					if (strcmp(cmd_type, "resync") == 0) {
-						const char *rep = "{\"type\":\"replay\",\"events\":[]}";
-						conn->send(conn, HOLT_WS_TEXT, (const uint8_t *)rep, strlen(rep));
-					} else if (strcmp(cmd_type, "bridge.resync") == 0) {
-						pthread_mutex_lock(&m->mu);
-						holt_room *rm = room_find_locked(m, room_id);
-						uint64_t seq = rm ? rm->seq : 0;
-						pthread_mutex_unlock(&m->mu);
-						char ack[128];
-						int n = snprintf(ack, sizeof(ack),
-						                 "{\"type\":\"bridge.sync\",\"seq\":%llu}",
-						                 (unsigned long long)seq);
-						if (n > 0) {
-							size_t slen = (size_t)n < sizeof(ack) ? (size_t)n : sizeof(ack) - 1u;
-							conn->send(conn, HOLT_WS_TEXT, (const uint8_t *)ack, slen);
+					if (strcmp(cmd_type, "resync") == 0 || strcmp(cmd_type, "bridge.resync") == 0) {
+						int is_bridge = (strcmp(cmd_type, "bridge.resync") == 0);
+						int64_t after_seq = 0;
+						int has_after = (holt_json_get_int64(body, "afterSeq", &after_seq) == 0);
+						if (is_bridge && (!has_after || after_seq <= 0)) {
+							pthread_mutex_lock(&m->mu);
+							holt_room *rm = room_find_locked(m, room_id);
+							uint64_t seq = rm ? rm->seq : 0;
+							pthread_mutex_unlock(&m->mu);
+							char ack[128];
+							int n = snprintf(ack, sizeof(ack),
+							                 "{\"type\":\"bridge.sync\",\"seq\":%llu}",
+							                 (unsigned long long)seq);
+							if (n > 0) {
+								size_t slen = (size_t)n < sizeof(ack) ? (size_t)n : sizeof(ack) - 1u;
+								conn->send(conn, HOLT_WS_TEXT, (const uint8_t *)ack, slen);
+							}
+						} else {
+							char out_buf[16384];
+							size_t pos = 0;
+							int n = snprintf(out_buf, sizeof(out_buf), "{\"type\":\"%s\",\"events\":[",
+							                 is_bridge ? "bridge.replay" : "replay");
+							if (n > 0 && (size_t)n < sizeof(out_buf)) pos = (size_t)n;
+							int first = 1;
+							if (has_after && after_seq >= 0) {
+								pthread_mutex_lock(&m->mu);
+								holt_room *rm = room_find_locked(m, room_id);
+								if (rm && rm->replay_count > 0) {
+									size_t start = (rm->replay_head + HOLT_ROOM_REPLAY_CAP - rm->replay_count) %
+									               HOLT_ROOM_REPLAY_CAP;
+									for (size_t i = 0; i < rm->replay_count; i++) {
+										const room_replay_ev *ev =
+										    &rm->replay[(start + i) % HOLT_ROOM_REPLAY_CAP];
+										if (ev->seq <= (uint64_t)after_seq) continue;
+										size_t elen = strlen(ev->json);
+										if (pos + elen + 4u >= sizeof(out_buf)) break;
+										if (!first) out_buf[pos++] = ',';
+										memcpy(out_buf + pos, ev->json, elen);
+										pos += elen;
+										first = 0;
+									}
+								}
+								pthread_mutex_unlock(&m->mu);
+							}
+							if (pos + 2u < sizeof(out_buf)) {
+								out_buf[pos++] = ']';
+								out_buf[pos++] = '}';
+								out_buf[pos] = '\0';
+								conn->send(conn, HOLT_WS_TEXT, (const uint8_t *)out_buf, pos);
+							}
 						}
 					} else if (strcmp(cmd_type, "activity") == 0) {
 						pthread_mutex_lock(&m->mu);
@@ -269,6 +341,7 @@ int holt_room_on_ws(holt_ctx *h, holt_room_mgr *m, const char *room_id,
 						if (rm) {
 							for (size_t i = 0; i < rm->member_count; i++) {
 								if (rm->members[i].conn == conn) {
+									rm->members[i].authenticated = 1;
 									snprintf(rm->members[i].principal_key,
 									         sizeof(rm->members[i].principal_key), "%s", p.key);
 									break;
@@ -288,18 +361,40 @@ int holt_room_on_ws(holt_ctx *h, holt_room_mgr *m, const char *room_id,
 					} else if (strcmp(cmd_type, "subscribe") == 0) {
 						char guild[64] = { 0 };
 						char chan[64] = { 0 };
+						char plat[64] = { 0 };
 						(void)holt_json_get_string(body, "guild", guild, sizeof(guild));
 						(void)holt_json_get_string(body, "channel", chan, sizeof(chan));
-						char g_esc[140], c_esc[140];
-						holt_json_escape(guild, g_esc, sizeof(g_esc));
-						holt_json_escape(chan, c_esc, sizeof(c_esc));
-						char ack[360];
-						int n = snprintf(ack, sizeof(ack),
-						                 "{\"type\":\"subscribed\",\"guild\":\"%s\",\"channel\":\"%s\"}",
-						                 g_esc, c_esc);
-						if (n > 0) {
-							size_t slen = (size_t)n < sizeof(ack) ? (size_t)n : sizeof(ack) - 1u;
-							conn->send(conn, HOLT_WS_TEXT, (const uint8_t *)ack, slen);
+						int has_plat = (holt_json_get_string(body, "platform", plat, sizeof(plat)) == 0 && plat[0]);
+						int ok = 0;
+						pthread_mutex_lock(&m->mu);
+						holt_room *rm = room_find_locked(m, room_id);
+						if (rm && guild[0] && chan[0] &&
+						    (!has_plat || !expected_platform || strcmp(plat, expected_platform) == 0)) {
+							for (size_t i = 0; i < rm->member_count; i++) {
+								if (rm->members[i].conn == conn && rm->members[i].authenticated) {
+									snprintf(rm->members[i].sub_guild, sizeof(rm->members[i].sub_guild), "%s", guild);
+									snprintf(rm->members[i].sub_channel, sizeof(rm->members[i].sub_channel), "%s", chan);
+									ok = 1;
+									break;
+								}
+							}
+						}
+						pthread_mutex_unlock(&m->mu);
+						if (!ok) {
+							const char *err = "{\"type\":\"error\",\"code\":4003,\"error\":\"forbidden\"}";
+							conn->send(conn, HOLT_WS_TEXT, (const uint8_t *)err, strlen(err));
+						} else {
+							char g_esc[140], c_esc[140];
+							holt_json_escape(guild, g_esc, sizeof(g_esc));
+							holt_json_escape(chan, c_esc, sizeof(c_esc));
+							char ack[360];
+							int n = snprintf(ack, sizeof(ack),
+							                 "{\"type\":\"subscribed\",\"guild\":\"%s\",\"channel\":\"%s\"}",
+							                 g_esc, c_esc);
+							if (n > 0) {
+								size_t slen = (size_t)n < sizeof(ack) ? (size_t)n : sizeof(ack) - 1u;
+								conn->send(conn, HOLT_WS_TEXT, (const uint8_t *)ack, slen);
+							}
 						}
 					}
 				}
@@ -351,11 +446,22 @@ int holt_room_publish_event(holt_ctx *h, holt_room_mgr *m, const char *room_id,
 	size_t target_count = 0;
 	uint64_t seq = 0;
 
+	char type_esc[128];
+	holt_json_escape(event_type, type_esc, sizeof(type_esc));
+
 	pthread_mutex_lock(&m->mu);
 	holt_room *rm = room_get_or_create_locked(m, room_id);
 	if (rm) {
 		rm->seq++;
 		seq = rm->seq;
+		/* Append event object to per-room replay ring buffer so resync/bridge.resync returns it. */
+		room_replay_ev *slot = &rm->replay[rm->replay_head];
+		slot->seq = seq;
+		snprintf(slot->json, sizeof(slot->json),
+		         "{\"seq\":%llu,\"type\":\"%s\",\"payload\":%s}",
+		         (unsigned long long)seq, type_esc, pl);
+		rm->replay_head = (rm->replay_head + 1u) % HOLT_ROOM_REPLAY_CAP;
+		if (rm->replay_count < HOLT_ROOM_REPLAY_CAP) rm->replay_count++;
 		for (size_t i = 0; i < rm->member_count; i++) {
 			if (rm->members[i].conn && rm->members[i].conn->send) {
 				targets[target_count++] = rm->members[i].conn;
@@ -364,8 +470,6 @@ int holt_room_publish_event(holt_ctx *h, holt_room_mgr *m, const char *room_id,
 	}
 	pthread_mutex_unlock(&m->mu);
 
-	char type_esc[128];
-	holt_json_escape(event_type, type_esc, sizeof(type_esc));
 	size_t frame_cap = strlen(type_esc) + strlen(pl) + 96u;
 	char *frame = malloc(frame_cap);
 	if (!frame) return -1;

@@ -317,13 +317,73 @@ static void test_http_ws_and_shared_pool_teardown(void) {
 	};
 	CHECK_EQ(app.on_ws(app.module_state, &rt1, &f_open), 1);
 	CHECK_EQ(app.on_ws(app.module_state, &rt2, &f_open), 1);
+	CHECK(strstr(r2.last_msg, "\"members\":2") != NULL, "2 members in bridge.sync");
 	int r2_before = r2.sent_count;
 	const char *spoof = "{\"type\":\"event\",\"forged\":true}";
 	holt_ws_frame f_spoof = { .opcode = HOLT_WS_TEXT, .data = (const uint8_t *)spoof, .len = strlen(spoof) };
 	CHECK_EQ(app.on_ws(app.module_state, &rt1, &f_spoof), 1);
 	CHECK_EQ(r2.sent_count, r2_before);
-	CHECK_EQ(app.on_ws(app.module_state, &rt1, &f_close), 1);
+
+	// 5b. Replay proof: publish 2 events, then bridge.resync afterSeq=1 must return seq 2 message_create.
+	CHECK_EQ(holt_room_publish_event(h, h->rooms, "systemya", "message_create", "{\"id\":\"m1\"}"), 2);
+	CHECK_EQ(holt_room_publish_event(h, h->rooms, "systemya", "message_create", "{\"id\":\"m2\"}"), 2);
+	const char *resync_cmd = "{\"type\":\"bridge.resync\",\"afterSeq\":1}";
+	holt_ws_frame f_resync = { .opcode = HOLT_WS_TEXT, .data = (const uint8_t *)resync_cmd, .len = strlen(resync_cmd) };
+	CHECK_EQ(app.on_ws(app.module_state, &rt1, &f_resync), 1);
+	CHECK(strstr(r1.last_msg, "\"type\":\"bridge.replay\"") != NULL, "bridge.replay returned");
+	CHECK(strstr(r1.last_msg, "\"id\":\"m2\"") != NULL, "replayed m2 event");
+	CHECK(strstr(r1.last_msg, "\"id\":\"m1\"") == NULL, "did not replay seq <= afterSeq");
+
+	// 5c. Presence decrement proof: closing rt2 broadcasts presence online:1 to rt1.
 	CHECK_EQ(app.on_ws(app.module_state, &rt2, &f_close), 1);
+	CHECK_STR(r1.last_msg, "{\"type\":\"presence\",\"online\":1}");
+
+	// 5d. Auth & subscribe proof: guest subscribe refused (4003), bad auth closes 4001, good auth allows subscribe.
+	const char *sub_cmd = "{\"type\":\"subscribe\",\"guild\":\"g1\",\"channel\":\"c1\"}";
+	holt_ws_frame f_sub = { .opcode = HOLT_WS_TEXT, .data = (const uint8_t *)sub_cmd, .len = strlen(sub_cmd) };
+	CHECK_EQ(app.on_ws(app.module_state, &rt1, &f_sub), 1);
+	CHECK(strstr(r1.last_msg, "\"code\":4003") != NULL, "unauthenticated subscribe rejected 4003");
+
+	ws_sink rbad;
+	memset(&rbad, 0, sizeof(rbad));
+	holt_ws_conn rt_bad = {
+		.conn_id = 12,
+		.path = "/systemya/_holt/api/rt",
+		.client_ip = "198.51.100.3",
+		.license_hdr = sys_lic,
+		.send = sink_send,
+		.close = sink_close,
+		.transport_ud = &rbad,
+	};
+	CHECK_EQ(app.on_ws(app.module_state, &rt_bad, &f_open), 1);
+	const char *bad_auth = "{\"type\":\"auth\",\"token\":\"bogus.jwt.token\"}";
+	holt_ws_frame f_bad_auth = { .opcode = HOLT_WS_TEXT, .data = (const uint8_t *)bad_auth, .len = strlen(bad_auth) };
+	CHECK_EQ(app.on_ws(app.module_state, &rt_bad, &f_bad_auth), 1);
+	CHECK_EQ(rbad.closed, 1);
+	CHECK_EQ(rbad.close_code, 4001);
+	CHECK_EQ(app.on_ws(app.module_state, &rt_bad, &f_close), 1);
+
+	holt_principal sp;
+	memset(&sp, 0, sizeof(sp));
+	snprintf(sp.key, sizeof(sp.key), "systemya:u1");
+	snprintf(sp.platform_id, sizeof(sp.platform_id), "systemya");
+	snprintf(sp.name, sizeof(sp.name), "alice");
+	char sess_tok[400] = { 0 };
+	CHECK_EQ(holt_issue_session(h, &sp, 300u, sess_tok, sizeof(sess_tok)), 0);
+	char good_auth[512];
+	snprintf(good_auth, sizeof(good_auth), "{\"type\":\"auth\",\"token\":\"%s\"}", sess_tok);
+	holt_ws_frame f_good_auth = { .opcode = HOLT_WS_TEXT, .data = (const uint8_t *)good_auth, .len = strlen(good_auth) };
+	CHECK_EQ(app.on_ws(app.module_state, &rt1, &f_good_auth), 1);
+	CHECK_EQ(r1.closed, 0);
+	CHECK(strstr(r1.last_msg, "\"type\":\"auth.ok\"") != NULL, "good auth accepted");
+	CHECK_EQ(app.on_ws(app.module_state, &rt1, &f_sub), 1);
+	CHECK(strstr(r1.last_msg, "\"type\":\"subscribed\"") != NULL, "authed subscribe accepted");
+	const char *wrong_plat_sub = "{\"type\":\"subscribe\",\"guild\":\"g1\",\"channel\":\"c1\",\"platform\":\"other\"}";
+	holt_ws_frame f_wsub = { .opcode = HOLT_WS_TEXT, .data = (const uint8_t *)wrong_plat_sub, .len = strlen(wrong_plat_sub) };
+	CHECK_EQ(app.on_ws(app.module_state, &rt1, &f_wsub), 1);
+	CHECK(strstr(r1.last_msg, "\"code\":4003") != NULL, "cross-platform subscribe rejected 4003");
+
+	CHECK_EQ(app.on_ws(app.module_state, &rt1, &f_close), 1);
 
 	// 6. Shared pool teardown: holt_free() must NOT destroy borrowed pools.
 	holt_free(h);

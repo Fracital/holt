@@ -20,6 +20,7 @@ extern "C" {
 #define HOLT_GAGGLE_EASYLIST_SLUG         "gaggle-easylist"
 #define HOLT_GAGGLE_EASYLIST_DISPLAY_NAME "Gaggle EasyList"
 #define HOLT_GAGGLE_EASYLIST_SOURCE       "gaggle-easylist"
+#define HOLT_GAGGLE_EASYLIST_DEFAULT_PATH "/opt/holt/extensions/gaggle/easylist.idx"
 
 /* Validate a serialized @ghostery/adblocker engine.bin header. Returns 1 if valid, else 0. */
 int holt_fp_gaggle_easylist_valid_engine_header(const uint8_t *buf, size_t len);

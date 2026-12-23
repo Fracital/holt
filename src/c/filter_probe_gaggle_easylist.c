@@ -74,6 +74,12 @@ int holt_fp_gaggle_easylist_match_buf(const char *buf, size_t len, const char *h
 	return 0;
 }
 
+static const char *gaggle_easylist_resolve_path(void) {
+	const char *fpath = holt_cred_get("HOLT_GAGGLE_EASYLIST_FILE");
+	if (fpath && fpath[0]) return fpath;
+	return HOLT_GAGGLE_EASYLIST_DEFAULT_PATH;
+}
+
 int holt_fp_gaggle_easylist_check(void *ud, const holt_filter_vendor_info *vendor,
                                   const char *canonical_url, const char *host,
                                   holt_filter_result *out) {
@@ -82,7 +88,7 @@ int holt_fp_gaggle_easylist_check(void *ud, const holt_filter_vendor_info *vendo
 	(void)canonical_url;
 	if (!host || !out) return -1;
 	snprintf(out->source, sizeof(out->source), "%s", HOLT_GAGGLE_EASYLIST_SOURCE);
-	const char *fpath = holt_cred_get("HOLT_GAGGLE_EASYLIST_FILE");
+	const char *fpath = gaggle_easylist_resolve_path();
 	if (!fpath || !fpath[0]) {
 		out->verdict = HOLT_VERDICT_UNKNOWN;
 		snprintf(out->category, sizeof(out->category), "Gaggle EasyList not staged");
@@ -160,7 +166,7 @@ static int gaggle_easylist_file_usable(const char *fpath) {
 
 int holt_fp_gaggle_easylist_register(holt_filter_engine *eng) {
 	if (!eng) return -1;
-	const char *fpath = holt_cred_get("HOLT_GAGGLE_EASYLIST_FILE");
+	const char *fpath = gaggle_easylist_resolve_path();
 	if (!gaggle_easylist_file_usable(fpath)) return 1;
 	holt_filter_provider_ops ops = {
 		.name = HOLT_GAGGLE_EASYLIST_SOURCE,
