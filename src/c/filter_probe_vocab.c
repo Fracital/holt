@@ -1491,8 +1491,15 @@ static int nsw_approximate_canon_id(const char *raw) {
 	    ci_has(raw, "News") || ci_has(raw, "Arts") || ci_has(raw, "Culinary")) {
 		return 11; /* Adult Mixed Content (general social/UGC mixed cluster) */
 	}
-	/* Remaining web apps, cloud storage, mail, chat, tech, portals -> Unsafe AI Tools (web-app/SaaS cluster). */
-	return 1536;
+	if (ci_has(raw, "Redirector") || ci_has(raw, "Ad Blocking") || ci_has(raw, "Privacy") ||
+	    ci_has(raw, "Proxy") || ci_has(raw, "VPN") || ci_has(raw, "Bypass")) {
+		return 227; /* Criminal Activity (evasion/redirector/privacy cluster) */
+	}
+	if (ci_has(raw, "Artificial Intelligence") || ci_has(raw, "ChatGPT") || ci_has(raw, "Generative AI")) {
+		return 1536; /* Unsafe AI Tools (actual AI/LLM entries only) */
+	}
+	/* Remaining general web, SaaS, mail, chat, tech, portals, government, legal -> Adult Mixed Content (general mixed-web cluster). */
+	return 11;
 }
 
 holt_fp_canon_match_kind holt_fp_vocab_nsw_to_canonical(int nsw_id, holt_fp_nsw_canon_map *out) {
@@ -1500,7 +1507,7 @@ holt_fp_canon_match_kind holt_fp_vocab_nsw_to_canonical(int nsw_id, holt_fp_nsw_
 	holt_fp_nsw_canon_map res = {
 		.kind = HOLT_CANON_UNMAPPED,
 		.canonical_id = 0,
-		.canonical_name = "Unmapped",
+		.canonical_name = "Non-Content Marker",
 		.raw_name = raw,
 	};
 

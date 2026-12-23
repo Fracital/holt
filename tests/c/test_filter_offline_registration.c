@@ -270,8 +270,8 @@ int main(void) {
 	      nm.canonical_id != 0 && strcmp(nm.raw_name, "Facebook Login") == 0,
 	      "nsw 500 approximate with raw_name preserved");
 	CHECK(holt_fp_vocab_nsw_to_canonical(2000, &nm) == HOLT_CANON_UNMAPPED &&
-	      nm.canonical_id == 0 && strcmp(nm.canonical_name, "Unmapped") == 0,
-	      "nsw 2000 non-content GeoIP Unmapped");
+	      nm.canonical_id == 0 && strcmp(nm.canonical_name, "Non-Content Marker") == 0,
+	      "nsw 2000 non-content GeoIP labeled Non-Content Marker");
 	CHECK(strcmp(holt_fp_dnsbl_feeds_cat_name("hagezi-pro-plus"), "Hagezi Pro Plus: Adware & Trackers") == 0,
 	      "dnsbl hagezi-pro-plus label");
 	CHECK(strcmp(holt_fp_dnsbl_feeds_cat_name("hagezi-pro"), "Hagezi Pro: Adware & Trackers") == 0,
