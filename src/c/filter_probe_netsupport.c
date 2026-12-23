@@ -858,6 +858,10 @@ static pthread_mutex_t g_ctiru_mu = PTHREAD_MUTEX_INITIALIZER;
 static _Atomic int g_ctiru_state = 0;
 static ns_str_set g_ctiru_hosts = { NULL, 0, 0 };
 static ns_str_set g_ctiru_urls = { NULL, 0, 0 };
+static uint64_t *g_ctiru_host_hashes = NULL;
+static size_t g_ctiru_host_hash_count = 0;
+static uint64_t *g_ctiru_url_hashes = NULL;
+static size_t g_ctiru_url_hash_count = 0;
 static char g_ctiru_missing_path[512];
 
 static uint64_t ns_fnv1a(const char *s) {
@@ -1162,38 +1166,56 @@ static int ns_ctiru_load_file(const char *path) {
 	return 0;
 }
 
-/* Compact SHM blob ("HFL1"): 16-byte header + newline-delimited hosts + '\0' + newline-delimited URLs.
- * Fits within HOLT_SHM_FLIST_MAX_BYTES (32 KiB) so shm_size stays at 3,201,472 bytes. */
-#define NS_SHM_MAGIC 0x48464C31U /* "HFL1" */
-#define NS_SHM_VERSION 1U
+/* Compact SHM blob ("HFL2"): 24-byte header + sorted 64-bit FNV-1a host hashes + sorted
+ * 64-bit FNV-1a URL hashes. For edge ctiru.txt (94 hosts + 10,257 URLs), total size is
+ * 24 + 10,351 * 8 = 82,832 bytes, fitting inside HOLT_SHM_FLIST_MAX_BYTES (98,304 bytes)
+ * with zero truncation and hydrating in a single memcpy without UTF-16LE disk parsing. */
+#define NS_SHM_MAGIC 0x48464C32U /* "HFL2" */
+#define NS_SHM_VERSION 2U
 
 typedef struct {
 	uint32_t magic;
 	uint32_t version;
 	uint64_t path_hash;
-	uint32_t host_bytes;
-	uint32_t url_bytes;
+	uint32_t host_count;
+	uint32_t url_count;
 } ns_shm_hdr;
+
+static int ns_u64_cmp(const void *a, const void *b) {
+	uint64_t ua = *(const uint64_t *)a;
+	uint64_t ub = *(const uint64_t *)b;
+	return (ua < ub) ? -1 : (ua > ub ? 1 : 0);
+}
+
+static int ns_hash_vec_has(const uint64_t *vec, size_t count, const char *s) {
+	if (!vec || count == 0 || !s || !s[0]) return 0;
+	uint64_t key = ns_fnv1a(s);
+	size_t lo = 0, hi = count;
+	while (lo < hi) {
+		size_t mid = lo + (hi - lo) / 2u;
+		if (vec[mid] < key) {
+			lo = mid + 1u;
+		} else if (vec[mid] > key) {
+			hi = mid;
+		} else {
+			return 1;
+		}
+	}
+	return 0;
+}
 
 static int ns_ctiru_publish_shm(const char *path_key) {
 	holt_shm_region *arena = holt_shm_get_active_filter_arena();
 	if (!arena || !path_key) return 0;
 
-	/* Measure exact serialized size first. Never publish a truncated HFL1 list:
-	 * if the full normalized list exceeds HOLT_SHM_FLIST_MAX_BYTES (32 KiB),
-	 * publish a non-hydrating HFLM1 metadata entry so ns_ctiru_try_load_shm()
-	 * treats it as a miss and performs a full disk reload with zero dropped rows. */
-	size_t need = sizeof(ns_shm_hdr);
-	for (size_t i = 0; i < g_ctiru_hosts.cap; i++) {
-		if (g_ctiru_hosts.slots[i]) need += strlen(g_ctiru_hosts.slots[i]) + 1u;
-	}
-	for (size_t i = 0; i < g_ctiru_urls.cap; i++) {
-		if (g_ctiru_urls.slots[i]) need += strlen(g_ctiru_urls.slots[i]) + 1u;
-	}
+	size_t hc = g_ctiru_hosts.count;
+	size_t uc = g_ctiru_urls.count;
+	size_t need = sizeof(ns_shm_hdr) + (hc + uc) * sizeof(uint64_t);
 	if (need > HOLT_SHM_FLIST_MAX_BYTES) {
+		/* Never truncate: fall back to non-hydrating HFLM1 metadata so reloads read disk. */
 		char meta[256];
 		int n = snprintf(meta, sizeof(meta), "HFLM1|netsupport_ctiru|%zu|%zu|%s",
-		                 g_ctiru_hosts.count, g_ctiru_urls.count, path_key);
+		                 hc, uc, path_key);
 		if (n > 0 && (size_t)n < sizeof(meta)) {
 			return holt_shm_filter_list_put(arena, "netsupport_ctiru",
 			                                (const uint8_t *)meta, (size_t)n);
@@ -1203,33 +1225,29 @@ static int ns_ctiru_publish_shm(const char *path_key) {
 
 	uint8_t *buf = (uint8_t *)malloc(need);
 	if (!buf) return -1;
-	size_t off = sizeof(ns_shm_hdr);
-	size_t host_start = off;
-	for (size_t i = 0; i < g_ctiru_hosts.cap; i++) {
-		if (!g_ctiru_hosts.slots[i]) continue;
-		size_t slen = strlen(g_ctiru_hosts.slots[i]);
-		memcpy(buf + off, g_ctiru_hosts.slots[i], slen);
-		buf[off + slen] = '\n';
-		off += slen + 1u;
+	uint64_t *hvec = (uint64_t *)(buf + sizeof(ns_shm_hdr));
+	size_t hi = 0;
+	for (size_t i = 0; i < g_ctiru_hosts.cap && hi < hc; i++) {
+		if (g_ctiru_hosts.slots[i]) hvec[hi++] = ns_fnv1a(g_ctiru_hosts.slots[i]);
 	}
-	size_t host_bytes = off - host_start;
-	size_t url_start = off;
-	for (size_t i = 0; i < g_ctiru_urls.cap; i++) {
-		if (!g_ctiru_urls.slots[i]) continue;
-		size_t slen = strlen(g_ctiru_urls.slots[i]);
-		memcpy(buf + off, g_ctiru_urls.slots[i], slen);
-		buf[off + slen] = '\n';
-		off += slen + 1u;
+	if (hi > 1u) qsort(hvec, hi, sizeof(uint64_t), ns_u64_cmp);
+
+	uint64_t *uvec = hvec + hi;
+	size_t ui = 0;
+	for (size_t i = 0; i < g_ctiru_urls.cap && ui < uc; i++) {
+		if (g_ctiru_urls.slots[i]) uvec[ui++] = ns_fnv1a(g_ctiru_urls.slots[i]);
 	}
-	size_t url_bytes = off - url_start;
+	if (ui > 1u) qsort(uvec, ui, sizeof(uint64_t), ns_u64_cmp);
+
 	ns_shm_hdr hdr;
 	hdr.magic = NS_SHM_MAGIC;
 	hdr.version = NS_SHM_VERSION;
 	hdr.path_hash = ns_fnv1a(path_key);
-	hdr.host_bytes = (uint32_t)host_bytes;
-	hdr.url_bytes = (uint32_t)url_bytes;
+	hdr.host_count = (uint32_t)hi;
+	hdr.url_count = (uint32_t)ui;
 	memcpy(buf, &hdr, sizeof(hdr));
-	int rc = holt_shm_filter_list_put(arena, "netsupport_ctiru", buf, off);
+	size_t total = sizeof(ns_shm_hdr) + (hi + ui) * sizeof(uint64_t);
+	int rc = holt_shm_filter_list_put(arena, "netsupport_ctiru", buf, total);
 	free(buf);
 	return rc;
 }
@@ -1247,56 +1265,42 @@ static int ns_ctiru_try_load_shm(const char *path_key) {
 	}
 	ns_shm_hdr hdr;
 	memcpy(&hdr, buf, sizeof(hdr));
+	size_t expect = sizeof(ns_shm_hdr) + ((size_t)hdr.host_count + (size_t)hdr.url_count) * sizeof(uint64_t);
 	if (hdr.magic != NS_SHM_MAGIC || hdr.version != NS_SHM_VERSION ||
-	    hdr.path_hash != ns_fnv1a(path_key) ||
-	    sizeof(ns_shm_hdr) + (size_t)hdr.host_bytes + (size_t)hdr.url_bytes > len) {
+	    hdr.path_hash != ns_fnv1a(path_key) || expect != len ||
+	    (hdr.host_count == 0 && hdr.url_count == 0)) {
 		free(buf);
 		return 0;
 	}
-	ns_str_set tmp_hosts = { 0 };
-	ns_str_set tmp_urls = { 0 };
-	if (ns_str_set_init(&tmp_hosts, 64u) != 0 || ns_str_set_init(&tmp_urls, 64u) != 0) {
-		ns_str_set_free(&tmp_hosts);
-		ns_str_set_free(&tmp_urls);
-		free(buf);
-		return 0;
-	}
-	const char *hp = (const char *)(buf + sizeof(ns_shm_hdr));
-	const char *hend = hp + hdr.host_bytes;
-	while (hp < hend) {
-		const char *nl = (const char *)memchr(hp, '\n', (size_t)(hend - hp));
-		size_t slen = nl ? (size_t)(nl - hp) : (size_t)(hend - hp);
-		if (slen > 0 && ns_str_set_add(&tmp_hosts, hp, slen) < 0) {
-			ns_str_set_free(&tmp_hosts);
-			ns_str_set_free(&tmp_urls);
+	uint64_t *nh = NULL;
+	uint64_t *nu = NULL;
+	if (hdr.host_count > 0) {
+		nh = (uint64_t *)malloc((size_t)hdr.host_count * sizeof(uint64_t));
+		if (!nh) {
 			free(buf);
 			return 0;
 		}
-		hp = nl ? nl + 1 : hend;
+		memcpy(nh, buf + sizeof(ns_shm_hdr), (size_t)hdr.host_count * sizeof(uint64_t));
 	}
-	const char *up = hend;
-	const char *uend = up + hdr.url_bytes;
-	while (up < uend) {
-		const char *nl = (const char *)memchr(up, '\n', (size_t)(uend - up));
-		size_t slen = nl ? (size_t)(nl - up) : (size_t)(uend - up);
-		if (slen > 0 && ns_str_set_add(&tmp_urls, up, slen) < 0) {
-			ns_str_set_free(&tmp_hosts);
-			ns_str_set_free(&tmp_urls);
+	if (hdr.url_count > 0) {
+		nu = (uint64_t *)malloc((size_t)hdr.url_count * sizeof(uint64_t));
+		if (!nu) {
+			free(nh);
 			free(buf);
 			return 0;
 		}
-		up = nl ? nl + 1 : uend;
+		memcpy(nu, buf + sizeof(ns_shm_hdr) + (size_t)hdr.host_count * sizeof(uint64_t),
+		       (size_t)hdr.url_count * sizeof(uint64_t));
 	}
 	free(buf);
-	if (tmp_hosts.count == 0 && tmp_urls.count == 0) {
-		ns_str_set_free(&tmp_hosts);
-		ns_str_set_free(&tmp_urls);
-		return 0;
-	}
 	ns_str_set_free(&g_ctiru_hosts);
 	ns_str_set_free(&g_ctiru_urls);
-	g_ctiru_hosts = tmp_hosts;
-	g_ctiru_urls = tmp_urls;
+	free(g_ctiru_host_hashes);
+	free(g_ctiru_url_hashes);
+	g_ctiru_host_hashes = nh;
+	g_ctiru_host_hash_count = (size_t)hdr.host_count;
+	g_ctiru_url_hashes = nu;
+	g_ctiru_url_hash_count = (size_t)hdr.url_count;
 	return 1;
 }
 
@@ -1367,6 +1371,12 @@ void holt_fp_netsupport_ctiru_reset(void) {
 	pthread_mutex_lock(&g_ctiru_mu);
 	ns_str_set_free(&g_ctiru_hosts);
 	ns_str_set_free(&g_ctiru_urls);
+	free(g_ctiru_host_hashes);
+	free(g_ctiru_url_hashes);
+	g_ctiru_host_hashes = NULL;
+	g_ctiru_host_hash_count = 0;
+	g_ctiru_url_hashes = NULL;
+	g_ctiru_url_hash_count = 0;
 	g_ctiru_missing_path[0] = '\0';
 	atomic_store_explicit(&g_ctiru_state, 0, memory_order_release);
 	pthread_mutex_unlock(&g_ctiru_mu);
@@ -1401,7 +1411,8 @@ int holt_fp_netsupport_ctiru_lookup(const char *canonical_url, const char *host)
 			if (start > 0 && norm_h[start - 1u] != '.') continue;
 			const char *cand = norm_h + start;
 			if (!strchr(cand, '.')) break;
-			if (ns_str_set_has(&g_ctiru_hosts, cand)) return 1;
+			if (ns_str_set_has(&g_ctiru_hosts, cand) ||
+			    ns_hash_vec_has(g_ctiru_host_hashes, g_ctiru_host_hash_count, cand)) return 1;
 		}
 	}
 
@@ -1413,7 +1424,8 @@ int holt_fp_netsupport_ctiru_lookup(const char *canonical_url, const char *host)
 		if (ulen > 1u && norm_u[ulen - 1u] == '/') {
 			norm_u[--ulen] = '\0';
 		}
-		if (ulen > 0 && ns_str_set_has(&g_ctiru_urls, norm_u)) return 1;
+		if (ulen > 0 && (ns_str_set_has(&g_ctiru_urls, norm_u) ||
+		                 ns_hash_vec_has(g_ctiru_url_hashes, g_ctiru_url_hash_count, norm_u))) return 1;
 	}
 	return 0;
 }

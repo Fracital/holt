@@ -781,6 +781,77 @@ static int handle_discord_bridge_members(const holt_c_backend_v2_cfg *cfg,
 	return 1;
 }
 
+static int handle_discord_bridge_expressions(const holt_c_backend_v2_cfg *cfg,
+                                             const holt_http_req *req,
+                                             holt_http_resp *resp) {
+	if (holt_is_ip_banned(cfg->holt, req->client_ip) == 1) {
+		holt_http_resp_set_json(resp, 403, "{\"error\":\"banned\"}");
+		return 1;
+	}
+	if (strcmp(req->method, "GET") != 0) {
+		holt_http_resp_set_json(resp, 405, "{\"error\":\"Method not allowed\"}");
+		return 1;
+	}
+	char chan_id[64] = { 0 };
+	if (req->query) {
+		(void)holt_query_get_param(req->query, "channel", chan_id, sizeof(chan_id));
+	}
+	char c_esc[140];
+	holt_json_escape(chan_id, c_esc, sizeof(c_esc));
+	char out[256];
+	snprintf(out, sizeof(out),
+	         "{\"provider\":\"klipy\",\"canSendEmbeds\":false,\"klipyKey\":null,\"channelId\":\"%s\"}",
+	         c_esc);
+	holt_http_resp_set_json(resp, 200, out);
+	return 1;
+}
+
+static int handle_discord_bridge_authors(const holt_c_backend_v2_cfg *cfg,
+                                         const holt_http_req *req,
+                                         holt_http_resp *resp) {
+	if (holt_is_ip_banned(cfg->holt, req->client_ip) == 1) {
+		holt_http_resp_set_json(resp, 403, "{\"error\":\"banned\"}");
+		return 1;
+	}
+	if (strcmp(req->method, "GET") != 0) {
+		holt_http_resp_set_json(resp, 405, "{\"error\":\"Method not allowed\"}");
+		return 1;
+	}
+	char chan_id[64] = { 0 };
+	if (!req->query || holt_query_get_param(req->query, "channel", chan_id, sizeof(chan_id)) != 1 ||
+	    !chan_id[0]) {
+		holt_http_resp_set_json(resp, 400, "{\"error\":\"Missing channel.\"}");
+		return 1;
+	}
+	holt_http_resp_set_json(resp, 200, "{\"authors\":{}}");
+	return 1;
+}
+
+static int handle_discord_bridge_pins(const holt_c_backend_v2_cfg *cfg,
+                                      const holt_http_req *req,
+                                      holt_http_resp *resp) {
+	if (holt_is_ip_banned(cfg->holt, req->client_ip) == 1) {
+		holt_http_resp_set_json(resp, 403, "{\"error\":\"banned\"}");
+		return 1;
+	}
+	if (strcmp(req->method, "GET") != 0) {
+		holt_http_resp_set_json(resp, 405, "{\"error\":\"Method not allowed\"}");
+		return 1;
+	}
+	char chan_id[32] = { 0 };
+	if (!req->query || holt_query_get_param(req->query, "channel", chan_id, sizeof(chan_id)) != 1 ||
+	    !chan_id[0]) {
+		holt_http_resp_set_json(resp, 400, "{\"error\":\"Missing channel.\"}");
+		return 1;
+	}
+	if (!is_valid_snowflake(chan_id)) {
+		holt_http_resp_set_json(resp, 404, "{\"error\":\"Unknown channel.\",\"code\":10003}");
+		return 1;
+	}
+	holt_http_resp_set_json(resp, 200, "{\"pins\":[]}");
+	return 1;
+}
+
 int holt_c_backend_v2_handle_http(const holt_c_backend_v2_cfg *cfg,
                                   const holt_http_req *req,
                                   holt_http_resp *resp) {
@@ -1197,6 +1268,9 @@ int holt_c_backend_v2_handle_http(const holt_c_backend_v2_cfg *cfg,
 	int is_bridge_guilds_route = (strcmp(rest, "/_holt/api/discord/bridge/guilds") == 0);
 	int is_bridge_perms_route = (strcmp(rest, "/_holt/api/discord/bridge/perms") == 0);
 	int is_bridge_members_route = (strcmp(rest, "/_holt/api/discord/bridge/members") == 0);
+	int is_bridge_expressions_route = (strcmp(rest, "/_holt/api/discord/bridge/expressions") == 0);
+	int is_bridge_authors_route = (strcmp(rest, "/_holt/api/discord/bridge/authors") == 0);
+	int is_bridge_pins_route = (strcmp(rest, "/_holt/api/discord/bridge/pins") == 0);
 	int is_me_route = (strcmp(rest, "/_holt/me") == 0);
 	int is_session_route = (strcmp(rest, "/_holt/session") == 0);
 	int is_byod_status_route = (strcmp(rest, "/_holt/api/byod/status") == 0);
@@ -1214,6 +1288,9 @@ int holt_c_backend_v2_handle_http(const holt_c_backend_v2_cfg *cfg,
 	                    is_bridge_guilds_route ||
 	                    is_bridge_perms_route ||
 	                    is_bridge_members_route ||
+	                    is_bridge_expressions_route ||
+	                    is_bridge_authors_route ||
+	                    is_bridge_pins_route ||
 	                    is_me_route ||
 	                    is_session_route ||
 	                    is_byod_status_route ||
@@ -1269,6 +1346,15 @@ int holt_c_backend_v2_handle_http(const holt_c_backend_v2_cfg *cfg,
 	}
 	if (is_bridge_members_route) {
 		return handle_discord_bridge_members(cfg, req, resp);
+	}
+	if (is_bridge_expressions_route) {
+		return handle_discord_bridge_expressions(cfg, req, resp);
+	}
+	if (is_bridge_authors_route) {
+		return handle_discord_bridge_authors(cfg, req, resp);
+	}
+	if (is_bridge_pins_route) {
+		return handle_discord_bridge_pins(cfg, req, resp);
 	}
 
 	/* Endpoint 3: GET /<platform>/_holt/api/byod/status (licensed, X-Holt: 1 gated). */

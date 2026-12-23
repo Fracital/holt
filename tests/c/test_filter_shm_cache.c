@@ -117,8 +117,9 @@ int main(void) {
 		CHECK(bfp != NULL, "create >32KiB CTIRU list");
 		if (bfp) {
 			fprintf(bfp, "URL/keyword\n");
-			for (int i = 0; i < 1200; i++) {
-				fprintf(bfp, "https://overflow-host-%04d.example/path/segment/%04d\n", i, i);
+			/* 13,000 entries * 8 bytes = 104,000 bytes > HOLT_SHM_FLIST_MAX_BYTES (98,304). */
+			for (int i = 0; i < 13000; i++) {
+				fprintf(bfp, "https://overflow-host-%05d.example/path/segment/%05d\n", i, i);
 			}
 			fprintf(bfp, "https://tail-sentinel-never-dropped.example\n");
 			fclose(bfp);
