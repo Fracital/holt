@@ -12,6 +12,6 @@
   "sandbox": true,
   "commands": {
     "build": "cmake -S . -B build-ci -DCMAKE_BUILD_TYPE=Release && cmake --build build-ci -j",
-    "test": "ctest --test-dir build-ci --output-on-failure -j 16"
+    "test": "ctest --test-dir build-ci --output-on-failure -j 8"
   }
 }
