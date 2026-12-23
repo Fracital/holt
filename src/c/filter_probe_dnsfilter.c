@@ -732,7 +732,7 @@ int holt_fp_dnsfilter_probe_check(void *ud, const holt_filter_vendor_info *vendo
 		return -1;
 	}
 
-	snprintf(out->source, sizeof(out->source), "provider");
+	snprintf(out->source, sizeof(out->source), "dnsfilter-api");
 	return 0;
 }
 

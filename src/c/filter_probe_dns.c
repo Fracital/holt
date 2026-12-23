@@ -196,6 +196,14 @@ int holt_fp_cisco_familyshield_eval_pkt(const uint8_t *resp, size_t rlen,
 		snprintf(out->category, sizeof(out->category), "NXDOMAIN");
 		return 0;
 	}
+	if (rcode == 1u) {
+		/* Some DoH resolvers (e.g. ada.openbld.net) return FORMERR (rcode 1) for
+		 * reserved/nonexistent TLDs (.test, .invalid) instead of NXDOMAIN. Treat as
+		 * a non-error lookup miss rather than a broken probe. */
+		out->verdict = HOLT_VERDICT_UNKNOWN;
+		snprintf(out->category, sizeof(out->category), "DNS FORMERR");
+		return 0;
+	}
 	if (rcode != 0u) {
 		snprintf(out->category, sizeof(out->category), "Probe error: DNS rcode %u",
 		         (unsigned)rcode);
@@ -630,6 +638,14 @@ int holt_fp_dns_eval_response(const uint8_t *resp, size_t rlen, uint16_t txid,
 			out->verdict = HOLT_VERDICT_ERROR;
 			snprintf(out->category, sizeof(out->category), "Probe error: DNS REFUSED");
 		}
+		return 0;
+	}
+	if (rcode == 1u) {
+		/* Some DoH resolvers (e.g. ada.openbld.net) return FORMERR (rcode 1) for
+		 * reserved/nonexistent TLDs (.test, .invalid) instead of NXDOMAIN. Treat as
+		 * a non-error lookup miss rather than a broken probe. */
+		out->verdict = HOLT_VERDICT_UNKNOWN;
+		snprintf(out->category, sizeof(out->category), "DNS FORMERR");
 		return 0;
 	}
 	if (rcode != 0u) {

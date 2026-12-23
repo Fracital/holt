@@ -202,6 +202,18 @@ int holt_fp_wot_parse_response(const char *host, const char *body, size_t len,
 	if (cp) (void)wot_parse_str(cp, child, sizeof(child));
 
 	if (!safety[0] && !child[0]) {
+		/* WOT returns HTTP 200 with "{}" for unrated/unknown domains; treat as Unknown rating, not an error. */
+		const char *p = buf;
+		while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+		if (*p == '{') {
+			p++;
+			while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+			if (*p == '}') {
+				out->verdict = HOLT_VERDICT_UNKNOWN;
+				snprintf(out->category, sizeof(out->category), "Unknown rating");
+				return 0;
+			}
+		}
 		out->verdict = HOLT_VERDICT_ERROR;
 		snprintf(out->category, sizeof(out->category), "Probe error: WOT missing safety");
 		return -1;

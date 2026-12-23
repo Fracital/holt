@@ -79,12 +79,8 @@ int holt_fp_dnsfilter_doh_check(void *ud, const holt_filter_vendor_info *vendor,
 }
 
 int holt_fp_dnsfilter_doh_register(holt_filter_engine *eng) {
-	if (!eng) return -1;
-	holt_filter_provider_ops ops = {
-		.name = HOLT_DNSFILTER_DOH_SOURCE,
-		.auth = "none",
-		.check = holt_fp_dnsfilter_doh_check,
-		.destroy = NULL,
-	};
-	return holt_filter_register_provider(eng, HOLT_DNSFILTER_DOH_SLUG, &ops, NULL);
+	/* Taxonomy-only: public doh.dnsfilter.com returns wildcard 45.253.131.226 for all
+	 * hosts without a customer policy, so do not register a stub live probe. */
+	(void)eng;
+	return 1;
 }

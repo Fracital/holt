@@ -99,7 +99,13 @@ static void test_wot_encode_and_parse(void) {
 	CHECK_EQ(r.verdict, HOLT_VERDICT_ALLOW);
 	CHECK_STR(r.category, "Good Site");
 
-	const char *bad = "{}";
+	const char *empty = "{}";
+	memset(&r, 0, sizeof(r));
+	CHECK_EQ(holt_fp_wot_parse_response("notonanylist-9f3a2b.test", empty, strlen(empty), &r), 0);
+	CHECK_EQ(r.verdict, HOLT_VERDICT_UNKNOWN);
+	CHECK_STR(r.category, "Unknown rating");
+
+	const char *bad = "{\"unexpected\":true}";
 	memset(&r, 0, sizeof(r));
 	CHECK_EQ(holt_fp_wot_parse_response("x.com", bad, strlen(bad), &r), -1);
 	CHECK_EQ(r.verdict, HOLT_VERDICT_ERROR);

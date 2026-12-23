@@ -67,12 +67,8 @@ int holt_fp_cisco_umbrella_doh_check(void *ud, const holt_filter_vendor_info *ve
 }
 
 int holt_fp_cisco_umbrella_doh_register(holt_filter_engine *eng) {
-	if (!eng) return -1;
-	holt_filter_provider_ops ops = {
-		.name = HOLT_CISCO_UMBRELLA_DOH_SOURCE,
-		.auth = "none",
-		.check = holt_fp_cisco_umbrella_doh_check,
-		.destroy = NULL,
-	};
-	return holt_filter_register_provider(eng, HOLT_CISCO_UMBRELLA_DOH_SLUG, &ops, NULL);
+	/* Taxonomy-only: public doh.umbrella.com / doh.sse.cisco.com return unblocked DNS
+	 * without a customer policy, so do not register a stub live probe. */
+	(void)eng;
+	return 1;
 }

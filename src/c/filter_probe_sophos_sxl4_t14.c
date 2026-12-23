@@ -115,12 +115,8 @@ int holt_fp_sophos_sxl4_t14_check(void *ud, const holt_filter_vendor_info *vendo
 }
 
 int holt_fp_sophos_sxl4_t14_register(holt_filter_engine *eng) {
-	if (!eng) return -1;
-	holt_filter_provider_ops ops = {
-		.name = HOLT_SOPHOS_SXL4_T14_SOURCE,
-		.auth = "none",
-		.check = holt_fp_sophos_sxl4_t14_check,
-		.destroy = NULL,
-	};
-	return holt_filter_register_provider(eng, HOLT_SOPHOS_SXL4_T14_SLUG, &ops, NULL);
+	/* Taxonomy-only: android.demo.sophosxl.net does not resolve and no public SXL4
+	 * lookup endpoint exists, so do not register a stub live probe. */
+	(void)eng;
+	return 1;
 }
