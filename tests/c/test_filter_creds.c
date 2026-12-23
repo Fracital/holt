@@ -59,6 +59,7 @@ int main(void) {
 		fprintf(fp, "HOLT_FORCEPOINT_ENDPOINT=https://fp.example/check\n");
 		fprintf(fp, "export HOLT_AKAMAI_SIA_HOST='sia.example'\n");
 		fprintf(fp, "HOLT_AKAMAI_SIA_TOKEN=file-sia-tok\n");
+		fprintf(fp, "HOLT_AKAMAI_SIA_CLIENT_SECRET=file-sia-sec\n");
 		fprintf(fp, "HOLT_NETSPARK_API_KEY=file-ns-key\n");
 		fclose(fp);
 	}

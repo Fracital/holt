@@ -296,6 +296,22 @@ int holt_fp_netsupport_eval_ir_config(const char *body, size_t len, const char *
                                       holt_filter_result *out) {
 	if (!body || len == 0 || !target_url || !target_url[0] || !out) return -1;
 
+	/* NetSupport classroom.cloud returns WEB0001 (500 on non-32-byte AccountID) or
+	 * INPUT_DATA_INVALID (400 on 32-byte invalid AccountID); treat both as explicit
+	 * probe errors, never as a hit or allow. */
+	if (ns_strcasestr_bool(body, "WEB0001")) {
+		out->verdict = HOLT_VERDICT_ERROR;
+		ns_copy_str(out->category, sizeof(out->category),
+		            "Probe error: NetSupport WEB0001 (AccountID must be 32 bytes)");
+		return -1;
+	}
+	if (ns_strcasestr_bool(body, "INPUT_DATA_INVALID")) {
+		out->verdict = HOLT_VERDICT_ERROR;
+		ns_copy_str(out->category, sizeof(out->category),
+		            "Probe error: NetSupport INPUT_DATA_INVALID");
+		return -1;
+	}
+
 	const char *end = body + len;
 	const char *p = ns_skip_ws(body, end);
 	if (p >= end || *p != '{') return -1;
@@ -756,7 +772,9 @@ static int ns_fetch_ir_config(const char *account_id, const char *device_id, con
 	curl_slist_free_all(hdrs);
 	curl_easy_cleanup(c);
 
-	if (cc != CURLE_OK || status != 200L || nb.len == 0) {
+	if (cc != CURLE_OK || status != 200L || nb.len == 0 ||
+	    ns_strcasestr_bool(resp, "WEB0001") ||
+	    ns_strcasestr_bool(resp, "INPUT_DATA_INVALID")) {
 		free(resp);
 		return -1;
 	}

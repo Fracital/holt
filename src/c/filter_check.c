@@ -151,6 +151,7 @@ static const holt_filter_vendor_info g_vendors[HOLT_FILTER_VENDOR_COUNT] = {
 	{ HOLT_FV_SECURLY_NON_CIPA,   "securly-non-cipa",     "Securly Non-CIPA",      "Check against Securly Non-CIPA SHA-1 list", 0, 1 },
 	{ HOLT_FV_SECURLY_IWF,        "securly-iwf",          "Securly IWF",           "Check against Securly IWF SHA-1 list", 0, 1 },
 	{ HOLT_FV_SMOOTHWALL_IWF_CTIRU,"smoothwall-iwf-ctiru","Smoothwall IWF/CTIRU",  "Check against Smoothwall IWF/CTIRU SHA-1 lists", 0, 1 },
+	{ HOLT_FV_NETSUPPORT_CTIRU,   "netsupport_ctiru",     "NetSupport CTIRU",      "Check against NetSupport offline UK CTIRU blocklist", 0, 0 },
 	{ HOLT_FV_GAGGLE_RULES,       "gaggle-rules",         "Gaggle DNR Rules",      "Check against Gaggle offline DNR rulesets", 0, 1 },
 	{ HOLT_FV_SOPHOS_SXL4_T14,    "sophos-sxl4-t14",      "Sophos SXL4 T14",       "Check against Sophos SXL4 T14 taxonomy", 0, 1 },
 	{ HOLT_FV_UT1_TOULOUSE,       "ut1-toulouse",         "UT1 Toulouse",          "Check against UT1 Toulouse blocklist feed", 0, 1 },
@@ -162,7 +163,30 @@ static const holt_filter_vendor_info g_vendors[HOLT_FILTER_VENDOR_COUNT] = {
 	{ HOLT_FV_GAGGLE_EASYLIST,    "gaggle-easylist",      "Gaggle EasyList",       "Check against Gaggle bundled EasyList engine", 0, 1 },
 	{ HOLT_FV_DNSFILTER_DOH,      "dnsfilter-doh",        "DNSFilter DoH",         "Check against DNSFilter extension DoH blockpage IPs", 0, 1 },
 	{ HOLT_FV_CISCO_UMBRELLA_DOH, "cisco-umbrella-doh",   "Cisco Umbrella DoH",    "Check against Cisco Security for Chromebook Umbrella DoH", 0, 1 },
-	{ HOLT_FV_FORTIGUARD_VRQUERY, "fortiguard-vrquery",   "FortiGuard Video Rating","Check against FortiGuard YouTube vrquery API", 0, 1 }
+	{ HOLT_FV_FORTIGUARD_VRQUERY, "fortiguard-vrquery",   "FortiGuard Video Rating","Check against FortiGuard YouTube vrquery API", 0, 1 },
+	{ HOLT_FV_GOGUARDIAN_B,       "goguardian_b",         "GoGuardian (Tenant B)", "Check against GoGuardian secondary district tenant B", 0, 0 },
+	{ HOLT_FV_GOGUARDIAN_C,       "goguardian_c",         "GoGuardian (Tenant C)", "Check against GoGuardian secondary district tenant C", 0, 0 },
+	{ HOLT_FV_GOGUARDIAN_D,       "goguardian_d",         "GoGuardian (Tenant D)", "Check against GoGuardian secondary district tenant D", 0, 0 },
+	{ HOLT_FV_GOGUARDIAN_E,       "goguardian_e",         "GoGuardian (Tenant E)", "Check against GoGuardian secondary district tenant E", 0, 0 },
+	{ HOLT_FV_GOGUARDIAN_F,       "goguardian_f",         "GoGuardian (Tenant F)", "Check against GoGuardian secondary district tenant F", 0, 0 },
+	{ HOLT_FV_SECURLY_B,          "securly_b",            "Securly (US-East)",     "Check against Securly US-East secondary broker", 0, 0 },
+	{ HOLT_FV_SECURLY_CIPA,       "securly_cipa",         "Securly CIPA Offline",  "Check against Securly offline CIPA SHA-1 blocklist", 0, 0 },
+	{ HOLT_FV_SECURLY_SQUID,      "securly_squid",        "Securly (Squid)",       "Check against Securly Squid secondary broker", 0, 0 },
+	{ HOLT_FV_BLOCKSI_B,          "blocksi_b",            "Blocksi AI (Secondary)","Check against Blocksi AI LLM secondary classifier", 0, 0 },
+	{ HOLT_FV_BLOCKSI_V2,         "blocksi_v2",           "Blocksi (v2)",          "Check against Blocksi v2 secondary endpoint", 0, 0 },
+	{ HOLT_FV_CONTENTKEEPER_B,    "contentkeeper_b",      "ContentKeeper (Tenant B)","Check against ContentKeeper secondary tenant B", 0, 0 },
+	{ HOLT_FV_CONTENTKEEPER_C,    "contentkeeper_c",      "ContentKeeper (Tenant C)","Check against ContentKeeper secondary tenant C", 0, 0 },
+	{ HOLT_FV_CONTENTKEEPER_UK,   "contentkeeper_uk",     "ContentKeeper (UK)",    "Check against ContentKeeper UK regional cluster", 0, 0 },
+	{ HOLT_FV_ARISTOTLEK12_B,     "aristotlek12_b",       "AristotleK12 (Tenant B)","Check against AristotleK12 secondary tenant B", 0, 0 },
+	{ HOLT_FV_ARISTOTLEK12_C,     "aristotlek12_c",       "AristotleK12 (Tenant C)","Check against AristotleK12 secondary tenant C", 0, 0 },
+	{ HOLT_FV_IBOSS_B,            "iboss_b",              "iboss (Tenant B)",      "Check against iboss secondary tenant cluster B", 0, 0 },
+	{ HOLT_FV_IBOSS_C,            "iboss_c",              "iboss (Tenant C)",      "Check against iboss secondary tenant cluster C", 0, 0 },
+	{ HOLT_FV_LINEWIZE_B,         "linewize_b",           "Linewize (Tenant B)",   "Check against Linewize secondary device policy B", 0, 0 },
+	{ HOLT_FV_LINEWIZE_FALLBACK,  "linewize_fallback",    "Linewize Offline List", "Check against Linewize offline domains.json list", 0, 0 },
+	{ HOLT_FV_LINEWIZE_NZ,        "linewize_nz",          "Linewize (NZ)",         "Check against Linewize NZ regional gateway", 0, 0 },
+	{ HOLT_FV_LIGHTSPEED_B,       "lightspeed_b",         "Lightspeed (Tenant B)", "Check against Lightspeed secondary customer tenant B", 0, 0 },
+	{ HOLT_FV_LIGHTSPEED_C,       "lightspeed_c",         "Lightspeed (Tenant C)", "Check against Lightspeed secondary customer tenant C", 0, 0 },
+	{ HOLT_FV_NETSWEEPER_DEMO,    "netsweeper_demo",      "Netsweeper (Demo)",     "Check against Netsweeper demo categorization server", 0, 0 }
 };
 
 static int vendor_is_dns(enum holt_filter_vendor id) {
@@ -1409,6 +1433,52 @@ static int eval_one_vendor(const engine_snapshot *snap, const holt_filter_vendor
 			snprintf(out->source, sizeof(out->source), "%s",
 			         slot->ops.name ? slot->ops.name : "provider");
 			resolved = 1;
+		}
+	}
+
+	/* Secondary fallback: runs when the primary slot is unconfigured, or when the primary
+	 * returned no real verdict (UNKNOWN). Primary BLOCK, ALLOW, or explicit ERROR is never
+	 * overridden. Sets out->source to the secondary slug so callers see which lane answered. */
+	if ((!resolved || out->verdict == HOLT_VERDICT_UNKNOWN) &&
+	    !g_in_crosscheck && snap->eng) {
+		const char *sec_slug = NULL;
+		const holt_filter_provider_ops *sec_ops = NULL;
+		void *sec_ud = NULL;
+		const holt_fp_secondtenant_entry *st = holt_fp_secondtenant_find_for_primary(info->slug);
+		if (st && st->ops.check) {
+			sec_slug = st->slug;
+			sec_ops = &st->ops;
+			sec_ud = NULL;
+		} else {
+			const holt_fp_crosscheck_pair *pair = holt_fp_secondtenant_pair_find(info->slug);
+			if (pair && pair->secondary_slug && pair->secondary_slug[0]) {
+				for (size_t si = 0; si < HOLT_FILTER_VENDOR_COUNT; si++) {
+					if (strcmp(g_vendors[si].slug, pair->secondary_slug) == 0) {
+						if (snap->per_vendor[si].active && snap->per_vendor[si].ops.check) {
+							sec_slug = pair->secondary_slug;
+							sec_ops = &snap->per_vendor[si].ops;
+							sec_ud = snap->per_vendor[si].ud;
+						}
+						break;
+					}
+				}
+			}
+		}
+		if (sec_slug && sec_ops && sec_ops->check) {
+			holt_filter_result sec_out = *out;
+			sec_out.verdict = HOLT_VERDICT_UNKNOWN;
+			sec_out.category[0] = '\0';
+			sec_out.source[0] = '\0';
+			g_in_crosscheck = 1;
+			int src = sec_ops->check(sec_ud, info, canonical_url, host, &sec_out);
+			g_in_crosscheck = 0;
+			if (src == 0 && (sec_out.verdict == HOLT_VERDICT_BLOCK ||
+			                 sec_out.verdict == HOLT_VERDICT_ALLOW ||
+			                 sec_out.verdict == HOLT_VERDICT_WARN)) {
+				*out = sec_out;
+				snprintf(out->source, sizeof(out->source), "%s", sec_slug);
+				resolved = 1;
+			}
 		}
 	}
 

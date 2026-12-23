@@ -286,13 +286,13 @@ static void test_check_cache_ext_and_bulk(void) {
 	holt_filter_req req = { .url = "example.org", .vendor_slug = "all", .nocache = 0, .showms = 1, .expanded = 1 };
 	holt_filter_report rep;
 	CHECK_EQ(holt_filter_check(eng, &req, &rep), 0);
-	CHECK_EQ(rep.total_count, HOLT_FILTER_VENDOR_COUNT);
+	CHECK_EQ(rep.total_count, 97);
 	CHECK_EQ(rep.blocked_count, 1);
 	CHECK_EQ(rep.cached, 0);
 	CHECK_EQ(rep.max_role_score, 189 + 159 + 97 + 70 + 26 + 18 + 30 + 40 + 25 + 20 + 20 + 20 + 20 + 15 + 15 + 15);
 	CHECK_EQ(rep.role_score, 159 + 97 + 70 + 26 + 18 + 30 + 40 + 25 + 20 + 20 + 20 + 20 + 15 + 15 + 15);
 	CHECK_EQ(rep.classification, HOLT_FCLASS_GREEN);
-	CHECK_EQ(atomic_load(&pst.calls), HOLT_FILTER_VENDOR_COUNT);
+	CHECK_EQ(atomic_load(&pst.calls), 97);
 	int gets_after_miss = fr.get_calls;
 	// Batched L2 Redis lookup collapses GETs into 1 bundle GET (and SETs into 1 bundle SET).
 	CHECK_EQ(gets_after_miss, 1);
@@ -301,14 +301,14 @@ static void test_check_cache_ext_and_bulk(void) {
 	// 2. Second check hits L1 cache directly (zero probe calls AND zero Redis GETs)
 	CHECK_EQ(holt_filter_check(eng, &req, &rep), 0);
 	CHECK_EQ(rep.cached, 1);
-	CHECK_EQ(atomic_load(&pst.calls), HOLT_FILTER_VENDOR_COUNT);
+	CHECK_EQ(atomic_load(&pst.calls), 97);
 	CHECK_EQ(fr.get_calls, gets_after_miss);
 
 	// 3. Clearing L1 falls back to L2 Redis bundle (1 GET) and re-warms L1
 	holt_filter_l1_clear(eng);
 	CHECK_EQ(holt_filter_check(eng, &req, &rep), 0);
 	CHECK_EQ(rep.cached, 1);
-	CHECK_EQ(atomic_load(&pst.calls), HOLT_FILTER_VENDOR_COUNT);
+	CHECK_EQ(atomic_load(&pst.calls), 97);
 	CHECK_EQ(fr.get_calls, gets_after_miss + 1);
 	CHECK_EQ(holt_filter_check(eng, &req, &rep), 0);
 	CHECK_EQ(fr.get_calls, gets_after_miss + 1); // Back on L1
@@ -323,16 +323,16 @@ static void test_check_cache_ext_and_bulk(void) {
 	req.nocache = 1;
 	CHECK_EQ(holt_filter_check(eng, &req, &rep), 0);
 	CHECK_EQ(rep.cached, 0);
-	CHECK_EQ(atomic_load(&pst.calls), 2 * HOLT_FILTER_VENDOR_COUNT);
+	CHECK_EQ(atomic_load(&pst.calls), 2 * 97);
 
 	// 6. Parallel mode evaluates all uncached vendors cleanly
 	holt_filter_set_parallel(eng, 1);
 	pst.sleep_us = 1000;
 	holt_filter_req par_req = { .url = "parallel.test", .vendor_slug = "all", .nocache = 1 };
 	CHECK_EQ(holt_filter_check(eng, &par_req, &rep), 0);
-	CHECK_EQ(rep.total_count, HOLT_FILTER_VENDOR_COUNT);
+	CHECK_EQ(rep.total_count, 97);
 	CHECK_EQ(rep.blocked_count, 0);
-	CHECK_EQ(atomic_load(&pst.calls), 3 * HOLT_FILTER_VENDOR_COUNT);
+	CHECK_EQ(atomic_load(&pst.calls), 3 * 97);
 	pst.sleep_us = 0;
 	holt_filter_set_parallel(eng, 0);
 
@@ -347,7 +347,7 @@ static void test_check_cache_ext_and_bulk(void) {
 	CHECK_EQ(fr.set_calls, sets_before_err);
 	CHECK_EQ(holt_filter_check(eng, &err_req, &rep), 0);
 	CHECK_EQ(rep.cached, 0);
-	CHECK_EQ(atomic_load(&pst.calls), 3 * HOLT_FILTER_VENDOR_COUNT + 2);
+	CHECK_EQ(atomic_load(&pst.calls), 3 * 97 + 2);
 
 	// 8. Hard proxy block and new domain classifications
 	holt_filter_req bad_req = { .url = "bad.test", .vendor_slug = "all", .nocache = 1 };
@@ -444,7 +444,7 @@ static void test_check_cache_ext_and_bulk(void) {
 	CHECK_EQ(holt_on_http(h, &hreq, &hresp), 1);
 	CHECK_EQ(hresp.status, 200);
 	CHECK(strstr((const char *)hresp.body, "\"drewcotech-horizon\"") != NULL, "missing drewcotech-horizon");
-	CHECK(strstr((const char *)hresp.body, "\"configuredCount\":97") != NULL, "missing configuredCount");
+	CHECK(strstr((const char *)hresp.body, "\"configuredCount\":121") != NULL, "missing configuredCount");
 	CHECK(strstr((const char *)hresp.body, "\"configured\":true") != NULL, "missing configured field");
 	CHECK(strstr((const char *)hresp.body, "\"probe\":\"mock\"") != NULL, "missing probe field");
 	CHECK(strstr((const char *)hresp.body, "\"auth\":\"none\"") != NULL, "missing auth field");
@@ -844,10 +844,10 @@ static void test_singleflight_coalescing(void) {
 	for (int i = 0; i < 6; i++) {
 		pthread_join(tids[i], NULL);
 		CHECK_EQ(args[i].rc, 0);
-		CHECK_EQ(args[i].rep.total_count, HOLT_FILTER_VENDOR_COUNT);
+		CHECK_EQ(args[i].rep.total_count, 97);
 	}
 	// All 6 concurrent threads must coalesce into a single all-vendor probe round.
-	CHECK_EQ(atomic_load(&pst.calls), HOLT_FILTER_VENDOR_COUNT);
+	CHECK_EQ(atomic_load(&pst.calls), 97);
 
 	holt_free(h);
 }
@@ -1017,7 +1017,7 @@ static void test_discord_truncation_and_reasons(void) {
 static void test_vendor_unconfigured_reasons(void) {
 	char json[32768];
 	CHECK_EQ(holt_filter_vendors_to_json(json, sizeof(json)), 0);
-	CHECK(strstr(json, "\"count\":97") != NULL, "vendors count must be 97");
+	CHECK(strstr(json, "\"count\":121") != NULL, "vendors count must be 121");
 	CHECK(strstr(json, "\"configuredCount\":0") != NULL, "configuredCount must be 0");
 	CHECK(strstr(json, "Needs HOLT_PALO_API_URL (NGFW or Panorama base URL) and HOLT_PALO_API_KEY (PAN-OS XML API key, e.g. LUFRPT1...); no public URL lookup, the web page is captcha gated") != NULL, "palo reason");
 	CHECK(strstr(json, "Needs HOLT_ZSCALER_TENANT, HOLT_ZSCALER_CLIENT_ID, HOLT_ZSCALER_CLIENT_SECRET (ZIA API)") != NULL, "zscaler reason");

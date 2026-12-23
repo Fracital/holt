@@ -14,9 +14,10 @@
 #endif
 
 int holt_fp_netspark_is_configured(void) {
-	const char *key = holt_cred_get("HOLT_NETSPARK_API_KEY");
+	const char *cookie = holt_cred_get("HOLT_NETSPARK_SESSION_COOKIE");
 	const char *tok = holt_cred_get("HOLT_NETSPARK_TOKEN");
-	return ((key && key[0]) || (tok && tok[0])) ? 1 : 0;
+	const char *key = holt_cred_get("HOLT_NETSPARK_API_KEY");
+	return ((cookie && cookie[0]) || (tok && tok[0]) || (key && key[0])) ? 1 : 0;
 }
 
 const char *holt_fp_netspark_cat_name(int cat_id) {
@@ -98,6 +99,16 @@ int holt_fp_netspark_parse_response(const char *body, size_t len, holt_filter_re
 		return -1;
 	}
 
+	/* Detect unauthenticated redirect landing page (302 -> en/index.php) rather than
+	 * mistaking a login form for a clean allow verdict. */
+	if (strstr(body, "en/index.php") != NULL ||
+	    (strstr(body, "<form") != NULL && strstr(body, "password") != NULL)) {
+		out->verdict = HOLT_VERDICT_ERROR;
+		snprintf(out->category, sizeof(out->category),
+		         "Probe error: NetSpark session cookie expired or login redirect");
+		return -1;
+	}
+
 	int cat_id = -1;
 	if (ns_parse_int_field(body, len, "category_id", &cat_id) != 0 &&
 	    ns_parse_int_field(body, len, "categoryId", &cat_id) != 0 &&
@@ -163,10 +174,16 @@ int holt_fp_netspark_check(void *ud, const holt_filter_vendor_info *vendor,
 #ifdef HOLT_HAVE_CURL
 	const char *ep = holt_cred_get("HOLT_NETSPARK_ENDPOINT");
 	if (!ep || !ep[0]) ep = HOLT_NETSPARK_DEFAULT_ENDPOINT;
-	const char *key = holt_cred_get("HOLT_NETSPARK_API_KEY");
-	if (!key || !key[0]) key = holt_cred_get("HOLT_NETSPARK_TOKEN");
+	const char *cookie = holt_cred_get("HOLT_NETSPARK_SESSION_COOKIE");
+	if (!cookie || !cookie[0]) cookie = holt_cred_get("HOLT_NETSPARK_TOKEN");
+	if (!cookie || !cookie[0]) cookie = holt_cred_get("HOLT_NETSPARK_API_KEY");
 	char url[768];
-	int n = snprintf(url, sizeof(url), "%s?url=https://%s/", ep, host);
+	int n = 0;
+	if (strchr(ep, '?') != NULL) {
+		n = snprintf(url, sizeof(url), "%s%s", ep, host);
+	} else {
+		n = snprintf(url, sizeof(url), "%s?my_block_host=%s", ep, host);
+	}
 	if (n <= 0 || (size_t)n >= sizeof(url)) return -1;
 
 	CURL *curl = curl_easy_init();
@@ -175,24 +192,39 @@ int holt_fp_netspark_check(void *ud, const holt_filter_vendor_info *vendor,
 	rb.len = 0;
 	rb.data[0] = '\0';
 	struct curl_slist *hdrs = NULL;
-	hdrs = curl_slist_append(hdrs, "Accept: application/json");
-	char auth[256];
-	snprintf(auth, sizeof(auth), "Authorization: Bearer %s", key);
-	hdrs = curl_slist_append(hdrs, auth);
+	hdrs = curl_slist_append(hdrs, "Accept: application/json, text/html");
+	char cookie_hdr[1024];
+	if (strchr(cookie, '=') != NULL) {
+		snprintf(cookie_hdr, sizeof(cookie_hdr), "Cookie: %s", cookie);
+	} else {
+		snprintf(cookie_hdr, sizeof(cookie_hdr), "Cookie: PHPSESSID=%s", cookie);
+	}
+	hdrs = curl_slist_append(hdrs, cookie_hdr);
 	curl_easy_setopt(curl, CURLOPT_URL, url);
 	curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
+	curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+	curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 3L);
 	curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, ns_write_cb);
 	curl_easy_setopt(curl, CURLOPT_WRITEDATA, &rb);
 	curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, 2000L);
 	curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, 4000L);
 	CURLcode crc = curl_easy_perform(curl);
 	long status = 0;
+	char *eff_url = NULL;
 	curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
+	curl_easy_getinfo(curl, CURLINFO_EFFECTIVE_URL, &eff_url);
+	int landed_on_login = (eff_url && strstr(eff_url, "en/index.php") != NULL);
 	curl_slist_free_all(hdrs);
 	curl_easy_cleanup(curl);
 	if (crc != CURLE_OK || status < 200 || status >= 300) {
 		out->verdict = HOLT_VERDICT_ERROR;
 		snprintf(out->category, sizeof(out->category), "Probe error: NetSpark HTTP %ld", status);
+		return -1;
+	}
+	if (landed_on_login) {
+		out->verdict = HOLT_VERDICT_ERROR;
+		snprintf(out->category, sizeof(out->category),
+		         "Probe error: NetSpark redirected to en/index.php (session cookie required)");
 		return -1;
 	}
 	return holt_fp_netspark_parse_response(rb.data, rb.len, out);
@@ -207,7 +239,7 @@ int holt_fp_netspark_register(holt_filter_engine *eng) {
 	if (!eng || !holt_fp_netspark_is_configured()) return -1;
 	holt_filter_provider_ops ops = {
 		.name = HOLT_NETSPARK_SOURCE,
-		.auth = "api-key",
+		.auth = "session-cookie",
 		.check = holt_fp_netspark_check,
 		.destroy = NULL,
 	};

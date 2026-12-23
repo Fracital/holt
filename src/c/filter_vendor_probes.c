@@ -6550,6 +6550,9 @@ int holt_filter_install_live_probes(holt_filter_engine *eng) {
 	if (holt_fp_smoothwall_iwf_ctiru_register(eng) == 0) {
 		registered++;
 	}
+	if (holt_fp_netsupport_ctiru_register(eng) == 0) {
+		registered++;
+	}
 	if (holt_fp_gaggle_rules_register(eng) == 0) {
 		registered++;
 	}
@@ -6673,6 +6676,27 @@ int holt_filter_install_live_probes(holt_filter_engine *eng) {
 		},
 	};
 	(void)holt_fp_secondtenant_register(&netsupport_ctiru_st);
+
+	/* Register the 23 cataloged second-tenant probes directly into eng->per_vendor[]
+	 * so /_holt/api/filter/vendors reports them as configured and ?vendor=<slug> works. */
+	static const char *const k_second_slugs[] = {
+		"goguardian_b", "goguardian_c", "goguardian_d", "goguardian_e", "goguardian_f",
+		"securly_b", "securly_cipa", "securly_squid",
+		"blocksi_b", "blocksi_v2",
+		"contentkeeper_b", "contentkeeper_c", "contentkeeper_uk",
+		"aristotlek12_b", "aristotlek12_c",
+		"iboss_b", "iboss_c",
+		"linewize_b", "linewize_fallback", "linewize_nz",
+		"lightspeed_b", "lightspeed_c",
+		"netsweeper_demo",
+	};
+	for (size_t i = 0; i < sizeof(k_second_slugs) / sizeof(k_second_slugs[0]); i++) {
+		const holt_fp_secondtenant_entry *st = holt_fp_secondtenant_find(k_second_slugs[i]);
+		if (st && st->ops.check &&
+		    holt_filter_register_provider(eng, st->slug, &st->ops, NULL) == 0) {
+			registered++;
+		}
+	}
 
 	holt_filter_set_parallel(eng, 1);
 	holt_filter_mark_live_probes(eng, holt_cred_generation());

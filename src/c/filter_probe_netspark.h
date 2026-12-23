@@ -3,9 +3,10 @@
  * (netsparkmobile.com).
  *
  * Dark unless credentials are configured via:
- *   HOLT_NETSPARK_API_KEY (or HOLT_NETSPARK_TOKEN)
+ *   HOLT_NETSPARK_SESSION_COOKIE (or HOLT_NETSPARK_TOKEN holding the session cookie,
+ *   or legacy HOLT_NETSPARK_API_KEY)
  * Optional endpoint override:
- *   HOLT_NETSPARK_ENDPOINT (default https://api.netsparkmobile.com/v1/url/check)
+ *   HOLT_NETSPARK_ENDPOINT (default https://www.netsparkmobile.com/mobile.php?my_block_host=)
  */
 #ifndef HOLT_FILTER_PROBE_NETSPARK_H
 #define HOLT_FILTER_PROBE_NETSPARK_H
@@ -21,7 +22,7 @@ extern "C" {
 #define HOLT_NETSPARK_SLUG             "netspark"
 #define HOLT_NETSPARK_DISPLAY_NAME     "NetSpark"
 #define HOLT_NETSPARK_SOURCE           "netspark-api"
-#define HOLT_NETSPARK_DEFAULT_ENDPOINT "https://api.netsparkmobile.com/v1/url/check"
+#define HOLT_NETSPARK_DEFAULT_ENDPOINT "https://www.netsparkmobile.com/mobile.php?my_block_host="
 
 /* Return 1 if NetSpark credentials are configured, else 0. */
 int holt_fp_netspark_is_configured(void);

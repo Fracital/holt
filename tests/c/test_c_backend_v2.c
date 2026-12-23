@@ -160,7 +160,7 @@ static void test_slice3_filter_and_byod_routes(void) {
 	holt_http_req req;
 	holt_http_resp resp;
 
-	/* 1. GET /_holt/api/filter/vendors -> 200 with 97 vendors; POST -> 405 */
+	/* 1. GET /_holt/api/filter/vendors -> 200 with 121 vendors; POST -> 405 */
 	memset(&req, 0, sizeof(req));
 	req.method = "POST";
 	req.path = "/_holt/api/filter/vendors";
@@ -172,8 +172,8 @@ static void test_slice3_filter_and_byod_routes(void) {
 	req.method = "GET";
 	holt_http_resp_init(&resp);
 	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 200 &&
-	      strstr((const char *)resp.body, "\"count\":97") != NULL,
-	      "GET /_holt/api/filter/vendors -> 200 with 97 vendors");
+	      strstr((const char *)resp.body, "\"count\":121") != NULL,
+	      "GET /_holt/api/filter/vendors -> 200 with 121 vendors");
 	holt_http_resp_free(&resp);
 
 	/* 2. GET /_holt/api/filter/check (POST -> 405) and POST /_holt/api/filter/bulkcheck (413 on >64KB) */
@@ -206,9 +206,9 @@ static void test_slice3_filter_and_byod_routes(void) {
 	req.header_count = 1;
 	holt_http_resp_init(&resp);
 	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 200 &&
-	      strstr((const char *)resp.body, "\"filterVendors\":97") != NULL &&
+	      strstr((const char *)resp.body, "\"filterVendors\":121") != NULL &&
 	      strstr((const char *)resp.body, "\"shmMapped\":true") != NULL,
-	      "GET /systemya/_holt/api/byod/status -> 200 with filterVendors:97 and shmMapped:true");
+	      "GET /systemya/_holt/api/byod/status -> 200 with filterVendors:121 and shmMapped:true");
 	holt_http_resp_free(&resp);
 
 	holt_shm_close(shm);

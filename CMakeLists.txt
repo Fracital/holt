@@ -297,6 +297,9 @@ if(HOLT_BUILD_TESTS)
     test_filter_creds
     test_filter_dyknow_local_lane
     test_filter_impero_local_lane
+    test_filter_netspark_bugfix
+    test_filter_akamai_edgegrid
+    test_filter_netsupport_bugfix
     test_filter_catalog_consistency
     test_hw_shm_contract
     test_filter_settle
