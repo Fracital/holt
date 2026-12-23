@@ -2,8 +2,16 @@
  * src/c/filter_probe_gaggle_easylist.h - Gaggle bundled EasyList probe.
  *
  * Evidence: gaggle/unpacked/vendor/easylist/engine.bin (2,071,165 bytes,
- * serialized @ghostery/adblocker FiltersEngine v3 format) or exported
- * domain list / HOLTFIDX index (env: HOLT_GAGGLE_EASYLIST_FILE).
+ * serialized @ghostery/adblocker FiltersEngine v878; rejected at runtime
+ * unless exported to .idx or text domain rules).
+ *
+ * Live edge index (/opt/holt/extensions/gaggle/easylist.idx):
+ *   - Source: https://easylist.to/easylist/easylist.txt (retrieved 2026-12-23,
+ *     not extracted from the archive engine.bin).
+ *   - Coverage: 53,152 pure host-block (||domain^) rules only. Path/regex/
+ *     subdomain-pattern rules (3,299), cosmetic rules (24,965), exception rules
+ *     (754), and domain=/csp=/redirect= scoped rules (176) are dropped.
+ *   - Override env: HOLT_GAGGLE_EASYLIST_FILE.
  */
 #ifndef HOLT_FILTER_PROBE_GAGGLE_EASYLIST_H
 #define HOLT_FILTER_PROBE_GAGGLE_EASYLIST_H
