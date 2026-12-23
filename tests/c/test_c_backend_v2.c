@@ -177,12 +177,38 @@ static void test_slice3_filter_and_byod_routes(void) {
 	      "GET /_holt/api/filter/vendors -> 200 with 121 vendors");
 	holt_http_resp_free(&resp);
 
-	/* 2. GET /_holt/api/filter/check (POST -> 405) and POST /_holt/api/filter/bulkcheck (413 on >64KB) */
-	req.method = "POST";
+	/* 2. GET/POST/OPTIONS /_holt/api/filter/check and POST /_holt/api/filter/bulkcheck (413 on >64KB) */
+	req.method = "DELETE";
 	req.path = "/_holt/api/filter/check";
+	req.body = NULL;
+	req.body_len = 0;
 	holt_http_resp_init(&resp);
 	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 405,
-	      "POST /_holt/api/filter/check -> 405");
+	      "DELETE /_holt/api/filter/check -> 405");
+	holt_http_resp_free(&resp);
+
+	req.method = "OPTIONS";
+	req.path = "/_holt/api/filter/check";
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 204,
+	      "OPTIONS /_holt/api/filter/check -> 204");
+	holt_http_resp_free(&resp);
+
+	req.method = "POST";
+	req.path = "/_holt/api/filter/check";
+	req.body = NULL;
+	req.body_len = 0;
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 400,
+	      "POST /_holt/api/filter/check empty body -> 400");
+	holt_http_resp_free(&resp);
+
+	req.method = "POST";
+	req.path = "/_holt/api/filter/check";
+	req.body_len = 65u * 1024u;
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 413,
+	      "POST /_holt/api/filter/check >64KB -> 413");
 	holt_http_resp_free(&resp);
 
 	req.method = "POST";

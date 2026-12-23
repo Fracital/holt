@@ -1797,9 +1797,9 @@ int holt_c_backend_v2_handle_http(const holt_c_backend_v2_cfg *cfg,
 		return holt_guard_handle_http(cfg->holt, req, resp);
 	}
 
-	/* Endpoint 1: GET /_holt/api/filter/vendors (migrated filter catalog route). */
+	/* Endpoint 1: GET/OPTIONS /_holt/api/filter/vendors (migrated filter catalog route). */
 	if (strcmp(path, "/_holt/api/filter/vendors") == 0) {
-		if (strcmp(method, "GET") != 0) {
+		if (strcmp(method, "GET") != 0 && strcmp(method, "OPTIONS") != 0) {
 			holt_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}");
 			return 1;
 		}
@@ -1810,16 +1810,20 @@ int holt_c_backend_v2_handle_http(const holt_c_backend_v2_cfg *cfg,
 		return holt_filter_handle_http(cfg->holt, req, resp);
 	}
 
-	/* Endpoint 2: GET /_holt/api/filter/check and POST /_holt/api/filter/bulkcheck. */
+	/* Endpoint 2: GET/POST/OPTIONS /_holt/api/filter/check and POST/OPTIONS /_holt/api/filter/bulkcheck. */
 	if (strcmp(path, "/_holt/api/filter/check") == 0 ||
 	    strcmp(path, "/_holt/api/filter/bulkcheck") == 0) {
 		int is_bulk = (strcmp(path, "/_holt/api/filter/bulkcheck") == 0);
-		if ((!is_bulk && strcmp(method, "GET") != 0) ||
-		    (is_bulk && strcmp(method, "POST") != 0)) {
+		int is_options = (strcmp(method, "OPTIONS") == 0);
+		int is_post = (strcmp(method, "POST") == 0);
+		int is_get = (strcmp(method, "GET") == 0);
+		if (!is_options &&
+		    ((!is_bulk && !is_get && !is_post) ||
+		     (is_bulk && !is_post))) {
 			holt_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}");
 			return 1;
 		}
-		if (is_bulk && req->body_len > 64u * 1024u) {
+		if (is_post && req->body_len > 64u * 1024u) {
 			holt_http_resp_set_json(resp, 413, "{\"error\":\"too large\"}");
 			return 1;
 		}
