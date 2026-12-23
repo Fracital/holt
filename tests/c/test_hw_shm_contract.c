@@ -157,8 +157,8 @@ static void test_host_arena_slot_roundtrip(void) {
 	holt_shm_region *r = holt_shm_open_with_host("/holt_contract_test", 1, &host);
 	CHECK(r != NULL, "holt_shm_open_with_host opens host arena");
 	CHECK(strcmp(holt_shm_backend_name(r), "host_arena") == 0, "backend name is host_arena");
-	CHECK(strcmp(holt_shm_segment_name(r), "/holt_contract_test_arena") == 0,
-	      "host_arena segment name carries _arena suffix");
+	CHECK(strcmp(holt_shm_segment_name(r), "/holt_contract_test_v2_arena") == 0,
+	      "host_arena segment name carries versioned _v2_arena suffix");
 
 	holt_shm_stats st;
 	CHECK(holt_shm_get_stats(r, &st) == 0 && st.is_host_arena == 1 &&
@@ -198,6 +198,40 @@ static void test_host_arena_slot_roundtrip(void) {
 	CHECK(holt_shm_lookup_host_slot(anon, HW_SHM_SLOT_JS2WASM_BYTECODE, &wview, &wptr) == 0,
 	      "anon fallback returns 0 on host slot lookup");
 	holt_shm_close(anon);
+}
+
+static int g_undersized_calls = 0;
+static hw_shm_arena *mock_open_undersized_then_ok(const char *name, size_t size_bytes, uint32_t flags,
+                                                  char *err, size_t err_cap) {
+	g_undersized_calls++;
+	if (g_undersized_calls == 1) {
+		if (err && err_cap) snprintf(err, err_cap, "existing arena size too small");
+		return NULL;
+	}
+	return mock_open(name, size_bytes, flags, err, err_cap);
+}
+
+static void test_host_arena_auto_rebuild_on_size_mismatch(void) {
+	hw_shm_host_syms syms = {
+		.open = mock_open_undersized_then_ok,
+		.base = mock_base,
+		.size = mock_size,
+		.fd = mock_fd,
+		.is_shared = mock_is_shared,
+		.alloc = mock_alloc,
+		.seal = mock_seal,
+		.publish_slot = mock_publish_slot,
+		.lookup_slot = mock_lookup_slot,
+		.close = mock_close,
+	};
+	g_undersized_calls = 0;
+	holt_shm_region *r = holt_shm_open_with_host("/holt_rebuild_test", 1, &syms);
+	CHECK(r != NULL, "auto-rebuild opens host_arena after undersized rejection");
+	CHECK(g_undersized_calls == 2, "open retried once after size-mismatch unlink");
+	CHECK(strcmp(holt_shm_backend_name(r), "host_arena") == 0, "auto-rebuilt backend is host_arena");
+	CHECK(strcmp(holt_shm_segment_name(r), "/holt_rebuild_test_v2_arena") == 0,
+	      "auto-rebuilt arena uses versioned _v2_arena name");
+	holt_shm_close(r);
 }
 
 static hw_shm_arena *mock_open_foreign_magic(const char *name, size_t size_bytes, uint32_t flags,
@@ -453,6 +487,7 @@ int main(void) {
 #endif
 
 	test_host_arena_slot_roundtrip();
+	test_host_arena_auto_rebuild_on_size_mismatch();
 	test_stale_magic_rejection_and_rebuild();
 	test_wrong_version_rebuild();
 	test_undersized_segment_rebuild();

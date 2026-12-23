@@ -135,11 +135,31 @@ holt_shm_region *holt_shm_open_with_host(const char *shm_name, int unlink_on_clo
 		if (shm_host_syms_complete(&r->host)) {
 			char aerr[256] = { 0 };
 			char arena_name[160];
-			snprintf(arena_name, sizeof(arena_name), "%.148s_arena", shm_name);
+			/* Version-scoped host arena name prevents cross-version layout corruption
+			 * during rolling upgrades when an older binary still maps an older arena. */
+			char ver_sfx[16];
+			snprintf(ver_sfx, sizeof(ver_sfx), "_v%u", HOLT_SHM_VERSION);
+			size_t slen = strlen(shm_name);
+			size_t vlen = strlen(ver_sfx);
+			if (slen >= vlen && strcmp(shm_name + slen - vlen, ver_sfx) == 0) {
+				snprintf(arena_name, sizeof(arena_name), "%.148s_arena", shm_name);
+			} else {
+				snprintf(arena_name, sizeof(arena_name), "%.140s_v%u_arena", shm_name, HOLT_SHM_VERSION);
+			}
 			size_t arena_bytes = r->map_size + 256u * 1024u;
 			hw_shm_arena *a = r->host.open(arena_name, arena_bytes,
 			                               HW_SHM_READ | HW_SHM_WRITE | HW_SHM_CREATE,
 			                               aerr, sizeof(aerr));
+			if (!a && arena_name[0] == '/' &&
+			    (strstr(aerr, "size") != NULL || strstr(aerr, "small") != NULL ||
+			     strstr(aerr, "trunc") != NULL)) {
+				/* Existing undersized arena with our versioned name: unlink and rebuild once. */
+				(void)shm_unlink(arena_name);
+				aerr[0] = '\0';
+				a = r->host.open(arena_name, arena_bytes,
+				                 HW_SHM_READ | HW_SHM_WRITE | HW_SHM_CREATE,
+				                 aerr, sizeof(aerr));
+			}
 			if (!a) {
 				if (aerr[0]) {
 					fprintf(stderr, "[holt] hw_shm_arena_open(%s) failed: %s (falling back to posix_shm)\n",

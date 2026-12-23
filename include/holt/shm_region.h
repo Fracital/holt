@@ -20,6 +20,7 @@ extern "C" {
 
 #define HOLT_SHM_MAGIC           0x484F4C54U /* "HOLT" */
 #define HOLT_SHM_VERSION         2U
+#define HOLT_SHM_DEFAULT_NAME    "/holt_shared_v2"
 #define HOLT_SHM_WASM_SLOTS      32U
 #define HOLT_SHM_WASM_MAX_BYTES  65536U
 #define HOLT_SHM_FLIST_SLOTS     16U

@@ -1525,6 +1525,64 @@ static void test_slice8_internal_account_and_onboarding_routes(void) {
 	      "GET bridge/pins valid channel -> 200");
 	holt_http_resp_free(&resp);
 
+	/* Slice 14: POST bridge/react, POST bridge/edit, POST bridge/delete */
+	memset(&req, 0, sizeof(req));
+	req.method = "POST";
+	req.path = "/fracital/_holt/api/discord/bridge/react";
+	req.headers = lic_hdr;
+	req.header_count = 1;
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 401,
+	      "POST bridge/react without Bearer -> 401");
+	holt_http_resp_free(&resp);
+
+	req.headers = lic_auth;
+	req.header_count = 2;
+	const char *bad_react = "{\"messageId\":1}";
+	req.body = (const uint8_t *)bad_react;
+	req.body_len = strlen(bad_react);
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 400,
+	      "POST bridge/react missing emoji -> 400");
+	holt_http_resp_free(&resp);
+
+	const char *ok_react = "{\"messageId\":42,\"emoji\":\"thumbsup\"}";
+	req.body = (const uint8_t *)ok_react;
+	req.body_len = strlen(ok_react);
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 404 &&
+	      strstr((const char *)resp.body, "10008") != NULL,
+	      "POST bridge/react unknown message -> 404 code 10008");
+	holt_http_resp_free(&resp);
+
+	req.path = "/fracital/_holt/api/discord/bridge/edit";
+	const char *bad_edit = "{\"content\":\"hi\"}";
+	req.body = (const uint8_t *)bad_edit;
+	req.body_len = strlen(bad_edit);
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 400,
+	      "POST bridge/edit missing messageId -> 400");
+	holt_http_resp_free(&resp);
+
+	const char *ok_edit = "{\"messageId\":42,\"content\":\"updated\"}";
+	req.body = (const uint8_t *)ok_edit;
+	req.body_len = strlen(ok_edit);
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 404 &&
+	      strstr((const char *)resp.body, "10008") != NULL,
+	      "POST bridge/edit unknown message -> 404 code 10008");
+	holt_http_resp_free(&resp);
+
+	req.path = "/fracital/_holt/api/discord/bridge/delete";
+	const char *ok_del = "{\"messageId\":42}";
+	req.body = (const uint8_t *)ok_del;
+	req.body_len = strlen(ok_del);
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 404 &&
+	      strstr((const char *)resp.body, "Unknown Message") != NULL,
+	      "POST bridge/delete unknown message -> 404 Unknown Message");
+	holt_http_resp_free(&resp);
+
 	holt_shm_close(shm);
 	holt_free(h);
 }

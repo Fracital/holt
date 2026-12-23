@@ -1309,7 +1309,7 @@ static void *mod_init(const hw_app_host_ctx *host, char *err, size_t err_cap) {
 	const char *shm_disable = getenv("HOLT_SHM_DISABLE");
 	if (!shm_disable || strcmp(shm_disable, "1") != 0) {
 		const char *shm_name = getenv("HOLT_SHM_NAME");
-		if (!shm_name || !shm_name[0]) shm_name = "/holt_shared_v1";
+		if (!shm_name || !shm_name[0]) shm_name = HOLT_SHM_DEFAULT_NAME;
 		st->shm = holt_shm_open(shm_name, 0);
 		if (st->shm) {
 			holt_shm_set_active_filter_arena(st->shm);

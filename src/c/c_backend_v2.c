@@ -852,6 +852,122 @@ static int handle_discord_bridge_pins(const holt_c_backend_v2_cfg *cfg,
 	return 1;
 }
 
+static int handle_discord_bridge_react(const holt_c_backend_v2_cfg *cfg,
+                                       const holt_http_req *req,
+                                       holt_http_resp *resp,
+                                       const char *plat_id) {
+	if (holt_is_ip_banned(cfg->holt, req->client_ip) == 1) {
+		holt_http_resp_set_json(resp, 403, "{\"error\":\"banned\"}");
+		return 1;
+	}
+	if (strcmp(req->method, "POST") != 0) {
+		holt_http_resp_set_json(resp, 405, "{\"error\":\"Method not allowed\"}");
+		return 1;
+	}
+	const char *tok = bearer_from_req(req);
+	holt_principal p;
+	memset(&p, 0, sizeof(p));
+	if (!tok || holt_verify_session(cfg->holt, tok, &p) != 0 ||
+	    strcmp(p.platform_id, plat_id) != 0) {
+		holt_http_resp_set_json(resp, 401, "{\"error\":\"Sign in to chat.\"}");
+		return 1;
+	}
+	if (req->body_len > 16u * 1024u) {
+		holt_http_resp_set_json(resp, 413, "{\"error\":\"too large\"}");
+		return 1;
+	}
+	char body[16385] = { 0 };
+	if (req->body && req->body_len > 0) {
+		memcpy(body, req->body, req->body_len);
+		body[req->body_len] = '\0';
+	}
+	int64_t msg_id = 0;
+	char emoji[65] = { 0 };
+	if (holt_json_get_int64(body, "messageId", &msg_id) != 0 || msg_id <= 0 ||
+	    holt_json_get_string(body, "emoji", emoji, sizeof(emoji)) != 0 || !emoji[0]) {
+		holt_http_resp_set_json(resp, 400, "{\"error\":\"Missing message or emoji.\"}");
+		return 1;
+	}
+	holt_http_resp_set_json(resp, 404, "{\"error\":\"Unknown message.\",\"code\":10008}");
+	return 1;
+}
+
+static int handle_discord_bridge_edit(const holt_c_backend_v2_cfg *cfg,
+                                      const holt_http_req *req,
+                                      holt_http_resp *resp,
+                                      const char *plat_id) {
+	if (holt_is_ip_banned(cfg->holt, req->client_ip) == 1) {
+		holt_http_resp_set_json(resp, 403, "{\"error\":\"banned\"}");
+		return 1;
+	}
+	if (strcmp(req->method, "POST") != 0) {
+		holt_http_resp_set_json(resp, 405, "{\"error\":\"Method not allowed\"}");
+		return 1;
+	}
+	const char *tok = bearer_from_req(req);
+	holt_principal p;
+	memset(&p, 0, sizeof(p));
+	if (!tok || holt_verify_session(cfg->holt, tok, &p) != 0 ||
+	    strcmp(p.platform_id, plat_id) != 0) {
+		holt_http_resp_set_json(resp, 401, "{\"error\":\"Sign in to chat.\"}");
+		return 1;
+	}
+	if (req->body_len > 16u * 1024u) {
+		holt_http_resp_set_json(resp, 413, "{\"error\":\"too large\"}");
+		return 1;
+	}
+	char body[16385] = { 0 };
+	if (req->body && req->body_len > 0) {
+		memcpy(body, req->body, req->body_len);
+		body[req->body_len] = '\0';
+	}
+	int64_t msg_id = 0;
+	if (holt_json_get_int64(body, "messageId", &msg_id) != 0 || msg_id <= 0) {
+		holt_http_resp_set_json(resp, 400, "{\"error\":\"Missing message.\"}");
+		return 1;
+	}
+	holt_http_resp_set_json(resp, 404, "{\"error\":\"Unknown message.\",\"code\":10008}");
+	return 1;
+}
+
+static int handle_discord_bridge_delete(const holt_c_backend_v2_cfg *cfg,
+                                        const holt_http_req *req,
+                                        holt_http_resp *resp,
+                                        const char *plat_id) {
+	if (holt_is_ip_banned(cfg->holt, req->client_ip) == 1) {
+		holt_http_resp_set_json(resp, 403, "{\"error\":\"banned\"}");
+		return 1;
+	}
+	if (strcmp(req->method, "POST") != 0) {
+		holt_http_resp_set_json(resp, 405, "{\"error\":\"Method not allowed\"}");
+		return 1;
+	}
+	const char *tok = bearer_from_req(req);
+	holt_principal p;
+	memset(&p, 0, sizeof(p));
+	if (!tok || holt_verify_session(cfg->holt, tok, &p) != 0 ||
+	    strcmp(p.platform_id, plat_id) != 0) {
+		holt_http_resp_set_json(resp, 401, "{\"error\":\"Sign in to chat.\"}");
+		return 1;
+	}
+	if (req->body_len > 16u * 1024u) {
+		holt_http_resp_set_json(resp, 413, "{\"error\":\"too large\"}");
+		return 1;
+	}
+	char body[16385] = { 0 };
+	if (req->body && req->body_len > 0) {
+		memcpy(body, req->body, req->body_len);
+		body[req->body_len] = '\0';
+	}
+	int64_t msg_id = 0;
+	if (holt_json_get_int64(body, "messageId", &msg_id) != 0 || msg_id <= 0) {
+		holt_http_resp_set_json(resp, 400, "{\"error\":\"Missing message.\"}");
+		return 1;
+	}
+	holt_http_resp_set_json(resp, 404, "{\"error\":\"Unknown Message\",\"code\":10008}");
+	return 1;
+}
+
 int holt_c_backend_v2_handle_http(const holt_c_backend_v2_cfg *cfg,
                                   const holt_http_req *req,
                                   holt_http_resp *resp) {
@@ -1271,6 +1387,9 @@ int holt_c_backend_v2_handle_http(const holt_c_backend_v2_cfg *cfg,
 	int is_bridge_expressions_route = (strcmp(rest, "/_holt/api/discord/bridge/expressions") == 0);
 	int is_bridge_authors_route = (strcmp(rest, "/_holt/api/discord/bridge/authors") == 0);
 	int is_bridge_pins_route = (strcmp(rest, "/_holt/api/discord/bridge/pins") == 0);
+	int is_bridge_react_route = (strcmp(rest, "/_holt/api/discord/bridge/react") == 0);
+	int is_bridge_edit_route = (strcmp(rest, "/_holt/api/discord/bridge/edit") == 0);
+	int is_bridge_delete_route = (strcmp(rest, "/_holt/api/discord/bridge/delete") == 0);
 	int is_me_route = (strcmp(rest, "/_holt/me") == 0);
 	int is_session_route = (strcmp(rest, "/_holt/session") == 0);
 	int is_byod_status_route = (strcmp(rest, "/_holt/api/byod/status") == 0);
@@ -1291,6 +1410,9 @@ int holt_c_backend_v2_handle_http(const holt_c_backend_v2_cfg *cfg,
 	                    is_bridge_expressions_route ||
 	                    is_bridge_authors_route ||
 	                    is_bridge_pins_route ||
+	                    is_bridge_react_route ||
+	                    is_bridge_edit_route ||
+	                    is_bridge_delete_route ||
 	                    is_me_route ||
 	                    is_session_route ||
 	                    is_byod_status_route ||
@@ -1355,6 +1477,15 @@ int holt_c_backend_v2_handle_http(const holt_c_backend_v2_cfg *cfg,
 	}
 	if (is_bridge_pins_route) {
 		return handle_discord_bridge_pins(cfg, req, resp);
+	}
+	if (is_bridge_react_route) {
+		return handle_discord_bridge_react(cfg, req, resp, plat_id);
+	}
+	if (is_bridge_edit_route) {
+		return handle_discord_bridge_edit(cfg, req, resp, plat_id);
+	}
+	if (is_bridge_delete_route) {
+		return handle_discord_bridge_delete(cfg, req, resp, plat_id);
 	}
 
 	/* Endpoint 3: GET /<platform>/_holt/api/byod/status (licensed, X-Holt: 1 gated). */
