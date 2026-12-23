@@ -1319,6 +1319,36 @@ static void test_slice8_internal_account_and_onboarding_routes(void) {
 	      "POST bridge/typing valid channelId -> 200 ok:true");
 	holt_http_resp_free(&resp);
 
+	/* Slice 10: GET bridge/self-profile: 405 POST, 401 without Bearer, 200 with session */
+	memset(&req, 0, sizeof(req));
+	req.method = "POST";
+	req.path = "/fracital/_holt/api/discord/bridge/self-profile";
+	req.headers = lic_auth;
+	req.header_count = 2;
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 405,
+	      "POST bridge/self-profile -> 405");
+	holt_http_resp_free(&resp);
+
+	req.method = "GET";
+	req.headers = lic_hdr;
+	req.header_count = 1;
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 401 &&
+	      strstr((const char *)resp.body, "Sign in to chat.") != NULL,
+	      "GET bridge/self-profile without Bearer -> 401");
+	holt_http_resp_free(&resp);
+
+	req.headers = lic_auth;
+	req.header_count = 2;
+	holt_http_resp_init(&resp);
+	CHECK(holt_c_backend_v2_handle_http(&v2, &req, &resp) == 1 && resp.status == 200 &&
+	      strstr((const char *)resp.body, "\"userId\":\"fracital:") != NULL &&
+	      strstr((const char *)resp.body, "\"roles\":") != NULL &&
+	      strstr((const char *)resp.body, "\"chatDisplayName\":null") != NULL,
+	      "GET bridge/self-profile with Bearer -> 200 with userId, roles, chatDisplayName");
+	holt_http_resp_free(&resp);
+
 	holt_shm_close(shm);
 	holt_free(h);
 }

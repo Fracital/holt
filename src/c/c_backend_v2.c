@@ -562,6 +562,57 @@ static int handle_discord_bridge_typing(const holt_c_backend_v2_cfg *cfg,
 	return 1;
 }
 
+static int handle_discord_bridge_self_profile(const holt_c_backend_v2_cfg *cfg,
+                                              const holt_http_req *req,
+                                              holt_http_resp *resp,
+                                              const char *plat_id) {
+	if (holt_is_ip_banned(cfg->holt, req->client_ip) == 1) {
+		holt_http_resp_set_json(resp, 403, "{\"error\":\"banned\"}");
+		return 1;
+	}
+	if (strcmp(req->method, "GET") != 0) {
+		holt_http_resp_set_json(resp, 405, "{\"error\":\"Method not allowed\"}");
+		return 1;
+	}
+	const char *tok = bearer_from_req(req);
+	holt_principal p;
+	memset(&p, 0, sizeof(p));
+	if (!tok || holt_verify_session(cfg->holt, tok, &p) != 0 ||
+	    strcmp(p.platform_id, plat_id) != 0) {
+		holt_http_resp_set_json(resp, 401, "{\"error\":\"Sign in to chat.\"}");
+		return 1;
+	}
+	const holt_platform_config *pcfg = holt_find_platform(cfg->holt, plat_id);
+	int trusted = (pcfg && pcfg->trusted);
+
+	char k_esc[520], u_esc[260], a_esc[520];
+	holt_json_escape(p.key, k_esc, sizeof(k_esc));
+	holt_json_escape(p.name[0] ? p.name : p.key, u_esc, sizeof(u_esc));
+	holt_json_escape(p.avatar, a_esc, sizeof(a_esc));
+
+	char avatar_json[540];
+	if (p.avatar[0]) {
+		snprintf(avatar_json, sizeof(avatar_json), "\"%s\"", a_esc);
+	} else {
+		snprintf(avatar_json, sizeof(avatar_json), "null");
+	}
+	const char *roles_json = (trusted && p.admin)
+		? "[{\"roleId\":\"site-admin\",\"name\":\"Admin\",\"color\":null,\"colors\":null}]"
+		: "[]";
+	const char *discord_json = (trusted && p.discord_id[0])
+		? "{\"username\":null,\"name\":null,\"avatar\":null}"
+		: "null";
+
+	char out[2048];
+	snprintf(out, sizeof(out),
+	         "{\"userId\":\"%s\",\"username\":\"%s\",\"displayName\":\"%s\","
+	         "\"chatDisplayName\":null,\"avatar\":%s,\"memberSince\":null,"
+	         "\"pronouns\":null,\"aboutMe\":null,\"roles\":%s,\"discord\":%s}",
+	         k_esc, u_esc, u_esc, avatar_json, roles_json, discord_json);
+	holt_http_resp_set_json(resp, 200, out);
+	return 1;
+}
+
 int holt_c_backend_v2_handle_http(const holt_c_backend_v2_cfg *cfg,
                                   const holt_http_req *req,
                                   holt_http_resp *resp) {
@@ -971,6 +1022,7 @@ int holt_c_backend_v2_handle_http(const holt_c_backend_v2_cfg *cfg,
 	                           strcmp(rest, "/_holt/api/discord/bridge/channel-optin/show-all") == 0);
 	int is_bridge_presence_route = (strcmp(rest, "/_holt/api/discord/bridge/presence") == 0);
 	int is_bridge_typing_route = (strcmp(rest, "/_holt/api/discord/bridge/typing") == 0);
+	int is_bridge_self_profile_route = (strcmp(rest, "/_holt/api/discord/bridge/self-profile") == 0);
 	int is_me_route = (strcmp(rest, "/_holt/me") == 0);
 	int is_session_route = (strcmp(rest, "/_holt/session") == 0);
 	int is_byod_status_route = (strcmp(rest, "/_holt/api/byod/status") == 0);
@@ -981,6 +1033,7 @@ int holt_c_backend_v2_handle_http(const holt_c_backend_v2_cfg *cfg,
 	int is_own_route = (is_onboarding_route ||
 	                    is_bridge_presence_route ||
 	                    is_bridge_typing_route ||
+	                    is_bridge_self_profile_route ||
 	                    is_me_route ||
 	                    is_session_route ||
 	                    is_byod_status_route ||
@@ -1015,6 +1068,9 @@ int holt_c_backend_v2_handle_http(const holt_c_backend_v2_cfg *cfg,
 	}
 	if (is_bridge_typing_route) {
 		return handle_discord_bridge_typing(cfg, req, resp, plat_id);
+	}
+	if (is_bridge_self_profile_route) {
+		return handle_discord_bridge_self_profile(cfg, req, resp, plat_id);
 	}
 
 	/* Endpoint 3: GET /<platform>/_holt/api/byod/status (licensed, X-Holt: 1 gated). */
