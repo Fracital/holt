@@ -359,63 +359,73 @@ static int udp_dns_transport(void *ud, const char *resolver_ip, uint16_t resolve
 		}
 	}
 
-	int fd = socket(ss.ss_family, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-	if (fd < 0) return -1;
+	uint64_t total_ms = (uint64_t)(timeout_ms > 0 ? timeout_ms : DNS_DEFAULT_TO);
+	uint64_t overall_deadline = mono_now_ms() + total_ms;
+	uint64_t first_budget = total_ms / 2u;
+	if (first_budget < 300u) first_budget = total_ms < 300u ? total_ms : 300u;
+
+	for (int attempt = 0; attempt < 2; attempt++) {
+		uint64_t now = mono_now_ms();
+		if (now >= overall_deadline) return -1;
+		uint64_t attempt_deadline = (attempt == 0 && (now + first_budget) < overall_deadline)
+		                                ? (now + first_budget)
+		                                : overall_deadline;
+
+		int fd = socket(ss.ss_family, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+		if (fd < 0) continue;
 
 #ifdef SO_MARK
-	{
-		uint32_t mark = holt_warp_pick_mark(ss.ss_family == AF_INET6);
-		if (mark != 0) {
-			(void)setsockopt(fd, SOL_SOCKET, SO_MARK, &mark, sizeof(mark));
+		// Attempt 0 routes via WARP; attempt 1 falls back to direct egress if a WARP tunnel drops UDP 53.
+		if (attempt == 0) {
+			uint32_t mark = holt_warp_pick_mark(ss.ss_family == AF_INET6);
+			if (mark != 0) {
+				(void)setsockopt(fd, SOL_SOCKET, SO_MARK, &mark, sizeof(mark));
+			}
 		}
-	}
 #endif
 
-	// connect() pins the UDP peer so recv() ignores unsolicited datagrams from other hosts.
-	if (connect(fd, (const struct sockaddr *)&ss, sslen) != 0) {
-		close(fd);
-		return -1;
-	}
+		// connect() pins the UDP peer so recv() ignores unsolicited datagrams from other hosts.
+		if (connect(fd, (const struct sockaddr *)&ss, sslen) != 0) {
+			close(fd);
+			continue;
+		}
 
-	uint64_t deadline = mono_now_ms() + (uint64_t)(timeout_ms > 0 ? timeout_ms : DNS_DEFAULT_TO);
-	ssize_t sent = send(fd, query, query_len, 0);
-	if (sent != (ssize_t)query_len) {
-		close(fd);
-		return -1;
-	}
+		ssize_t sent = send(fd, query, query_len, 0);
+		if (sent != (ssize_t)query_len) {
+			close(fd);
+			continue;
+		}
 
-	for (;;) {
-		uint64_t now = mono_now_ms();
-		if (now >= deadline) {
+		for (;;) {
+			now = mono_now_ms();
+			if (now >= attempt_deadline) {
+				close(fd);
+				break;
+			}
+			int rem = (int)(attempt_deadline - now);
+			struct pollfd pfd = { .fd = fd, .events = POLLIN, .revents = 0 };
+			int prc = poll(&pfd, 1, rem);
+			if (prc < 0) {
+				if (errno == EINTR) continue;
+				close(fd);
+				break;
+			}
+			if (prc == 0 || !(pfd.revents & POLLIN)) {
+				close(fd);
+				break;
+			}
+			ssize_t got = recv(fd, resp_out, resp_cap, 0);
+			if (got < 0) {
+				if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) continue;
+				close(fd);
+				break;
+			}
 			close(fd);
-			return -1;
+			*resp_len_out = (size_t)got;
+			return 0;
 		}
-		int rem = (int)(deadline - now);
-		struct pollfd pfd = { .fd = fd, .events = POLLIN, .revents = 0 };
-		int prc = poll(&pfd, 1, rem);
-		if (prc < 0) {
-			if (errno == EINTR) continue;
-			close(fd);
-			return -1;
-		}
-		if (prc == 0) {
-			close(fd);
-			return -1;
-		}
-		if (!(pfd.revents & POLLIN)) {
-			close(fd);
-			return -1;
-		}
-		ssize_t got = recv(fd, resp_out, resp_cap, 0);
-		if (got < 0) {
-			if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) continue;
-			close(fd);
-			return -1;
-		}
-		close(fd);
-		*resp_len_out = (size_t)got;
-		return 0;
 	}
+	return -1;
 }
 
 static int ip_in_blocklist(const dns_probe_state *st, uint32_t ip_host) {

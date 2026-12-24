@@ -531,7 +531,7 @@ static int verified_udp_transport(void *ud, const char *resolver_ip, uint16_t re
 		if (fd < 0) continue;
 
 #ifdef SO_MARK
-		{
+		if (attempt == 0) {
 			uint32_t mark = holt_warp_pick_mark(ss.ss_family == AF_INET6);
 			if (mark != 0) {
 				(void)setsockopt(fd, SOL_SOCKET, SO_MARK, &mark, sizeof(mark));
