@@ -10,9 +10,10 @@ What it produces: one sorted, hashed set file per feed under the output
 directory, plus a manifest that records where each file came from and when it
 was fetched. The check path never opens the network for this data.
 
-The hash is FNV-1a over the lowercased host, and the set holds the host plus
-every parent suffix down to two labels, so a feed entry for "example.com"
-also matches "www.example.com" without ever indexing a bare TLD.
+The hash is FNV-1a over the lowercased exact listed host. The C reader
+(holt_feed_index_contains in src/c/filter_feed_index.c) walks parent suffixes
+of the queried host at lookup time, so listing "ads.google.com" matches
+"ads.google.com" and "sub.ads.google.com" without poisoning "google.com".
 
 Usage:
   python3 tooling/feeds_index.py --out /var/lib/holt/feeds
@@ -433,8 +434,7 @@ def build_one(feed_id: str, spec: dict, out_dir: str, refresh: bool) -> dict:
         hosts = parse_domain_feed(body)
     hashes: set[int] = set()
     for host in hosts:
-        for suffix in parent_suffixes(host):
-            hashes.add(fnv1a(suffix))
+        hashes.add(fnv1a(host))
 
     ordered = sorted(hashes)
     count = write_index(target, feed_id, ordered, spec["url"], fetched_at)

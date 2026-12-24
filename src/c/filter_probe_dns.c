@@ -515,57 +515,68 @@ static int verified_udp_transport(void *ud, const char *resolver_ip, uint16_t re
 		}
 	}
 
-	int fd = socket(ss.ss_family, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-	if (fd < 0) return -1;
+	uint64_t total_ms = (uint64_t)(timeout_ms > 0 ? timeout_ms : VERIFIED_DNS_DEFAULT_TO);
+	uint64_t overall_deadline = dns_mono_ms() + total_ms;
+	uint64_t first_budget = total_ms / 2u;
+	if (first_budget < 300u) first_budget = total_ms < 300u ? total_ms : 300u;
+
+	for (int attempt = 0; attempt < 2; attempt++) {
+		uint64_t now = dns_mono_ms();
+		if (now >= overall_deadline) return -1;
+		uint64_t attempt_deadline = (attempt == 0 && (now + first_budget) < overall_deadline)
+		                                ? (now + first_budget)
+		                                : overall_deadline;
+
+		int fd = socket(ss.ss_family, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+		if (fd < 0) continue;
 
 #ifdef SO_MARK
-	{
-		uint32_t mark = holt_warp_pick_mark(ss.ss_family == AF_INET6);
-		if (mark != 0) {
-			(void)setsockopt(fd, SOL_SOCKET, SO_MARK, &mark, sizeof(mark));
+		{
+			uint32_t mark = holt_warp_pick_mark(ss.ss_family == AF_INET6);
+			if (mark != 0) {
+				(void)setsockopt(fd, SOL_SOCKET, SO_MARK, &mark, sizeof(mark));
+			}
 		}
-	}
 #endif
 
-	if (connect(fd, (const struct sockaddr *)&ss, sslen) != 0) {
-		close(fd);
-		return -1;
-	}
+		if (connect(fd, (const struct sockaddr *)&ss, sslen) != 0) {
+			close(fd);
+			continue;
+		}
+		if (send(fd, query, query_len, 0) != (ssize_t)query_len) {
+			close(fd);
+			continue;
+		}
 
-	uint64_t deadline = dns_mono_ms() +
-	                    (uint64_t)(timeout_ms > 0 ? timeout_ms : VERIFIED_DNS_DEFAULT_TO);
-	if (send(fd, query, query_len, 0) != (ssize_t)query_len) {
-		close(fd);
-		return -1;
+		for (;;) {
+			now = dns_mono_ms();
+			if (now >= attempt_deadline) {
+				close(fd);
+				break;
+			}
+			struct pollfd pfd = { .fd = fd, .events = POLLIN, .revents = 0 };
+			int prc = poll(&pfd, 1, (int)(attempt_deadline - now));
+			if (prc < 0) {
+				if (errno == EINTR) continue;
+				close(fd);
+				break;
+			}
+			if (prc == 0 || !(pfd.revents & POLLIN)) {
+				close(fd);
+				break;
+			}
+			ssize_t got = recv(fd, resp_out, resp_cap, 0);
+			if (got < 0) {
+				if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) continue;
+				close(fd);
+				break;
+			}
+			close(fd);
+			*resp_len_out = (size_t)got;
+			return 0;
+		}
 	}
-
-	for (;;) {
-		uint64_t now = dns_mono_ms();
-		if (now >= deadline) {
-			close(fd);
-			return -1;
-		}
-		struct pollfd pfd = { .fd = fd, .events = POLLIN, .revents = 0 };
-		int prc = poll(&pfd, 1, (int)(deadline - now));
-		if (prc < 0) {
-			if (errno == EINTR) continue;
-			close(fd);
-			return -1;
-		}
-		if (prc == 0 || !(pfd.revents & POLLIN)) {
-			close(fd);
-			return -1;
-		}
-		ssize_t got = recv(fd, resp_out, resp_cap, 0);
-		if (got < 0) {
-			if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) continue;
-			close(fd);
-			return -1;
-		}
-		close(fd);
-		*resp_len_out = (size_t)got;
-		return 0;
-	}
+	return -1;
 }
 
 const char *holt_fp_dns_sinkhole_category(uint32_t ip_host) {
