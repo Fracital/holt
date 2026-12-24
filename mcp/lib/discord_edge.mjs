@@ -225,8 +225,12 @@ export async function triggerCommandResync() {
   const host = getEdgeHost();
   await execFileAsync(
     "ssh",
-    [...getSshArgs(), host, "rm -f /tmp/fracital-bot-commands.sha256 && systemctl restart abulxt-edge-wisp.service"],
-    { timeout: 30000 },
+    [
+      ...getSshArgs(),
+      host,
+      "rm -f /tmp/fracital-bot-commands.sha256 && if [ -x /usr/local/sbin/holywisp-zero-downtime-swap ]; then /usr/local/sbin/holywisp-zero-downtime-swap; else systemctl restart abulxt-edge-wisp.service; fi",
+    ],
+    { timeout: 120000 },
   );
-  return { ok: true, action: "cleared_command_hash_and_restarted_edge" };
+  return { ok: true, action: "cleared_command_hash_and_swapped_edge" };
 }
